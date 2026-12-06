@@ -1,5 +1,14 @@
 # Unreleased
 
+## Codex hooks outside Membrick projects
+
+- Codex lifecycle hooks are user-global. Their MCP tool hook could run in a
+  project without a trusted Membrick MCP server and fail with “unknown MCP
+  server `membrick`”. The installer now uses a project-aware command hook that
+  safely no-ops outside an installed Membrick project. Reinstalling or
+  uninstalling also removes the old direct MCP hook while preserving unrelated
+  user hooks.
+
 ## Compatibility changes
 
 - A REST add that reuses a `request_id` with different content or session now

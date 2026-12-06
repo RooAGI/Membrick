@@ -129,7 +129,7 @@ docker push registry.example.com/membrick-server:0.10.4
 helm upgrade --install membrick ./charts/membrick \
   --namespace membrick \
   --set image.repository=registry.example.com/membrick-server \
-  --set image.tag=0.10.2
+  --set image.tag=0.10.4
 ```
 
 The default chart provisions a 10 GiB persistent volume claim using the
