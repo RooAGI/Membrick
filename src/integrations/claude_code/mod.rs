@@ -524,7 +524,7 @@ pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Resul
         let is_legacy = status_line
             .get("command")
             .and_then(Value::as_str)
-            .is_some_and(is_legacy_lint_ai_status_line);
+            .is_some_and(is_legacy_membrick_status_line);
         if is_legacy {
             status_line.insert("command".to_string(), Value::String(status_command));
         }
@@ -534,7 +534,7 @@ pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Resul
     Ok(settings_path)
 }
 
-fn is_legacy_lint_ai_status_line(command: &str) -> bool {
+fn is_legacy_membrick_status_line(command: &str) -> bool {
     if !command.contains("--claude-code-statusline") {
         return false;
     }
