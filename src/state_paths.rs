@@ -213,9 +213,9 @@ fn create_conflict_archive(current: &Path) -> anyhow::Result<PathBuf> {
         .as_nanos();
     for suffix in 0..1000u16 {
         let name = if suffix == 0 {
-            format!("lint-ai-{timestamp}")
+            format!("membrick-{timestamp}")
         } else {
-            format!("lint-ai-{timestamp}-{suffix}")
+            format!("membrick-{timestamp}-{suffix}")
         };
         let path = archive_root.join(name);
         match fs::create_dir(&path) {

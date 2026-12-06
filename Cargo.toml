@@ -1,7 +1,7 @@
 [package]
 autobins = false
 name = "membrick"
-version = "0.10.4"
+version = "0.10.5"
 edition = "2021"
 description = "Persistent memory layer for AI coding agents — MCP server with current-state retrieval and supersession tracking"
 license = "Apache-2.0"
@@ -11,7 +11,6 @@ readme = "README.md"
 keywords = ["agent-memory", "mcp", "knowledge-base", "AI", "agents"]
 categories = ["text-processing", "command-line-utilities"]
 exclude = [
-    "lint-AI",
     "benchmark/**",
     "bindings/**",
     "charts/**",
@@ -77,7 +76,7 @@ fuzzydate = "0.4.1"
 console = { version = "0.16.3", features = ["std"] }
 sha2 = "0.10"
 serde_jcs = "0.2.0"
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 semver = "1"
 fs4 = "0.13.1"
 rayon = "1.11"
