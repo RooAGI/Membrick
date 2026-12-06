@@ -475,12 +475,7 @@ fn remove_codex_hooks(settings: &mut Map<String, Value>) -> bool {
             entries.retain_mut(|entry| {
                 if let Some(commands) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
                     let before = commands.len();
-                    commands.retain(|hook| {
-                        !hook
-                            .get("command")
-                            .and_then(Value::as_str)
-                            .is_some_and(|command| command.contains(HOOK_MARKER))
-                    });
+                    commands.retain(|hook| !is_membrick_hook(hook));
                     let removed_managed_hook = commands.len() != before;
                     changed |= removed_managed_hook;
                     event_changed |= removed_managed_hook;
@@ -561,8 +556,21 @@ pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Resul
         let entries = entries
             .as_array_mut()
             .with_context(|| format!("Codex hook event '{event_name}' must be an array"))?;
-        entries.retain(|entry| {
-            !entry.as_object().is_some_and(Map::is_empty) && !contains_membrick_hook(entry)
+        entries.retain_mut(|entry| {
+            let removed_managed_hook = entry
+                .get_mut("hooks")
+                .and_then(Value::as_array_mut)
+                .is_some_and(|hooks| {
+                    let before = hooks.len();
+                    hooks.retain(|hook| !is_membrick_hook(hook));
+                    hooks.len() != before
+                });
+            let hooks_are_empty = entry
+                .get("hooks")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty);
+            !(removed_managed_hook && hooks_are_empty)
+                && !entry.as_object().is_some_and(Map::is_empty)
         });
         entries.push(json!({
             "hooks": [{
@@ -571,15 +579,9 @@ pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Resul
                 "command": format!("{} {HOOK_MARKER} {hook_name}", shell_quote(&executable))
             }]
         }));
-        if matches!(*event_name, "SessionStart" | "UserPromptSubmit") {
-            entries.last_mut().unwrap()["hooks"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({
-                    "type": "mcp_tool", "server": SERVER_NAME, "tool": "membrick_session",
-                    "input": {"session_id": "${session_id}"}, "timeout": 2
-                }));
-        }
+        // Hook settings are user-global. Command hooks resolve the project
+        // and no-op when Membrick is absent; an mcp_tool hook would be
+        // dispatched by Codex before Membrick can check server availability.
     }
 
     write_json_object(&settings_path, &settings)?;
@@ -1105,7 +1107,7 @@ impl CodexMcp {
         vec![
             ToolDefinition {
                 name: "membrick_session".into(),
-                description: "Bind this MCP connection to a Codex session. Called automatically by installed lifecycle hooks.".into(),
+                description: "Bind this MCP connection to a Codex session when the host does not supply session metadata.".into(),
                 input_schema: json!({"type":"object","properties":{"session_id":{"type":"string","minLength":1,"maxLength":256}},"required":["session_id"],"additionalProperties":false}),
             },
             ToolDefinition {
@@ -1256,14 +1258,13 @@ fn write_json_object(path: &Path, value: &Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
-fn contains_membrick_hook(entry: &Value) -> bool {
-    entry
-        .get("hooks")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|hook| hook.get("command").and_then(Value::as_str))
-        .any(|command| command.contains(HOOK_MARKER))
+fn is_membrick_hook(hook: &Value) -> bool {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|command| command.contains(HOOK_MARKER))
+        || (hook.get("type").and_then(Value::as_str) == Some("mcp_tool")
+            && hook.get("server").and_then(Value::as_str) == Some(SERVER_NAME)
+            && hook.get("tool").and_then(Value::as_str) == Some("membrick_session"))
 }
 
 fn shell_quote(value: &str) -> String {
@@ -1711,10 +1712,12 @@ args = ["old"]
         assert_eq!(settings["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 3);
         for event in ["SessionStart", "UserPromptSubmit"] {
             let hooks = settings["hooks"][event][0]["hooks"].as_array().unwrap();
-            assert_eq!(hooks.len(), 2, "binding must remain idempotent");
-            assert_eq!(hooks[1]["type"], "mcp_tool");
-            assert_eq!(hooks[1]["tool"], "membrick_session");
-            assert_eq!(hooks[1]["input"]["session_id"], "${session_id}");
+            assert_eq!(hooks.len(), 1, "managed hook should remain idempotent");
+            assert_eq!(hooks[0]["type"], "command");
+            assert!(!hooks.iter().any(|hook| {
+                hook.get("type").and_then(Value::as_str) == Some("mcp_tool")
+                    && hook.get("server").and_then(Value::as_str) == Some("membrick")
+            }));
         }
         assert_eq!(settings["hooks"]["Stop"][1]["hooks"][0]["timeout"], 60);
         assert_eq!(

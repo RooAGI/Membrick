@@ -116,7 +116,7 @@ def main() -> int:
     if re.search(r"Version \d+\.\d+\.\d+", homepage.read_text()):
         replace_pattern("docs/index.md", r"Version \d+\.\d+\.\d+", f"Version {version}")
     replace_marker("docs/docker.md", f":{OLD_VERSION}", f":{version}")
-    replace_marker("docs/docker.md", f"image.tag={OLD_VERSION}", f"image.tag={version}")
+    replace_pattern("docs/docker.md", r"image\.tag=\d+\.\d+\.\d+", f"image.tag={version}")
 
     mkdocs = ROOT / "mkdocs.yml"
     nav = mkdocs.read_text()
