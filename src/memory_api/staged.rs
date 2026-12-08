@@ -490,9 +490,15 @@ impl MemoryService {
             file.sync_all()?;
             return Err(error.into());
         }
+        // Unix syncs the directory so the new journal's entry is durable. Windows
+        // cannot open a directory with `File::open` (ERROR_ACCESS_DENIED), and
+        // failing here reported an already-journaled first write as failed.
+        #[cfg(unix)]
         if created {
             std::fs::File::open(path.parent().expect("journal parent"))?.sync_all()?;
         }
+        #[cfg(not(unix))]
+        let _ = created;
         Ok(())
     }
 
