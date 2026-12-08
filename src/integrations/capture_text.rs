@@ -60,6 +60,46 @@ pub(crate) fn strip_memory_context(text: &str) -> String {
     kept
 }
 
+/// Blocks a harness adds to a prompt that the person did not write.
+const HARNESS_BLOCKS: [(&str, &str); 2] = [
+    ("<system-reminder>", "</system-reminder>"),
+    ("<task-notification>", "</task-notification>"),
+];
+
+/// Opens an automated event the harness sent as a prompt; it runs to the end.
+const HARNESS_EVENT_HEADER: &str = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
+
+/// A host that sends its own prompts together with the person's words marks
+/// the words to search with between these tags.
+pub(crate) const QUERY_START: &str = "<membrick-query>";
+pub(crate) const QUERY_END: &str = "</membrick-query>";
+
+/// The text between the last pair of query marks, if the prompt has one.
+fn marked_query(prompt: &str) -> Option<String> {
+    let start = prompt.rfind(QUERY_START)? + QUERY_START.len();
+    let end = prompt[start..].find(QUERY_END)? + start;
+    Some(prompt[start..end].trim().to_string())
+}
+
+/// What the person typed, for use as a memory search query. A prompt reaches
+/// the hook with harness additions around it (system reminders, background
+/// task notifications, earlier memory context); searching for those retrieves
+/// memories about the additions, so only the person's own text is kept. A
+/// prompt that was only an automated event comes back empty.
+pub(crate) fn retrieval_query(prompt: &str) -> String {
+    if let Some(marked) = marked_query(prompt) {
+        return marked;
+    }
+    let mut text = strip_memory_context(prompt);
+    for (start, end) in HARNESS_BLOCKS {
+        text = strip_blocks(&text, start, end);
+    }
+    if let Some(start) = text.find(HARNESS_EVENT_HEADER) {
+        text.truncate(start);
+    }
+    text.trim().to_string()
+}
+
 fn strip_blocks(text: &str, start_marker: &str, end_marker: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut rest = text;
@@ -329,6 +369,29 @@ mod tests {
         assert!(text.contains("[thinking] why"));
         assert!(!text.contains(&"s".repeat(100)), "signatures are not kept");
         assert!(text.len() < 5_000, "got {} bytes", text.len());
+    }
+
+    #[test]
+    fn retrieval_query_keeps_only_what_the_person_typed() {
+        let prompt = "why is the build slow?\n<system-reminder>\nplan mode is active\n</system-reminder>\n<membrick-memory>\n- Source: x\n</membrick-memory>";
+        assert_eq!(retrieval_query(prompt), "why is the build slow?");
+    }
+
+    #[test]
+    fn retrieval_query_is_empty_for_an_automated_event() {
+        let event = "<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>\n<task-id>b1</task-id>\n</task-notification>\n</system-reminder>";
+        assert_eq!(retrieval_query(event), "");
+        assert_eq!(
+            retrieval_query("[SYSTEM NOTIFICATION - NOT USER INPUT]\nBackground task done"),
+            ""
+        );
+    }
+
+    #[test]
+    fn retrieval_query_uses_the_marked_words_of_a_host_prompt() {
+        let prompt = "SYSTEM:\nYou are the coordinator.\n\nUSER:\n<membrick-query>why is the build slow?</membrick-query>";
+        assert_eq!(retrieval_query(prompt), "why is the build slow?");
+        assert_eq!(retrieval_query("no marks here"), "no marks here");
     }
 
     #[test]
