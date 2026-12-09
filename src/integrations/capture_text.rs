@@ -74,11 +74,28 @@ const HARNESS_EVENT_HEADER: &str = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
 pub(crate) const QUERY_START: &str = "<membrick-query>";
 pub(crate) const QUERY_END: &str = "</membrick-query>";
 
-/// The text between the last pair of query marks, if the prompt has one.
+/// The text between every pair of query marks, if the prompt has any.
 fn marked_query(prompt: &str) -> Option<String> {
-    let start = prompt.rfind(QUERY_START)? + QUERY_START.len();
-    let end = prompt[start..].find(QUERY_END)? + start;
-    Some(prompt[start..end].trim().to_string())
+    let mut found = Vec::new();
+    let mut rest = prompt;
+    while let Some(start) = rest.find(QUERY_START) {
+        let after = &rest[start + QUERY_START.len()..];
+        let Some(end) = after.find(QUERY_END) else {
+            break;
+        };
+        found.push(after[..end].trim());
+        rest = &after[end + QUERY_END.len()..];
+    }
+    if found.is_empty() {
+        return None;
+    }
+    Some(
+        found
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// What the person typed, for use as a memory search query. A prompt reaches
@@ -392,6 +409,16 @@ mod tests {
         let prompt = "SYSTEM:\nYou are the coordinator.\n\nUSER:\n<membrick-query>why is the build slow?</membrick-query>";
         assert_eq!(retrieval_query(prompt), "why is the build slow?");
         assert_eq!(retrieval_query("no marks here"), "no marks here");
+    }
+
+    #[test]
+    fn retrieval_query_joins_every_marked_part_and_allows_none() {
+        let two = "Requests:\n[request a]\n<membrick-query>first</membrick-query>\n[request b]\n<membrick-query>second</membrick-query>";
+        assert_eq!(retrieval_query(two), "first\nsecond");
+        assert_eq!(
+            retrieval_query("Events since your last turn: x\n<membrick-query></membrick-query>"),
+            ""
+        );
     }
 
     #[test]
