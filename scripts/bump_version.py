@@ -79,6 +79,19 @@ def replace_json(path: str, version: str, *, node_lock: bool = False) -> None:
     file.write_text(json.dumps(data, indent=2) + "\n")
 
 
+def replace_server_json(path: str, version: str) -> None:
+    """Update the MCP Registry manifest: the server and each package."""
+    file = ROOT / path
+    data = json.loads(file.read_text())
+    if data.get("version") != OLD_VERSION:
+        raise ValueError(f"expected version {OLD_VERSION} in {path}")
+    data["version"] = version
+    for package in data.get("packages", []):
+        if package.get("version") == OLD_VERSION:
+            package["version"] = version
+    file.write_text(json.dumps(data, indent=4, ensure_ascii=False) + "\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="new semantic version, for example 0.7.1")
@@ -107,6 +120,7 @@ def main() -> int:
     replace_marker("charts/membrick/Chart.yaml", f"version: {OLD_VERSION}", f"version: {version}")
     replace_marker("charts/membrick/Chart.yaml", f'appVersion: "{OLD_VERSION}"', f'appVersion: "{version}"')
     replace_json("src/integrations/openclaw/plugin/package.json", version)
+    replace_server_json("server.json", version)
     replace_marker("src/integrations/openclaw/plugin/openclaw.plugin.json",
                    f'"version":"{OLD_VERSION}"', f'"version":"{version}"')
     replace_marker(".github/workflows/python-publish.yml", f"default: v{OLD_VERSION}", f"default: v{version}")
