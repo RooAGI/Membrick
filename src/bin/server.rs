@@ -908,6 +908,24 @@ pub(crate) async fn main() -> anyhow::Result<()> {
         jwt_secret = if jwt_secret.is_some() { "set" } else { "unset" },
         "server settings"
     );
+    // A resident opens its channels before it asks for the owner lock, and
+    // asks only when a client could reach it through at least one of them.
+    // Otherwise an unreachable resident would hold the project, and every
+    // client would start a replacement that loses the lock. Dropping the
+    // transports on an early return removes the socket this process made.
+    let mut resident_transports = if args.resident_server {
+        Some(
+            crate::local_ipc::bind_resident_transports(
+                &project_root,
+                resident_http_bind.as_deref(),
+                resident_http_auto_port,
+            )
+            .await?
+            .ensure_usable()?,
+        )
+    } else {
+        None
+    };
     let owner_lock = crate::memory_api::workspace::WorkspaceOwnerLock::acquire(&project_root)?;
     anyhow::ensure!(
         args.max_active_workspaces > 0,
@@ -1193,7 +1211,10 @@ pub(crate) async fn main() -> anyhow::Result<()> {
             )
             .await
         };
-        _resident_shutdown_gate = crate::local_ipc::serve(
+        _resident_shutdown_gate = crate::local_ipc::serve_with_transports(
+            resident_transports
+                .take()
+                .expect("a resident binds its transports before it starts"),
             crate::local_ipc::loading_gate_router(load.clone()),
             &serve_root,
             shutdown,
@@ -4306,7 +4327,7 @@ mod tests {
             crate::local_ipc::serve(
                 app_router(provider_memory_test_state(&server_root)),
                 &server_root,
-                std::future::pending::<Option<std::fs::File>>(),
+                std::future::pending::<Option<crate::local_ipc::LifecycleGate>>(),
                 None,
                 false,
                 None,

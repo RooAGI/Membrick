@@ -8,14 +8,27 @@ pub(crate) struct ProviderSessionLease {
 }
 
 impl ProviderSessionLease {
+    /// Register in the first meeting folder this client can write. The
+    /// resident watches leases in every meeting folder.
     pub(crate) fn acquire(root: &Path, provider: &str) -> Result<Self> {
+        first_rendezvous_dir(root, |meeting| Self::acquire_in(meeting, provider)).map_err(
+            |skipped| {
+                anyhow::anyhow!(
+                    "could not register a provider lease in any meeting folder: {}",
+                    skipped.join("; ")
+                )
+            },
+        )
+    }
+
+    fn acquire_in(meeting: &Path, provider: &str) -> Result<Self> {
         static NEXT_LEASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-        let lifecycle_gate = open_lifecycle_gate(root)?;
+        let lifecycle_gate = open_lifecycle_gate_in(meeting)?;
         lifecycle_gate
             .lock()
             .context("could not acquire project provider lifecycle lock")?;
-        let directory = runtime_dir(root)?.join("provider-leases");
+        let directory = meeting.join("provider-leases");
         fs::create_dir_all(&directory)?;
         let nonce = NEXT_LEASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let stem = format!(
@@ -87,6 +100,10 @@ impl Drop for ProviderSessionLease {
 pub(crate) fn ensure_provider_resident(root: &Path, provider: &str) -> Result<()> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     tracing::debug!(provider, "provider requested resident startup");
+    if resident_serves_a_queue(&root) {
+        tracing::debug!("a running resident serves a file queue; nothing to start");
+        return Ok(());
+    }
     let startup_root = root.clone();
     // Provider MCP servers are CLI modes. Capture the CLI executable in this
     // shared lifecycle layer so provider adapters do not choose their own
@@ -118,7 +135,7 @@ pub(crate) async fn resident_shutdown(
     root: &Path,
     managed: bool,
     signal: impl std::future::Future<Output = ()>,
-) -> Option<fs::File> {
+) -> Option<LifecycleGate> {
     if managed {
         tokio::select! {
             _ = signal => {}
@@ -131,12 +148,18 @@ pub(crate) async fn resident_shutdown(
         signal.await;
     }
     tracing::info!("shutdown signal received; shutting down");
-    // A client may be registering right now; wait for it, then hold the lock.
+    // A client may be registering right now; wait for it, then hold the lock
+    // of every meeting folder a client could register in.
     let root = root.to_owned();
     let gate = tokio::task::spawn_blocking(move || {
-        let gate = open_lifecycle_gate(&root)?;
-        gate.lock()?;
-        anyhow::Ok(gate)
+        let (meetings, _) = usable_rendezvous_dirs(&root);
+        let mut files = Vec::with_capacity(meetings.len());
+        for meeting in &meetings {
+            let gate = open_lifecycle_gate_in(meeting)?;
+            gate.lock()?;
+            files.push(gate);
+        }
+        anyhow::Ok(LifecycleGate { _files: files })
     })
     .await;
     match gate {
@@ -155,47 +178,63 @@ pub(crate) async fn resident_shutdown(
 /// Wait until every client request and provider connection has released its
 /// lease. Crashed clients release the OS lock; leftover lease files are
 /// removed here.
-pub(crate) async fn wait_for_no_provider_sessions(root: &Path) -> fs::File {
-    let directory = root.join(".membrick/runtime/provider-leases");
+pub(crate) async fn wait_for_no_provider_sessions(root: &Path) -> LifecycleGate {
     loop {
-        match provider_session_is_active(&directory) {
-            Ok(true) => {}
-            Ok(false) => {
-                match open_lifecycle_gate(root) {
-                    Ok(gate) => {
-                        match gate.try_lock() {
-                            Ok(()) => match remove_released_provider_leases(&directory)
-                                .and_then(|()| provider_session_is_active(&directory))
-                            {
-                                Ok(false) => return gate,
-                                Ok(true) => {}
-                                Err(error) => {
-                                    tracing::warn!("provider lease recheck failed; keeping resident alive: {error:#}");
-                                }
-                            },
-                            Err(fs::TryLockError::WouldBlock) => {}
-                            Err(fs::TryLockError::Error(error)) => {
-                                tracing::warn!("provider lifecycle lock failed; keeping resident alive: {error}");
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!("provider lifecycle lock unavailable; keeping resident alive: {error:#}");
-                    }
-                }
-            }
+        // Prepare every folder a client could register in, so none can be
+        // created and used after this scan without its lock.
+        let (meetings, _) = usable_rendezvous_dirs(root);
+        match no_provider_sessions_in(&meetings) {
+            Ok(Some(gate)) => return gate,
+            Ok(None) => {}
             Err(error) => {
-                // A scan error must never stop a resident while a provider
-                // may still be connected.
-                tracing::warn!("provider lease scan failed; keeping resident alive: {error:#}");
+                // A scan or lock error must never stop a resident while a
+                // provider may still be connected.
+                tracing::warn!("provider lease check failed; keeping resident alive: {error:#}");
             }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
+/// When no client holds a lease in any meeting folder, the lifecycle locks of
+/// all of them, so no client registers until the resident has exited.
+pub(crate) fn no_provider_sessions_in(meetings: &[PathBuf]) -> Result<Option<LifecycleGate>> {
+    for meeting in meetings {
+        if provider_session_is_active(&meeting.join("provider-leases"))? {
+            return Ok(None);
+        }
+    }
+    let mut files = Vec::with_capacity(meetings.len());
+    for meeting in meetings {
+        let gate = open_lifecycle_gate_in(meeting)?;
+        match gate.try_lock() {
+            Ok(()) => files.push(gate),
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+    for meeting in meetings {
+        let directory = meeting.join("provider-leases");
+        remove_released_provider_leases(&directory)?;
+        if provider_session_is_active(&directory)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(LifecycleGate { _files: files }))
+}
+
+/// The provider lifecycle locks a stopping resident holds until it exits.
+pub(crate) struct LifecycleGate {
+    _files: Vec<fs::File>,
+}
+
+#[cfg(test)]
 pub(crate) fn open_lifecycle_gate(root: &Path) -> Result<fs::File> {
-    let path = runtime_dir(root)?.join("provider-lifecycle.lock");
+    open_lifecycle_gate_in(&runtime_dir(root)?)
+}
+
+pub(crate) fn open_lifecycle_gate_in(meeting: &Path) -> Result<fs::File> {
+    let path = meeting.join("provider-lifecycle.lock");
     fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -240,7 +279,8 @@ pub(crate) fn remove_released_provider_leases(directory: &Path) -> Result<()> {
 }
 
 pub(crate) fn provider_lease_files(directory: &Path) -> Result<Vec<PathBuf>> {
-    if !directory.exists() {
+    // Anything but a folder holds no leases.
+    if !directory.is_dir() {
         return Ok(Vec::new());
     }
     Ok(fs::read_dir(directory)?

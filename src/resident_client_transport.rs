@@ -127,6 +127,11 @@ pub(crate) fn request_with_transport_safe(
                     "not starting a resident: {error}; initial transport error: {first_error}"
                 ))
             })?;
+            if resident_serves_a_queue(&root) {
+                return Err(ClientTransportError::ResidentUnavailable(format!(
+                    "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
+                )));
+            }
             let marker = starting_path(&root).map_err(|error| {
                 ClientTransportError::BeforeDispatch(format!(
                     "could not locate resident startup marker: {error:#}"
@@ -255,6 +260,37 @@ pub(crate) async fn request_with_transport_async(
                     "not starting a resident: {error}; initial transport error: {first_error}"
                 ))
             })?;
+            // A running resident this client cannot reach by socket may still
+            // serve a file queue it can write. Use it instead of starting a
+            // second resident, which would only lose the owner lock.
+            if method == hyper::Method::POST {
+                if let Ok(payload) = serde_json::from_slice::<Value>(&body) {
+                    let (queue_root, queue_path) = (root.clone(), path.clone());
+                    let served = tokio::task::spawn_blocking(move || {
+                        queue_post_json_to_served(&queue_root, &queue_path, &payload)
+                    })
+                    .await
+                    .map_err(|error| ClientTransportError::BeforeDispatch(error.to_string()))?;
+                    match served {
+                        Ok((status, body)) => return Ok((status, body, "file-queue")),
+                        Err(ClientTransportError::BeforeDispatch(reason)) => {
+                            tracing::debug!("no served file queue: {reason}");
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            let served_root = root.clone();
+            if tokio::task::spawn_blocking(move || resident_serves_a_queue(&served_root))
+                .await
+                .unwrap_or(false)
+            {
+                // Not BeforeDispatch: that would send a POST to the general
+                // queue fallback, which may pick a folder nobody serves.
+                return Err(ClientTransportError::ResidentUnavailable(format!(
+                    "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
+                )));
+            }
             let startup_root = root.clone();
             let startup_executable = executable.clone();
             let mut owner = tokio::task::spawn_blocking(move || {

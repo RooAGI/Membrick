@@ -29,11 +29,14 @@ mod resident_file_queue;
 mod resident_lifecycle;
 #[path = "resident_loading_gate.rs"]
 mod resident_loading_gate;
+#[path = "resident_rendezvous.rs"]
+mod resident_rendezvous;
 
 pub(crate) use resident_client_transport::*;
 pub(crate) use resident_file_queue::*;
 pub(crate) use resident_lifecycle::*;
 pub(crate) use resident_loading_gate::*;
+pub(crate) use resident_rendezvous::*;
 
 #[cfg(test)]
 async fn request_http(
@@ -174,21 +177,244 @@ fn verify_private_socket_parent(endpoint: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The channels a resident opened before it asked for the project owner lock.
+/// A resident takes the lock only when at least one of them works, so a
+/// process that no client can reach never owns the project.
+pub(crate) struct ResidentTransports {
+    #[cfg(unix)]
+    socket: Option<tokio::net::UnixListener>,
+    #[cfg(unix)]
+    endpoint: PathBuf,
+    http: Option<tokio::net::TcpListener>,
+    /// The HTTP listener moved off the configured port; the owner records it.
+    http_relocated: bool,
+    ipc_error: Option<String>,
+    http_error: Option<String>,
+    queue_error: Option<String>,
+    /// The meeting folders whose queue this resident serves.
+    queue_meetings: Vec<PathBuf>,
+}
+
+impl ResidentTransports {
+    /// A Windows named pipe is created per connection once serving starts,
+    /// so on Windows local IPC counts as available here.
+    fn usable(&self) -> bool {
+        #[cfg(unix)]
+        let ipc = self.socket.is_some();
+        #[cfg(windows)]
+        let ipc = true;
+        ipc || self.http.is_some() || self.queue_error.is_none()
+    }
+
+    /// Fail before the owner lock when no client could reach this resident.
+    pub(crate) fn ensure_usable(self) -> Result<Self> {
+        if self.usable() {
+            return Ok(self);
+        }
+        let describe = |error: &Option<String>| error.as_deref().unwrap_or("unavailable").to_owned();
+        anyhow::bail!(
+            "no usable resident transport, so this resident will not own the project: \
+             IPC socket: {}; HTTP: {}; file queue: {}. Allow one of them in the sandbox",
+            describe(&self.ipc_error),
+            describe(&self.http_error),
+            describe(&self.queue_error),
+        )
+    }
+}
+
+impl Drop for ResidentTransports {
+    /// A resident that never served removes the socket file it created. The
+    /// name carries this process's id, so it can never be another resident's.
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if self.socket.take().is_some() {
+            let _ = fs::remove_file(&self.endpoint);
+        }
+    }
+}
+
+/// The meeting folders whose file queue this resident can serve, in client
+/// order, or why none can be used.
+fn probe_file_queues(root: &Path) -> std::result::Result<Vec<PathBuf>, String> {
+    let (meetings, mut skipped) = usable_rendezvous_dirs(root);
+    let mut usable = Vec::new();
+    for meeting in meetings {
+        match probe_file_queue_in(&meeting) {
+            Ok(()) => usable.push(meeting),
+            Err(error) => skipped.push(format!("{}: {error:#}", meeting.display())),
+        }
+    }
+    if usable.is_empty() {
+        Err(skipped.join("; "))
+    } else {
+        Ok(usable)
+    }
+}
+
+/// Check that clients can hand requests through one meeting folder's queue.
+fn probe_file_queue_in(meeting: &Path) -> Result<()> {
+    let (pending, _, _) = queue_dirs_in(meeting)?;
+    let requests = pending
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("file-queue folder has no parent"))?;
+    let probe = requests.join(format!(".probe-{}", std::process::id()));
+    fs::write(&probe, b"")
+        .with_context(|| format!("cannot write {}", requests.display()))?;
+    fs::remove_file(&probe)?;
+    Ok(())
+}
+
+/// Open every channel a client may use, without touching the project's
+/// stores, its settings or the record clients read. Call this before taking
+/// the owner lock.
+pub(crate) async fn bind_resident_transports(
+    root: &Path,
+    http_bind: Option<&str>,
+    auto_http_port: bool,
+) -> Result<ResidentTransports> {
+    #[cfg(unix)]
+    let bind_socket = |path: &Path| tokio::net::UnixListener::bind(path);
+    #[cfg(windows)]
+    let bind_socket = ();
+    bind_resident_transports_with(root, http_bind, auto_http_port, bind_socket).await
+}
+
+/// [`bind_resident_transports`] with the socket bind supplied, so tests can
+/// refuse it the way a sandbox does.
+async fn bind_resident_transports_with(
+    root: &Path,
+    http_bind: Option<&str>,
+    auto_http_port: bool,
+    #[cfg(unix)] bind_socket: impl FnOnce(&Path) -> std::io::Result<tokio::net::UnixListener>,
+    #[cfg(windows)] _bind_socket: (),
+) -> Result<ResidentTransports> {
+    let (http, http_relocated, http_error) = match http_bind {
+        Some(bind) => match select_resident_http_listener(bind, auto_http_port).await {
+            Ok((listener, relocated)) => (Some(listener), relocated, None),
+            Err(error) => {
+                tracing::warn!(
+                    "resident HTTP listener unavailable; continuing with local transports: {error}"
+                );
+                (None, false, Some(format!("{error:#}")))
+            }
+        },
+        None => (None, false, Some("not configured".to_owned())),
+    };
+    let (queue_meetings, queue_error) = match probe_file_queues(root) {
+        Ok(meetings) => (meetings, None),
+        Err(error) => {
+            tracing::warn!("resident file queue unavailable: {error}");
+            (Vec::new(), Some(error))
+        }
+    };
+    #[cfg(unix)]
+    {
+        let endpoint = new_socket_path(root)?;
+        if endpoint.exists() {
+            // Do not unlink a live owner's socket. Remove only a stale socket
+            // path left behind after its process exited; bind below remains
+            // the final arbiter if multiple starters race here.
+            if tokio::net::UnixStream::connect(&endpoint).await.is_ok() {
+                anyhow::bail!("a resident Membrick service already owns this workspace");
+            }
+            std::fs::remove_file(&endpoint)?;
+        }
+        let (socket, ipc_error) = match bind_socket(&endpoint) {
+            Ok(listener) => (Some(listener), None),
+            Err(error) => {
+                tracing::warn!("resident IPC socket unavailable: {error}");
+                (None, Some(error.to_string()))
+            }
+        };
+        let transports = ResidentTransports {
+            socket,
+            endpoint,
+            http,
+            http_relocated,
+            ipc_error,
+            http_error,
+            queue_error,
+            queue_meetings,
+        };
+        if transports.socket.is_some() {
+            if let Err(error) = set_socket_permissions(&transports.endpoint) {
+                // Dropping the transports removes the unsecured socket.
+                let endpoint = transports.endpoint.clone();
+                drop(transports);
+                return Err(error).with_context(|| {
+                    format!("could not secure resident socket {}", endpoint.display())
+                });
+            }
+        }
+        Ok(transports)
+    }
+    #[cfg(windows)]
+    {
+        let _ = root;
+        Ok(ResidentTransports {
+            http,
+            http_relocated,
+            ipc_error: None,
+            http_error,
+            queue_error,
+            queue_meetings,
+        })
+    }
+}
+
+/// Bind the channels and serve, for tests. The resident binds first, takes
+/// the owner lock, then calls [`serve_with_transports`].
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve(
     router: Router,
     root: &Path,
-    shutdown: impl std::future::Future<Output = Option<fs::File>>,
+    shutdown: impl std::future::Future<Output = Option<LifecycleGate>>,
     http_bind: Option<&str>,
     auto_http_port: bool,
     settings_path: Option<&Path>,
     load: Option<tokio::sync::watch::Receiver<ResidentLoad>>,
     service_registration: Option<ServiceRegistration>,
-) -> Result<Option<fs::File>> {
+) -> Result<Option<LifecycleGate>> {
+    let transports = bind_resident_transports(root, http_bind, auto_http_port).await?;
+    serve_with_transports(
+        transports,
+        router,
+        root,
+        shutdown,
+        http_bind,
+        auto_http_port,
+        settings_path,
+        load,
+        service_registration,
+    )
+    .await
+}
+
+/// Serve on channels already opened by [`bind_resident_transports`]. The
+/// caller holds the project owner lock, so this records the socket and any
+/// relocated HTTP port, and recovers the previous owner's queue claims.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_with_transports(
+    mut transports: ResidentTransports,
+    router: Router,
+    root: &Path,
+    shutdown: impl std::future::Future<Output = Option<LifecycleGate>>,
+    http_bind: Option<&str>,
+    auto_http_port: bool,
+    settings_path: Option<&Path>,
+    load: Option<tokio::sync::watch::Receiver<ResidentLoad>>,
+    service_registration: Option<ServiceRegistration>,
+) -> Result<Option<LifecycleGate>> {
     tokio::pin!(shutdown);
-    let cleanup_root = root.to_owned();
+    let queue_meetings = std::mem::take(&mut transports.queue_meetings);
+    let cleanup_meetings = queue_meetings.clone();
     match tokio::task::spawn_blocking(move || {
-        let recovered = recover_interrupted_claims(&cleanup_root)?;
-        let expired = cleanup_expired_queue_files(&cleanup_root, std::time::SystemTime::now())?;
+        let (mut recovered, mut expired) = (0, 0);
+        for meeting in &cleanup_meetings {
+            recovered += recover_interrupted_claims_in(meeting)?;
+            expired += cleanup_expired_queue_files_in(meeting, std::time::SystemTime::now())?;
+        }
         Ok::<_, anyhow::Error>((recovered, expired))
     })
     .await
@@ -200,25 +426,23 @@ pub(crate) async fn serve(
         Ok(Err(error)) => tracing::warn!("file-queue startup cleanup failed: {error:#}"),
         Err(error) => tracing::warn!("file-queue startup cleanup worker failed: {error}"),
     }
-    let mut http_listener = if let Some(bind) = http_bind {
-        match bind_resident_http(bind, auto_http_port, settings_path).await {
-            Ok(listener) => {
-                tracing::info!(
-                    "Membrick resident HTTP listening on {}",
-                    listener.local_addr()?
-                );
-                Some(listener)
-            }
-            Err(error) => {
+    let mut http_listener = transports.http.take();
+    if transports.http_relocated {
+        if let (Some(listener), Some(bind)) = (http_listener.as_ref(), http_bind) {
+            if let Err(error) = persist_selected_http_bind(listener, bind, settings_path) {
                 tracing::warn!(
-                    "resident HTTP listener unavailable; continuing with local transports: {error}"
+                    "resident HTTP listener unavailable; continuing with local transports: {error:#}"
                 );
-                None
+                http_listener = None;
             }
         }
-    } else {
-        None
-    };
+    }
+    if let Some(listener) = http_listener.as_ref() {
+        tracing::info!(
+            "Membrick resident HTTP listening on {}",
+            listener.local_addr()?
+        );
+    }
     let (http_addr_tx, http_addr_rx) = tokio::sync::watch::channel(
         http_listener
             .as_ref()
@@ -242,24 +466,47 @@ pub(crate) async fn serve(
         })
     });
     let queue_wakeup = std::sync::Arc::new(tokio::sync::Notify::new());
-    let _queue_watcher = match queue_dirs(root) {
-        Ok((pending, _, _)) => match watch_directory(&pending, queue_wakeup.clone()) {
-            Ok(watcher) => Some(watcher),
+    // Announce each served queue, so a client that cannot reach this
+    // resident any other way publishes there instead of starting another
+    // resident. Released as soon as the serve loop stops.
+    let served_queues = queue_meetings
+        .iter()
+        .filter_map(|meeting| match hold_queue_served(meeting) {
+            Ok(file) => Some(file),
             Err(error) => {
-                tracing::warn!("resident queue watcher unavailable; using recovery scans: {error}");
+                tracing::warn!(
+                    "could not mark {} as served: {error:#}",
+                    meeting.display()
+                );
                 None
             }
-        },
-        Err(error) => {
-            tracing::warn!("resident queue setup failed; using recovery scans: {error:#}");
-            None
+        })
+        .collect::<Vec<_>>();
+    // One watcher per served queue. Fast recovery scans cover any queue
+    // whose watcher could not start.
+    let mut queue_watchers = Vec::with_capacity(queue_meetings.len());
+    for meeting in &queue_meetings {
+        match queue_dirs_in(meeting) {
+            Ok((pending, _, _)) => match watch_directory(&pending, queue_wakeup.clone()) {
+                Ok(watcher) => queue_watchers.push(watcher),
+                Err(error) => tracing::warn!(
+                    "resident queue watcher unavailable for {}; using recovery scans: {error}",
+                    meeting.display()
+                ),
+            },
+            Err(error) => tracing::warn!(
+                "resident queue setup failed for {}; using recovery scans: {error:#}",
+                meeting.display()
+            ),
         }
-    };
+        tracing::info!("Membrick resident file queue serving {}", meeting.display());
+    }
+    let _queue_watcher = (queue_watchers.len() == queue_meetings.len()).then_some(queue_watchers);
     let mut connections = ResidentConnections::default();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        use tokio::net::UnixListener;
+        let endpoint = transports.endpoint.clone();
         // A previous resident's socket is stale once this process owns the
         // workspace, unless that resident still answers.
         if let Ok(previous) = read_resident_record(root) {
@@ -270,50 +517,14 @@ pub(crate) async fn serve(
             {
                 anyhow::bail!("a resident Membrick service already owns this workspace");
             }
-            let _ = std::fs::remove_file(&previous.socket);
+            if previous.socket != endpoint {
+                let _ = std::fs::remove_file(&previous.socket);
+            }
         }
         // Builds before per-start names used one fixed name per project.
         let _ =
             std::fs::remove_file(runtime_dir(root)?.join(format!("{}.sock", instance_name(root))));
-        let endpoint = new_socket_path(root)?;
-        let mut listener = if endpoint.exists() {
-            // Do not unlink a live owner's socket. Remove only a stale socket
-            // path left behind after its process exited; bind below remains
-            // the final arbiter if multiple starters race here.
-            if tokio::net::UnixStream::connect(&endpoint).await.is_ok() {
-                anyhow::bail!("a resident Membrick service already owns this workspace");
-            }
-            std::fs::remove_file(&endpoint)?;
-            match UnixListener::bind(&endpoint) {
-                Ok(listener) => Some(listener),
-                Err(error) => {
-                    tracing::warn!("resident IPC socket unavailable; using file queue: {error}");
-                    None
-                }
-            }
-        } else {
-            match UnixListener::bind(&endpoint) {
-                Ok(listener) => Some(listener),
-                Err(error) => {
-                    tracing::warn!("resident IPC socket unavailable; using file queue: {error}");
-                    None
-                }
-            }
-        };
-        if listener.is_some() {
-            if let Err(error) = set_socket_permissions(&endpoint) {
-                drop(listener.take());
-                if let Err(cleanup_error) = std::fs::remove_file(&endpoint) {
-                    tracing::warn!(
-                        "could not remove unsecured resident socket {}: {cleanup_error}",
-                        endpoint.display()
-                    );
-                }
-                return Err(error).with_context(|| {
-                    format!("could not secure resident socket {}", endpoint.display())
-                });
-            }
-        }
+        let mut listener = transports.socket.take();
         // Remember which socket file this process created, so shutdown never
         // removes a newer owner's endpoint at the same path.
         let bound_inode = listener
@@ -387,16 +598,18 @@ pub(crate) async fn serve(
                         Err(error) => tracing::warn!("resident HTTP listener retry failed: {error}"),
                     }
                 },
-                _ = queue_wakeup.notified(), if resident_load_finished(load.as_ref()) => if let Err(error) = process_queue_once(&router, root).await {
+                _ = queue_wakeup.notified(), if resident_load_finished(load.as_ref()) => if let Err(error) = process_queues_once(&router, &queue_meetings).await {
                     tracing::warn!("resident file-queue poll failed: {error:#}");
                 },
-                _ = recovery.tick() => if resident_load_finished(load.as_ref()) { if let Err(error) = process_queue_once(&router, root).await {
+                _ = recovery.tick() => if resident_load_finished(load.as_ref()) { if let Err(error) = process_queues_once(&router, &queue_meetings).await {
                     tracing::warn!("resident file-queue recovery scan failed: {error:#}");
                 } },
                 _ = queue_cleanup.tick() => {
-                    let cleanup_root = root.to_owned();
+                    let cleanup_meetings = queue_meetings.clone();
                     match tokio::task::spawn_blocking(move || {
-                        cleanup_expired_queue_files(&cleanup_root, std::time::SystemTime::now())
+                        cleanup_meetings.iter().try_fold(0, |removed, meeting| {
+                            Ok::<_, anyhow::Error>(removed + cleanup_expired_queue_files_in(meeting, std::time::SystemTime::now())?)
+                        })
                     }).await {
                         Ok(Ok(removed)) if removed > 0 => tracing::info!("removed {removed} expired file-queue artifacts"),
                         Ok(Ok(_)) => {}
@@ -412,6 +625,8 @@ pub(crate) async fn serve(
                 gate = &mut shutdown => break gate,
             }
         };
+        // Stop announcing the queues first: nothing reads them from here on.
+        drop(served_queues);
         drop(http_listener);
         drop(listener);
         if let Some(task) = registration_task {
@@ -482,16 +697,18 @@ pub(crate) async fn serve(
                         Err(error) => tracing::warn!("resident HTTP listener retry failed: {error}"),
                     }
                 },
-                _ = queue_wakeup.notified(), if resident_load_finished(load.as_ref()) => if let Err(error) = process_queue_once(&router, root).await {
+                _ = queue_wakeup.notified(), if resident_load_finished(load.as_ref()) => if let Err(error) = process_queues_once(&router, &queue_meetings).await {
                     tracing::warn!("resident file-queue poll failed: {error:#}");
                 },
-                _ = recovery.tick() => if resident_load_finished(load.as_ref()) { if let Err(error) = process_queue_once(&router, root).await {
+                _ = recovery.tick() => if resident_load_finished(load.as_ref()) { if let Err(error) = process_queues_once(&router, &queue_meetings).await {
                     tracing::warn!("resident file-queue recovery scan failed: {error:#}");
                 } },
                 _ = queue_cleanup.tick() => {
-                    let cleanup_root = root.to_owned();
+                    let cleanup_meetings = queue_meetings.clone();
                     match tokio::task::spawn_blocking(move || {
-                        cleanup_expired_queue_files(&cleanup_root, std::time::SystemTime::now())
+                        cleanup_meetings.iter().try_fold(0, |removed, meeting| {
+                            Ok::<_, anyhow::Error>(removed + cleanup_expired_queue_files_in(meeting, std::time::SystemTime::now())?)
+                        })
                     }).await {
                         Ok(Ok(removed)) if removed > 0 => tracing::info!("removed {removed} expired file-queue artifacts"),
                         Ok(Ok(_)) => {}
@@ -507,6 +724,8 @@ pub(crate) async fn serve(
                 gate = &mut shutdown => break gate,
             }
         };
+        // Stop announcing the queues first: nothing reads them from here on.
+        drop(served_queues);
         drop(http_listener);
         if let Some(task) = registration_task {
             task.abort();
@@ -674,8 +893,43 @@ async fn bind_resident_http(
     auto_port: bool,
     settings_path: Option<&Path>,
 ) -> Result<tokio::net::TcpListener> {
+    let (listener, relocated) = select_resident_http_listener(bind, auto_port).await?;
+    if relocated {
+        persist_selected_http_bind(&listener, bind, settings_path)?;
+    }
+    Ok(listener)
+}
+
+/// Record the port chosen after the configured one was taken. Only the
+/// project owner may do this, so a resident that loses the owner lock never
+/// rewrites the live owner's settings.
+fn persist_selected_http_bind(
+    listener: &tokio::net::TcpListener,
+    requested: &str,
+    settings_path: Option<&Path>,
+) -> Result<()> {
+    let actual = listener.local_addr()?;
+    let Some(settings_path) = settings_path else {
+        anyhow::bail!("automatic resident HTTP port selection requires a settings file");
+    };
+    persist_resident_http_bind(settings_path, actual)
+        .context("could not persist the resident HTTP port selected after a bind conflict")?;
+    tracing::info!(
+        "resident HTTP port in {requested} was occupied; using {}",
+        actual.port()
+    );
+    Ok(())
+}
+
+/// Bind the resident HTTP listener without recording anything. The flag says
+/// whether the listener moved to another port because the configured one was
+/// taken.
+async fn select_resident_http_listener(
+    bind: &str,
+    auto_port: bool,
+) -> Result<(tokio::net::TcpListener, bool)> {
     match tokio::net::TcpListener::bind(bind).await {
-        Ok(listener) => Ok(listener),
+        Ok(listener) => Ok((listener, false)),
         Err(error) if auto_port && error.kind() == std::io::ErrorKind::AddrInUse => {
             let requested: std::net::SocketAddr = bind.parse().with_context(|| {
                 format!(
@@ -690,27 +944,7 @@ async fn bind_resident_http(
                 let port = FIRST_PORT + ((preferred_offset + offset) % count) as u16;
                 let candidate = std::net::SocketAddr::new(requested.ip(), port);
                 match tokio::net::TcpListener::bind(candidate).await {
-                    Ok(listener) => {
-                        let actual = listener.local_addr()?;
-                        let Some(settings_path) = settings_path else {
-                            drop(listener);
-                            anyhow::bail!(
-                                "automatic resident HTTP port selection requires a settings file"
-                            );
-                        };
-                        if let Err(error) = persist_resident_http_bind(settings_path, actual) {
-                            drop(listener);
-                            return Err(error).context(
-                                "could not persist the resident HTTP port selected after a bind conflict",
-                            );
-                        }
-                        tracing::info!(
-                            "resident HTTP port {} was occupied; using {}",
-                            requested.port(),
-                            actual.port()
-                        );
-                        return Ok(listener);
-                    }
+                    Ok(listener) => return Ok((listener, true)),
                     Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
                     Err(error) => return Err(error.into()),
                 }
@@ -895,6 +1129,7 @@ mod tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
+            remove_shared_meetings_for_test(&self.0);
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
@@ -1517,6 +1752,328 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// The socket bind a sandbox refuses.
+    #[cfg(unix)]
+    fn sandbox_denies_socket(_: &Path) -> std::io::Result<tokio::net::UnixListener> {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+
+    /// A resident that no client could reach must fail before the owner lock.
+    /// All three channels fail: the socket bind is refused as a sandbox
+    /// refuses it, the configured HTTP port is taken (with automatic port
+    /// selection off), and the queue folder cannot be made because a file
+    /// sits at its path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resident_with_no_usable_transport_fails_before_the_owner_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let runtime = root.join(".membrick/runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("requests"), b"").unwrap();
+        // The /tmp meeting folder exists but is not private, so it is refused.
+        let shared = SharedMeeting::of(&root);
+        std::fs::create_dir_all(&shared.0).unwrap();
+        std::fs::set_permissions(&shared.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bind = occupied.local_addr().unwrap().to_string();
+
+        let result = bind_resident_transports_with(&root, Some(&bind), false, sandbox_denies_socket)
+            .await
+            .unwrap()
+            .ensure_usable();
+
+        let error = format!("{:#}", result.err().expect("no channel works"));
+        assert!(error.contains("no usable resident transport"), "{error}");
+        assert!(error.contains("IPC socket: permission denied"), "{error}");
+        assert!(!error.contains("HTTP: not configured"), "HTTP was configured: {error}");
+        assert!(error.contains("file queue:"), "{error}");
+        assert!(error.contains("must be 700"), "{error}");
+        assert!(
+            !runtime.join("requests").is_dir(),
+            "the queue folder must not exist"
+        );
+        assert!(
+            !runtime.join("workspace-owner.lock").exists(),
+            "the owner lock must not be touched"
+        );
+    }
+
+    /// One working channel is enough to own the project.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resident_with_only_the_file_queue_is_usable() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+
+        let transports = bind_resident_transports_with(&root, None, false, sandbox_denies_socket)
+            .await
+            .unwrap()
+            .ensure_usable()
+            .expect("the file queue is writable");
+
+        assert!(transports.socket.is_none());
+        assert!(transports.ipc_error.is_some());
+        assert!(transports.queue_error.is_none());
+    }
+
+    /// The shared `/tmp` meeting folder of a test project, removed on drop
+    /// because it lives outside the test's own temporary folder.
+    #[cfg(unix)]
+    struct SharedMeeting(PathBuf);
+
+    #[cfg(unix)]
+    impl SharedMeeting {
+        fn of(root: &Path) -> Self {
+            Self(rendezvous_dirs(root)[1].clone())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for SharedMeeting {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Clients try the project folder first, then a per-user, per-project
+    /// folder in `/tmp`.
+    #[cfg(unix)]
+    #[test]
+    fn meeting_folders_are_the_project_then_a_private_tmp_folder() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let dirs = rendezvous_dirs(&root);
+        assert_eq!(dirs[0], root.join(".membrick/runtime"));
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(
+            dirs[1],
+            PathBuf::from(format!("/tmp/membrick-{uid}")).join(project_key(&root))
+        );
+        let other = TempDir::short();
+        assert_ne!(
+            project_key(&root),
+            project_key(&other.0.canonicalize().unwrap()),
+            "each project gets its own folder"
+        );
+    }
+
+    /// A shared folder is used only when it is a real folder owned by this
+    /// user with mode 700.
+    #[cfg(unix)]
+    #[test]
+    fn shared_meeting_folder_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TempDir::short();
+        let open = directory.0.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = format!("{:#}", verify_private_dir(&open).unwrap_err());
+        assert!(error.contains("must be 700"), "{error}");
+
+        let private = directory.0.join("private");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        verify_private_dir(&private).unwrap();
+
+        let link = directory.0.join("link");
+        std::os::unix::fs::symlink(&private, &link).unwrap();
+        let error = format!("{:#}", verify_private_dir(&link).unwrap_err());
+        assert!(error.contains("not a real folder"), "{error}");
+    }
+
+    /// When the project's queue folder cannot be written, a client's request
+    /// goes through the `/tmp` meeting folder, and the resident serving that
+    /// folder answers it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn client_uses_the_tmp_queue_when_the_project_queue_is_blocked() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let shared = SharedMeeting::of(&root);
+        let runtime = root.join(".membrick/runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        // A file where the queue folder must go: the project queue is blocked.
+        std::fs::write(runtime.join("requests"), b"").unwrap();
+
+        let app = Router::new().route(
+            "/echo",
+            post(|axum::Json(payload): axum::Json<Value>| async move { axum::Json(payload) }),
+        );
+        let (meetings, _) = usable_rendezvous_dirs(&root);
+        assert_eq!(meetings, vec![runtime.clone(), shared.0.clone()]);
+        let worker = tokio::spawn(async move {
+            loop {
+                let _ = process_queues_once(&app, &meetings).await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+
+        let client_root = root.clone();
+        let (status, body) = tokio::task::spawn_blocking(move || {
+            queue_post_json(&client_root, "/echo", &serde_json::json!({"value": 7}))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        worker.abort();
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["value"], 7);
+        assert!(shared.0.join("requests/pending").is_dir());
+        assert!(runtime.join("requests").is_file(), "project queue stayed blocked");
+    }
+
+    /// Without starting a resident, a client publishes only into a queue a
+    /// running resident serves, so no request waits in a queue nobody reads.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_request_is_queued_only_where_a_resident_serves() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let _shared = SharedMeeting::of(&root);
+        let project = project_rendezvous_dir(&root);
+        queue_dirs_in(&runtime_dir(&root).unwrap()).unwrap();
+
+        let refused = queue_post_json_to_served(&root, "/echo", &serde_json::json!({"value": 1}));
+        assert!(
+            matches!(refused, Err(ClientTransportError::BeforeDispatch(ref reason)) if reason.contains("no running resident")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(project.join("requests/pending")).unwrap().count(),
+            0,
+            "nothing was left in an unserved queue"
+        );
+
+        let served = hold_queue_served(&project).unwrap();
+        assert!(queue_is_served(&project));
+        let app = Router::new().route(
+            "/echo",
+            post(|axum::Json(payload): axum::Json<Value>| async move { axum::Json(payload) }),
+        );
+        let meetings = vec![project.clone()];
+        let worker = tokio::spawn(async move {
+            loop {
+                let _ = process_queues_once(&app, &meetings).await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+        let client_root = root.clone();
+        let (status, body) = tokio::task::spawn_blocking(move || {
+            queue_post_json_to_served(&client_root, "/echo", &serde_json::json!({"value": 2}))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        worker.abort();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["value"], 2);
+
+        drop(served);
+        assert!(!queue_is_served(&project), "the lock goes with the resident");
+    }
+
+    /// A resident serving only the `/tmp` folder is found by a client whose
+    /// project queue is blocked.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_served_tmp_queue_is_used_when_the_project_queue_is_blocked() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let shared = SharedMeeting::of(&root);
+        let runtime = root.join(".membrick/runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("requests"), b"").unwrap();
+        let tmp = prepare_rendezvous_dir(&root, &shared.0).unwrap();
+        let _served = hold_queue_served(&tmp).unwrap();
+
+        let app = Router::new().route(
+            "/echo",
+            post(|axum::Json(payload): axum::Json<Value>| async move { axum::Json(payload) }),
+        );
+        let meetings = vec![tmp.clone()];
+        let worker = tokio::spawn(async move {
+            loop {
+                let _ = process_queues_once(&app, &meetings).await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+        let client_root = root.clone();
+        let (status, body) = tokio::task::spawn_blocking(move || {
+            queue_post_json_to_served(&client_root, "/echo", &serde_json::json!({"value": 3}))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        worker.abort();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["value"], 3);
+    }
+
+    /// When the project folder blocks leases, a client registers in the
+    /// `/tmp` meeting folder, and the resident counts that lease before it
+    /// stops for being idle.
+    #[cfg(unix)]
+    #[test]
+    fn a_lease_in_the_tmp_folder_keeps_the_resident_alive() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let shared = SharedMeeting::of(&root);
+        let runtime = root.join(".membrick/runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("provider-leases"), b"").unwrap();
+
+        let lease = ProviderSessionLease::acquire(&root, "test").unwrap();
+        assert_eq!(
+            provider_lease_files(&shared.0.join("provider-leases"))
+                .unwrap()
+                .len(),
+            1,
+            "the lease is registered in the /tmp meeting folder"
+        );
+        let (meetings, _) = usable_rendezvous_dirs(&root);
+        assert!(
+            no_provider_sessions_in(&meetings).unwrap().is_none(),
+            "a held lease in /tmp keeps the resident up"
+        );
+        drop(lease);
+        // A child that another test is starting can hold a copy of the lease
+        // lock between fork and exec, so the release may show a moment late.
+        // The resident polls the same way.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while no_provider_sessions_in(&meetings).unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the released lease still keeps the resident up"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A resident that loses the owner lock drops its transports before
+    /// serving, and must leave no socket file behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_unserved_transports_removes_their_socket() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let transports = bind_resident_transports(&root, None, false)
+            .await
+            .unwrap()
+            .ensure_usable()
+            .unwrap();
+        let endpoint = transports.endpoint.clone();
+        assert!(endpoint.exists());
+        assert!(
+            read_resident_record(&root).is_err(),
+            "only the owner records its socket"
+        );
+        drop(transports);
+        assert!(!endpoint.exists());
+    }
+
     /// A project root long enough, in non-English characters, that a socket
     /// inside its runtime directory would exceed the platform limit.
     #[cfg(unix)]
@@ -1676,6 +2233,7 @@ mod resident_http_port_tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
+            super::remove_shared_meetings_for_test(&self.0);
             let _ = fs::remove_dir_all(&self.0);
         }
     }

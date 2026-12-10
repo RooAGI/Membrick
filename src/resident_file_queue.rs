@@ -16,8 +16,15 @@ pub(crate) struct QueueResponse {
 pub(crate) const QUEUE_ARTIFACT_RETENTION: std::time::Duration =
     std::time::Duration::from_secs(24 * 60 * 60);
 
+/// The queue folders in the project's own meeting folder.
+#[cfg(test)]
 pub(crate) fn queue_dirs(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
-    let base = root.join(".membrick").join("runtime").join("requests");
+    queue_dirs_in(&project_rendezvous_dir(root))
+}
+
+/// The queue folders inside one meeting folder (see `resident_rendezvous`).
+pub(crate) fn queue_dirs_in(meeting: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
+    let base = meeting.join("requests");
     let pending = base.join("pending");
     let claimed = base.join("claimed");
     let responses = base.join("responses");
@@ -41,8 +48,15 @@ pub(crate) fn queue_dirs(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
 /// Recover claims left by a resident that exited unexpectedly. The request
 /// might already have mutated MemoryService before the crash, so never replay
 /// it. Return an explicit uncertain result to a still-waiting client instead.
+#[cfg(test)]
 pub(crate) fn recover_interrupted_claims(root: &Path) -> Result<usize> {
-    let (_, claimed, responses) = queue_dirs(root)?;
+    recover_interrupted_claims_in(&project_rendezvous_dir(root))
+}
+
+/// [`recover_interrupted_claims`] for one meeting folder. Call it only while
+/// holding the project owner lock.
+pub(crate) fn recover_interrupted_claims_in(meeting: &Path) -> Result<usize> {
+    let (_, claimed, responses) = queue_dirs_in(meeting)?;
     let mut recovered = 0;
     for entry in fs::read_dir(&claimed)? {
         let entry = entry?;
@@ -95,11 +109,20 @@ pub(crate) fn recover_interrupted_claims(root: &Path) -> Result<usize> {
 /// Remove old pending work, orphaned responses, and incomplete temporary
 /// files. Claimed requests are handled separately at resident startup, when
 /// the workspace owner lock proves the previous resident is gone.
+#[cfg(test)]
 pub(crate) fn cleanup_expired_queue_files(
     root: &Path,
     now: std::time::SystemTime,
 ) -> Result<usize> {
-    let (pending, claimed, responses) = queue_dirs(root)?;
+    cleanup_expired_queue_files_in(&project_rendezvous_dir(root), now)
+}
+
+/// [`cleanup_expired_queue_files`] for one meeting folder.
+pub(crate) fn cleanup_expired_queue_files_in(
+    meeting: &Path,
+    now: std::time::SystemTime,
+) -> Result<usize> {
+    let (pending, claimed, responses) = queue_dirs_in(meeting)?;
     let mut removed = 0;
     for directory in [&pending, &claimed, &responses] {
         for entry in fs::read_dir(directory)? {
@@ -163,15 +186,125 @@ pub(crate) fn queue_post_json_classified(
     })
 }
 
+/// The lock a resident holds on each queue it serves, for its whole life.
+fn served_lock_path(meeting: &Path) -> PathBuf {
+    meeting.join("requests").join("served.lock")
+}
+
+/// Mark `meeting`'s queue as served by this resident until the returned file
+/// is dropped. The OS releases the lock if the resident crashes.
+pub(crate) fn hold_queue_served(meeting: &Path) -> Result<fs::File> {
+    queue_dirs_in(meeting)?;
+    let path = served_lock_path(meeting);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    // A client checks with a brief shared lock; wait it out.
+    file.lock()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    Ok(file)
+}
+
+/// Whether a running resident serves `meeting`'s queue right now. Opens the
+/// lock read-only, so it works where the folder can be read but not changed.
+pub(crate) fn queue_is_served(meeting: &Path) -> bool {
+    let Ok(file) = fs::File::open(served_lock_path(meeting)) else {
+        return false;
+    };
+    matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
+}
+
+/// Whether a running resident serves any of the project's queues. Such a
+/// resident owns the project, so starting another could only fail.
+pub(crate) fn resident_serves_a_queue(root: &Path) -> bool {
+    rendezvous_dirs(root).iter().any(|meeting| queue_is_served(meeting))
+}
+
+pub(crate) const SERVED_ONLY_BY_QUEUE: &str =
+    "a running resident owns this project but is reachable only through its file queue, which serves POST requests only";
+
+/// Publish through a meeting folder that a running resident serves now,
+/// without starting a resident. A request is never left in a queue that no
+/// resident is serving, where it could run long after its caller gave up.
+pub(crate) fn queue_post_json_to_served(
+    root: &Path,
+    path: &str,
+    payload: &Value,
+) -> std::result::Result<(StatusCode, Value), ClientTransportError> {
+    let mut skipped = Vec::new();
+    for meeting in rendezvous_dirs(root) {
+        if !queue_is_served(&meeting) {
+            continue;
+        }
+        if meeting != project_rendezvous_dir(root) {
+            #[cfg(unix)]
+            if let Err(error) = meeting
+                .parent()
+                .map_or(Ok(()), verify_private_dir)
+                .and_then(|()| verify_private_dir(&meeting))
+            {
+                skipped.push(format!("{}: {error:#}", meeting.display()));
+                continue;
+            }
+        }
+        let mut published = false;
+        match queue_post_json_in(&meeting, path, payload, &mut published) {
+            Ok(response) => return Ok(response),
+            Err(error) if published => {
+                return Err(ClientTransportError::Uncertain(error.to_string()))
+            }
+            Err(error) => skipped.push(format!("{}: {error:#}", meeting.display())),
+        }
+    }
+    Err(ClientTransportError::BeforeDispatch(if skipped.is_empty() {
+        "no running resident serves a file queue".to_owned()
+    } else {
+        format!("no served file queue accepted the request: {}", skipped.join("; "))
+    }))
+}
+
+/// Publish through the first meeting folder that accepts the request. A
+/// folder that fails before the request is published is skipped; once it is
+/// published, its result is final and no other folder is tried.
 pub(crate) fn queue_post_json_impl(
     root: &Path,
     path: &str,
     payload: &Value,
     published: &mut bool,
 ) -> Result<(StatusCode, Value)> {
+    let mut skipped = Vec::new();
+    for dir in rendezvous_dirs(root) {
+        // Prepare each folder only when reached, so one outside the project
+        // is created only after an earlier folder failed.
+        let meeting = match prepare_rendezvous_dir(root, &dir) {
+            Ok(meeting) => meeting,
+            Err(error) => {
+                skipped.push(format!("{}: {error:#}", dir.display()));
+                continue;
+            }
+        };
+        match queue_post_json_in(&meeting, path, payload, published) {
+            Ok(response) => return Ok(response),
+            Err(error) if *published => return Err(error),
+            Err(error) => skipped.push(format!("{}: {error:#}", meeting.display())),
+        }
+    }
+    anyhow::bail!("no writable file queue: {}", skipped.join("; "))
+}
+
+fn queue_post_json_in(
+    meeting: &Path,
+    path: &str,
+    payload: &Value,
+    published: &mut bool,
+) -> Result<(StatusCode, Value)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-    let (pending, _, responses) = queue_dirs(root)?;
+    let (pending, _, responses) = queue_dirs_in(meeting)?;
     let (events_tx, events_rx) = std::sync::mpsc::channel();
     let mut response_watcher =
         notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -234,11 +367,36 @@ pub(crate) fn queue_post_json_impl(
     anyhow::bail!("resident file-queue request timed out; outcome may be unknown")
 }
 
+/// Serve the project's own queue folder.
+#[cfg(test)]
 pub(crate) async fn process_queue_once(router: &Router, root: &Path) -> Result<()> {
+    process_queues_once(router, &[project_rendezvous_dir(root)]).await
+}
+
+/// Serve every meeting folder's queue once.
+pub(crate) async fn process_queues_once(router: &Router, meetings: &[PathBuf]) -> Result<()> {
     const MAX_IN_FLIGHT: usize = 32;
-    let root = root.to_owned();
-    let claims =
-        tokio::task::spawn_blocking(move || claim_pending_requests(&root, MAX_IN_FLIGHT)).await??;
+    let meetings = meetings.to_vec();
+    let claims = tokio::task::spawn_blocking(move || -> Result<Vec<(PathBuf, PathBuf)>> {
+        let mut claims = Vec::new();
+        let mut first_error = None;
+        for meeting in &meetings {
+            if claims.len() >= MAX_IN_FLIGHT {
+                break;
+            }
+            match claim_pending_requests_in(meeting, MAX_IN_FLIGHT - claims.len()) {
+                Ok(mut batch) => claims.append(&mut batch),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) if claims.is_empty() => Err(error),
+            _ => Ok(claims),
+        }
+    })
+    .await??;
     let mut tasks = tokio::task::JoinSet::new();
     for (claim, responses) in claims {
         let router = router.clone();
@@ -256,8 +414,11 @@ pub(crate) async fn process_queue_once(router: &Router, root: &Path) -> Result<(
 
 /// Atomically claim a bounded batch. Filesystem enumeration, rename, and file
 /// reads stay off the resident's async executor threads.
-pub(crate) fn claim_pending_requests(root: &Path, limit: usize) -> Result<Vec<(PathBuf, PathBuf)>> {
-    let (pending, claimed, responses) = queue_dirs(root)?;
+pub(crate) fn claim_pending_requests_in(
+    meeting: &Path,
+    limit: usize,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let (pending, claimed, responses) = queue_dirs_in(meeting)?;
     let mut entries = fs::read_dir(&pending)?
         .filter_map(std::result::Result::ok)
         .filter(|entry| {

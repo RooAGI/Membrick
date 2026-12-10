@@ -23,6 +23,10 @@ pub(crate) struct ServerConfiguration {
     pub(crate) bind: Option<String>,
     pub(crate) resident_http_bind: Option<String>,
     pub(crate) resident_http_auto_port: Option<bool>,
+    /// An extra private folder where clients and the resident exchange
+    /// queued requests and leases, for sandboxes that allow neither the
+    /// project runtime folder nor `/tmp`. Must be absolute.
+    pub(crate) client_runtime_dir: Option<PathBuf>,
     /// Generated convenience URL; the listener is configured separately.
     pub(crate) dashboard_url: Option<String>,
     pub(crate) index: Option<PathBuf>,
