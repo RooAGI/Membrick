@@ -57,7 +57,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
 tower = { version = "0.5", features = ["limit", "timeout"] }
-jsonwebtoken = { version = "10.3", default-features = false, features = ["rust_crypto"] }
+jsonwebtoken = { version = "10.3", default-features = false, features = ["aws_lc_rs"] }
 aho-corasick = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 comrak = { version = "0.20", default-features = false }
