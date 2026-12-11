@@ -49,6 +49,7 @@ nav:
       - HTTP server: server.md
       - Server configuration: server-configuration.md
       - Docker: docker.md
+      - Floo: floo.md
       - Python: python.md
       - Node.js: node.md
       - Rust: memory-client-rust.md
