@@ -309,11 +309,15 @@ batched through the resident writer. The backend watches the configured
 workspace, reconciles Markdown changes into its retained workspace store, and
 publishes them through the same writer before recording the new filesystem
 fingerprint.
-Bundled Rust provider hooks and MCP adapters always use a per-user local socket
-(Unix domain socket on macOS/Linux, named pipe on Windows) and start the
-resident owner on the first request. They do not read environment variables to
-select a transport or server. This avoids local TCP firewall rules and keeps
-one `MemoryService` per workspace. The standalone HTTP API remains available
+Bundled Rust provider hooks and MCP adapters reach the resident owner through a
+per-user local socket first (Unix domain socket on macOS/Linux, named pipe on
+Windows), then the configured loopback HTTP listener, then a file queue in a
+private meeting folder, and start the resident on the first request when none
+is running. They do not read environment variables to select a transport or
+server. This avoids local TCP firewall rules, works inside agent sandboxes
+that block sockets, and keeps one `MemoryService` per workspace. See
+[local IPC architecture](local-ipc-architecture.md) for the order and the
+sandbox rules. The standalone HTTP API remains available
 to external clients and is configured through its command-line options.
 The local resident service writes startup and listener diagnostics to the
 project's `.membrick/runtime/resident.log`; startup rotates it to one backup

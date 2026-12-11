@@ -686,7 +686,16 @@ mod tests {
         let first = WorkspaceOwnerLock::acquire(&root).unwrap();
         assert!(WorkspaceOwnerLock::acquire(&root).is_err());
         drop(first);
-        assert!(WorkspaceOwnerLock::acquire(&root).is_ok());
+        // A child that another test is starting can hold a copy of the lock
+        // between fork and exec, so the release may show a moment late.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while WorkspaceOwnerLock::acquire(&root).is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the released owner lock is still held"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let _ = fs::remove_dir_all(root);
     }
 

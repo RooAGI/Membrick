@@ -2,9 +2,9 @@
 
 Bundled Rust provider MCP adapters and lifecycle hooks send workspace requests
 to one resident Membrick owner. They use local IPC first, an optional configured
-loopback HTTP listener second, and a project-local file queue when socket
-creation is blocked. Every transport reaches the same router, writer, and
-`MemoryService` instance.
+loopback HTTP listener second, and a file queue when socket creation is
+blocked. Every transport reaches the same router, writer, and `MemoryService`
+instance.
 
 ## Request path
 
@@ -39,14 +39,84 @@ search routes.
 The client first tries the workspace's resident IPC endpoint. If
 `resident_http_bind` is configured in `.membrick/server.toml`, it next tries
 that loopback HTTP listener. If both socket transports are unavailable, it
-writes one atomic request file under the project's `.membrick/runtime/requests`
-directory and waits for the resident to return a matching response file. If no
-owner is available, the client starts resident-server mode. Concurrent first
-requests coordinate through a kernel-backed startup lock in
+writes one atomic request file into a file queue and waits for the resident to
+return a matching response file. If no owner is available, the client starts
+resident-server mode.
+
+### Meeting folders
+
+The file queue, the provider leases and the provider lifecycle lock live in a
+meeting folder. There are up to three, tried in the same order by every
+provider:
+
+1. `<project>/.membrick/runtime`
+2. `/tmp/membrick-<uid>/<project key>` on macOS and Linux
+3. `<client_runtime_dir>/<project key>`, when `.membrick/server.toml` sets
+   `client_runtime_dir` to an absolute path
+
+The project key is a hash of the canonical project root only, so a sandbox
+that changes environment variables cannot split a client from its resident.
+A folder outside the project is used only when it and its parent are real
+folders, not symlinks, owned by the current user with mode `0700`. Anyone who
+could write such a folder could add memories, and anyone who could read it
+could read results, so a folder that fails the check is skipped, never
+repaired.
+
+A client registers its lease in the first meeting folder it can write. The
+resident serves the queue of every meeting folder it can prepare, counts
+leases in all of them before an idle stop, and holds every folder's lifecycle
+lock while it stops.
+
+The resident holds a `served.lock` in each queue it serves for as long as it
+serves it. When a client cannot reach the resident by socket, it publishes a
+write into a queue whose `served.lock` is held, without starting a resident;
+a request is never left in a queue no resident serves. If a resident serves a
+queue but the client can write none of them, the client reports that the
+resident is reachable only through its file queue instead of starting a
+second resident.
+
+A resident opens its channels before it takes the workspace owner lock: the
+socket, the HTTP listener if configured, and every writable meeting folder's
+queue. If none of them works, it exits with `no usable resident transport` and
+never takes the lock, so a resident no client could reach never blocks the
+project. `scripts/check_resident_sandbox.sh` checks this, and the `/tmp`
+queue, under a real macOS sandbox.
+
+Concurrent first requests coordinate through a kernel-backed startup lock in
 `.membrick/runtime/`; the `.starting` marker is status metadata only. A starter
 reclaims or replaces that marker only after acquiring the lock. The separate
 workspace owner lock prevents a second resident or standalone HTTP process
 from opening another writer for the same project.
+
+### Running inside an agent sandbox
+
+An agent sandbox may deny some of these channels to hooks and MCP adapters.
+Membrick needs at least one of them:
+
+| Channel | What the sandbox must allow |
+|---|---|
+| Local IPC | Creating and connecting to Unix sockets in `.membrick/runtime` (or the system temp folder for a long project path) |
+| Loopback HTTP | Binding and connecting to `resident_http_bind`, by default a port from `8465` to `9999` on `127.0.0.1` |
+| File queue | Writing one meeting folder: `.membrick/runtime`, `/tmp/membrick-<uid>`, or the folder set by `client_runtime_dir` |
+
+The resident is usually started by the first hook or adapter, so it runs in
+the same sandbox and also needs to write the project's `.membrick` folder for
+its stores and owner lock. A resident started outside the sandbox, for example
+with `membrick --resident-server` in a normal terminal, only needs the client
+to reach one of the channels above.
+
+If no channel works, the resident's log in `.membrick/runtime/resident.log`
+ends with:
+
+```text
+no usable resident transport, so this resident will not own the project:
+IPC socket: …; HTTP: …; file queue: …. Allow one of them in the sandbox
+```
+
+Each part names the error for that channel. Hooks then fail open, so the agent
+continues without memory, and MCP tools return an unavailable error. If the
+sandbox allows only a folder of its own, set `client_runtime_dir` in
+`.membrick/server.toml` to an absolute path inside it.
 
 The process that starts a resident watches it until an endpoint responds.
 If the child exits before binding, the starter removes only its own marker and
@@ -179,6 +249,7 @@ are retained for 24 hours, then removed; incomplete temporary files follow the
 same retention period. Cleanup runs at resident startup and every 15 minutes.
 The startup recovery handles claims only after the previous resident has lost
 the project owner lock, so an active request is never mistaken for an orphan.
+Recovery and cleanup run in every meeting folder the resident serves.
 
 ## Resident memory ownership
 

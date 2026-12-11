@@ -294,7 +294,9 @@ fn handle_hook_with_backend(
             &root,
             kind.event_name(),
             &input.session_id,
-            input.prompt.as_deref().unwrap_or_default(),
+            &crate::integrations::capture_text::retrieval_query(
+                input.prompt.as_deref().unwrap_or_default(),
+            ),
             backend,
         ),
         // Tool hooks are recorded for telemetry only; they never retrieve.
