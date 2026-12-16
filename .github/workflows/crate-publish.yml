@@ -4,6 +4,16 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to publish, for example v0.11.0
+        required: true
+        type: string
+      source_commit:
+        description: Full commit SHA containing the release source
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -17,14 +27,22 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit || github.sha }}
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Match release tag to crate version
         id: version
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$SOURCE_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]
+            test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          fi
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           package_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
           test "$RELEASE_TAG" = "v$package_version"
           echo "value=$package_version" >> "$GITHUB_OUTPUT"
@@ -76,11 +94,19 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit || github.sha }}
 
       - name: Match registry metadata to release version
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$SOURCE_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]
+            test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          fi
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           package_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
           test "$RELEASE_TAG" = "v$package_version"
           python3 - "$package_version" <<'PY'
