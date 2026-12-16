@@ -26,6 +26,8 @@ exclude = [
     "mkdocs.yml",
     "package-lock.json",
     "requirements-docs.txt",
+    # This legacy alias points to a directory absent from the crate package.
+    "lint-AI",
 ]
 
 [lib]
