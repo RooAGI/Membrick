@@ -828,6 +828,47 @@ fn push_list_line(lines: &mut Vec<String>, label: &str, items: &[String]) {
     }
 }
 
+/// Split a Blender data-block name into searchable words. Artists name
+/// assets in camelCase and snake_case (`OrnamentGold`, `UT-UV_color_fade`),
+/// which index as single tokens, so a query for "gold ornament" would miss
+/// the material entirely. Returns the spaced lowercase form when it adds
+/// words the raw name does not already carry.
+fn spaced_name(name: &str) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = name.chars().collect();
+    for (index, ch) in chars.iter().enumerate() {
+        if !ch.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if let Some(prev) = current.chars().last() {
+            let next_is_lower = chars
+                .get(index + 1)
+                .is_some_and(|next| next.is_lowercase());
+            let boundary = (prev.is_lowercase() && ch.is_uppercase())
+                || (prev.is_uppercase() && ch.is_uppercase() && next_is_lower)
+                || (prev.is_alphabetic() && ch.is_numeric())
+                || (prev.is_numeric() && ch.is_alphabetic());
+            if boundary {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(*ch);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    let spaced = words
+        .iter()
+        .map(|word| word.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (spaced.contains(' ') && spaced != name.to_lowercase()).then_some(spaced)
+}
+
 /// One document under construction.
 struct Block {
     kind: String,
@@ -840,10 +881,14 @@ struct Block {
 
 impl Block {
     fn new(kind: &str, name: &str, headline: String) -> Self {
+        let mut lines = vec![headline];
+        if let Some(spaced) = spaced_name(name) {
+            lines.push(format!("Name words: {spaced}."));
+        }
         Block {
             kind: kind.to_string(),
             name: name.to_string(),
-            lines: vec![headline],
+            lines,
             collection: None,
             filters: Vec::new(),
             links: Vec::new(),
@@ -1960,6 +2005,25 @@ mod tests {
       "render": {"engine": "CYCLES", "resolution": [1920, 1080],
                  "fps": 24, "samples": 128}
     }"#;
+
+    #[test]
+    fn spaced_name_splits_camel_snake_and_digits() {
+        assert_eq!(
+            spaced_name("OrnamentGold").as_deref(),
+            Some("ornament gold")
+        );
+        assert_eq!(
+            spaced_name("ScratchedMetal").as_deref(),
+            Some("scratched metal")
+        );
+        assert_eq!(
+            spaced_name("UT-UV_color_fade").as_deref(),
+            Some("ut uv color fade")
+        );
+        assert_eq!(spaced_name("Branch1.043").as_deref(), Some("branch 1 043"));
+        assert_eq!(spaced_name("Star"), None);
+        assert_eq!(spaced_name("grass"), None);
+    }
 
     fn write_christmas(root: &Path) -> Result<()> {
         fs::write(

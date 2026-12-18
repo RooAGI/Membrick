@@ -204,9 +204,11 @@ def _group_sockets(group):
 
 
 def _material_summary(material):
-    fields = {"use_nodes": bool(_get(material, "use_nodes"))}
+    # Material.use_nodes is deprecated in 5.x (gone in 6.0); the node
+    # tree's presence is the version-proof signal.
+    tree = _get(material, "node_tree")
+    fields = {"use_nodes": tree is not None}
     fields["base_color"] = _vec(_get(material, "diffuse_color"))
-    tree = _get(material, "node_tree") if fields["use_nodes"] else None
     if tree is not None:
         for node in _get(tree, "nodes", []) or []:
             if _get(node, "type") == "BSDF_PRINCIPLED":
@@ -313,23 +315,39 @@ def _data_users():
 
 
 def _action_users():
+    """Map action name -> names of data-blocks animating with it.
+
+    Animation data lives on far more than objects: light and camera data,
+    materials, worlds, node groups, meshes, and more all carry it. Scan
+    every bpy.data collection that can hold it.
+    """
     users = {}
-    for obj in bpy.data.objects:
-        anim = _get(obj, "animation_data")
-        if anim is None:
-            continue
-        actions = []
-        action = _get(anim, "action")
-        if action is not None:
-            actions.append(action)
-        for track in _get(anim, "nla_tracks", []) or []:
-            for strip in _get(track, "strips", []) or []:
-                strip_action = _get(strip, "action")
-                if strip_action is not None:
-                    actions.append(strip_action)
-        for found in actions:
-            if _get(found, "name") and obj.name not in users.setdefault(found.name, []):
-                users[found.name].append(obj.name)
+    collections = (
+        "objects", "meshes", "curves", "metaballs", "armatures", "materials",
+        "worlds", "node_groups", "lights", "cameras", "textures", "particles",
+        "scenes", "lattices", "volumes", "speakers", "lightprobes", "masks",
+        "shape_keys", "linestyles", "movieclips", "cache_files", "sounds",
+        "images", "grease_pencils", "grease_pencils_v3",
+    )
+    for attr in collections:
+        for datablock in _get(bpy.data, attr, []) or []:
+            anim = _get(datablock, "animation_data")
+            if anim is None:
+                continue
+            actions = []
+            action = _get(anim, "action")
+            if action is not None:
+                actions.append(action)
+            for track in _get(anim, "nla_tracks", []) or []:
+                for strip in _get(track, "strips", []) or []:
+                    strip_action = _get(strip, "action")
+                    if strip_action is not None:
+                        actions.append(strip_action)
+            for found in actions:
+                if _get(found, "name") and datablock.name not in users.setdefault(
+                    found.name, []
+                ):
+                    users[found.name].append(datablock.name)
     return users
 
 
@@ -341,11 +359,18 @@ def _fcurve_count(action):
     found = False
     for layer in _get(action, "layers", []) or []:
         for strip in _get(layer, "strips", []) or []:
-            channelbag = _get(strip, "channelbag")
-            fcurves = _get(channelbag, "fcurves") if channelbag is not None else None
-            if fcurves is not None:
-                found = True
-                total += _safe(lambda: len(fcurves), 0)
+            # 4.x: strip.channelbag is the bag. 5.x: channelbag became a
+            # method and the bags live in strip.channelbags.
+            bags = list(_get(strip, "channelbags", []) or [])
+            if not bags:
+                channelbag = _get(strip, "channelbag")
+                if channelbag is not None and not callable(channelbag):
+                    bags = [channelbag]
+            for bag in bags:
+                fcurves = _get(bag, "fcurves")
+                if fcurves is not None:
+                    found = True
+                    total += _safe(lambda: len(fcurves), 0)
     return total if found else None
 
 
@@ -498,7 +523,9 @@ def build_dump():
         entry = _entry(
             world,
             {
-                "use_nodes": bool(_get(world, "use_nodes")),
+                # World.use_nodes is deprecated in 5.x; tree presence is
+                # the version-proof signal.
+                "use_nodes": tree is not None,
                 "color": _vec(_get(world, "color")),
                 "environment_texture": environment,
             },
@@ -559,10 +586,19 @@ def build_dump():
                 )
             )
 
+    # Blender 5.x moved the compositor to scene.compositing_node_group and
+    # dropped scene.node_tree; Scene.use_nodes is deprecated there.
     compositor = None
-    if _get(scene, "use_nodes") and _get(scene, "node_tree") is not None:
+    compositor_tree = _get(scene, "compositing_node_group")
+    if compositor_tree is None:
+        # Legacy path; only touch the deprecated use_nodes when the old
+        # node_tree attribute exists at all.
+        legacy_tree = _get(scene, "node_tree")
+        if legacy_tree is not None and _get(scene, "use_nodes"):
+            compositor_tree = legacy_tree
+    if compositor_tree is not None:
         compositor = {"name": "Compositor", "scene": scene.name}
-        compositor.update(_node_summary(_get(scene, "node_tree")))
+        compositor.update(_node_summary(compositor_tree))
 
     meshes = [
         _entry(
@@ -587,11 +623,17 @@ def build_dump():
             points += _safe(lambda: len(spline.bezier_points), 0)
             points += _safe(lambda: len(spline.points), 0)
         body = _get(curve, "body")
+        # Curve data-blocks have no .type; the RNA class says which kind.
+        curve_type = {
+            "TextCurve": "FONT",
+            "SurfaceCurve": "SURFACE",
+            "Curve": "CURVE",
+        }.get(_get(_get(curve, "bl_rna"), "identifier"))
         curves.append(
             _entry(
                 curve,
                 {
-                    "type": _get(curve, "type"),
+                    "type": curve_type,
                     "splines": _safe(lambda: len(curve.splines)),
                     "points": points or None,
                     "body": body[:500] if body else None,
