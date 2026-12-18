@@ -54,6 +54,48 @@ A session pack sits next to the existing recorded-session commands:
 recorded session locally, and a session pack makes that same session
 importable somewhere else.
 
+## Harbor export
+
+The pack is Membrick's native format. The same export also writes a
+[Harbor](https://docs.harborframework.com/tasks/overview) task, so a
+pack can be run and measured as an agent task:
+
+```sh
+membrick export pack blender-christmas-tree . --session <session-id> \
+  --format harbor --output tasks/blender-christmas-tree
+```
+
+The `export_pack` MCP tool takes the same `format: "harbor"` argument
+(plus `org` for the Harbor package name, default `membrick`, so the
+task is `membrick/<pack-name>`). The task directory is self-contained:
+
+```text
+blender-christmas-tree/
+  task.toml            schema 1.4, [task] from the pack manifest
+  environment/
+    Dockerfile         installs Membrick, imports the pack at build time
+    pack/              the embedded pack (pack.json, documents.jsonl)
+  steps/part-1/        one Harbor step per `part` filter value
+    instruction.md     that part's step documents, in seq order
+    tests/test.sh      verifier, writes /logs/verifier/reward.txt
+    solution/README.md reference-solution placeholder
+  steps/part-2/ ...
+  tests/test.sh        base verifier fallback
+```
+
+Documents grouped by a `part` filter become Harbor
+[multi-step](https://docs.harborframework.com/tasks/multi-step) steps;
+packs without parts export as a single-step task with a root
+`instruction.md`, `tests/`, and `solution/`. The environment declares
+Membrick as a stdio MCP server in `task.toml`, so compatible agents
+start with the pack already in memory. Packs tagged `blender` also get
+Blender installed in the image; other packs get a plain Python image.
+
+The generated verifier is generic: it checks that the agent recorded
+progress in Membrick memory. Task authors add domain checks (expected
+files, scene state, values from the pack documents) to `tests/test.sh`
+before publishing the task.
+
 ## Import
 
 ```sh

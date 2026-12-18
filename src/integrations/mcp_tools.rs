@@ -1632,7 +1632,9 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                     "license":{"type":"string"},
                     "version":{"type":"string","default":"1.0.0"},
                     "tags":{"type":"array","items":{"type":"string"}},
-                    "overwrite":{"type":"boolean","default":false,"description":"Replace an existing pack at output_path."}
+                    "overwrite":{"type":"boolean","default":false,"description":"Replace an existing pack at output_path."},
+                    "format":{"type":"string","enum":["pack","harbor"],"default":"pack","description":"Export format. \"pack\" is the native Membrick pack; \"harbor\" writes a Harbor task directory (task.toml, instruction, environment with the pack imported, tests) instead."},
+                    "org":{"type":"string","description":"Harbor package organization for format \"harbor\" (task name becomes <org>/<name>)."}
                 },
                 "required":["name"],
                 "additionalProperties":false
@@ -1739,7 +1741,9 @@ pub(crate) fn dispatch_export_pack(
     root: &Path,
     provider: &str,
 ) -> Result<Value, String> {
-    use crate::memory_pack::{default_pack_output, export_pack, PackExportOptions, PackScope};
+    use crate::memory_pack::{
+        default_pack_output, export_pack, PackExportFormat, PackExportOptions, PackScope,
+    };
 
     const ALLOWED: &[&str] = &[
         "name",
@@ -1754,6 +1758,8 @@ pub(crate) fn dispatch_export_pack(
         "version",
         "tags",
         "overwrite",
+        "format",
+        "org",
     ];
     if let Some(unknown) = arguments
         .as_object()
@@ -1814,6 +1820,13 @@ pub(crate) fn dispatch_export_pack(
         .get("overwrite")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if let Some(format) = get_str("format") {
+        options.format =
+            PackExportFormat::parse(format).map_err(|error| format!("{error:#}"))?;
+    }
+    if let Some(org) = get_str("org") {
+        options.harbor_org = org.to_string();
+    }
     let output = get_str("output_path")
         .map(|path| {
             let path = Path::new(path);

@@ -120,6 +120,32 @@ pub struct PackExportOptions {
     pub origin_provider: Option<String>,
     /// Replace an existing pack directory at the output path.
     pub overwrite: bool,
+    /// Output format: the native pack directory, or a Harbor task.
+    pub format: PackExportFormat,
+    /// Harbor package organization (`<org>/<name>` in task.toml).
+    pub harbor_org: String,
+}
+
+/// Export format. The pack is Membrick's native format; Harbor is an
+/// additional export target (https://docs.harborframework.com/tasks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PackExportFormat {
+    #[default]
+    Pack,
+    Harbor,
+}
+
+impl PackExportFormat {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "pack" => Ok(Self::Pack),
+            "harbor" => Ok(Self::Harbor),
+            other => anyhow::bail!("format must be \"pack\" or \"harbor\": {other}"),
+        }
+    }
+    pub fn describe(&self) -> &'static str {
+        match self { Self::Pack => "pack", Self::Harbor => "harbor" }
+    }
 }
 
 impl PackExportOptions {
@@ -135,6 +161,8 @@ impl PackExportOptions {
             scope,
             origin_provider: None,
             overwrite: false,
+            format: PackExportFormat::Pack,
+            harbor_org: "membrick".to_string(),
         }
     }
 }
@@ -199,6 +227,7 @@ pub struct PackExportReport {
     pub path: String,
     pub document_count: usize,
     pub scope: String,
+    pub format: String,
 }
 
 /// Outcome of an import.
@@ -365,7 +394,7 @@ pub fn export_pack(
         "pack output must not be inside the .membrick/memory store: {}",
         output.display()
     );
-    if output.join(PACK_MANIFEST_FILE).exists() && !options.overwrite {
+    if options.format == PackExportFormat::Pack && output.join(PACK_MANIFEST_FILE).exists() && !options.overwrite {
         anyhow::bail!(
             "a pack already exists at {}; pass overwrite to replace it",
             output.display()
@@ -418,15 +447,26 @@ pub fn export_pack(
         jsonl.push_str(&serde_json::to_string(document)?);
         jsonl.push('\n');
     }
-    write_pack_file(output, PACK_DOCUMENTS_FILE, jsonl.as_bytes())?;
-    let manifest_json = serde_json::to_string_pretty(&manifest)?;
-    write_pack_file(output, PACK_MANIFEST_FILE, manifest_json.as_bytes())?;
+    if options.format == PackExportFormat::Harbor {
+        if output.join("task.toml").exists() && !options.overwrite {
+            anyhow::bail!(
+                "a Harbor task already exists at {}; pass overwrite to replace it",
+                output.display()
+            );
+        }
+        write_harbor_task(output, options, &manifest, &documents, &jsonl)?;
+    } else {
+        write_pack_file(output, PACK_DOCUMENTS_FILE, jsonl.as_bytes())?;
+        let manifest_json = serde_json::to_string_pretty(&manifest)?;
+        write_pack_file(output, PACK_MANIFEST_FILE, manifest_json.as_bytes())?;
+    }
 
     Ok(PackExportReport {
         name: manifest.name,
         path: output.display().to_string(),
         document_count: manifest.document_count,
         scope: manifest.scope,
+        format: options.format.describe().to_string(),
     })
 }
 
@@ -781,6 +821,292 @@ pub fn pack_filters(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect()
 }
+
+/// Harbor task export. The pack stays the native format; this writes the
+/// same documents as a Harbor task directory (instruction, environment,
+/// tests, solution) per https://docs.harborframework.com/tasks/overview
+/// so the knowledge can be run and measured as an agent task. The pack
+/// itself is embedded under `environment/pack/` and imported at image
+/// build time, so the task is self-contained and the agent starts with
+/// the memory loaded. Documents grouped by a `part` filter become
+/// Harbor multi-step steps (https://docs.harborframework.com/tasks/multi-step);
+/// anything else is a single-step task.
+fn harbor_steps(documents: &[SourceDocument]) -> Vec<(String, Vec<&SourceDocument>)> {
+    let mut parts: Vec<String> = Vec::new();
+    for document in documents {
+        if let Some(part) = document.filters.get("part") {
+            if !parts.contains(part) {
+                parts.push(part.clone());
+            }
+        }
+    }
+    if parts.len() < 2 {
+        return Vec::new();
+    }
+    parts.sort_by(|a, b| {
+        a.parse::<i64>()
+            .unwrap_or(i64::MAX)
+            .cmp(&b.parse::<i64>().unwrap_or(i64::MAX))
+            .then_with(|| a.cmp(b))
+    });
+    parts
+        .into_iter()
+        .map(|part| {
+            let docs = documents
+                .iter()
+                .filter(|d| d.filters.get("part") == Some(&part))
+                .collect();
+            (format!("part-{part}"), docs)
+        })
+        .collect()
+}
+
+fn toml_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+fn harbor_task_toml(
+    options: &PackExportOptions,
+    manifest: &PackManifest,
+    steps: &[(String, Vec<&SourceDocument>)],
+) -> String {
+    let org = if options.harbor_org.trim().is_empty() {
+        "membrick"
+    } else {
+        options.harbor_org.trim()
+    };
+    let mut out = String::new();
+    out.push_str("# Generated by `membrick export pack --format harbor`.\n");
+    out.push_str("schema_version = \"1.4\"\n");
+    if !steps.is_empty() {
+        out.push_str("multi_step_reward_strategy = \"mean\"\n");
+    }
+    out.push_str("\n[task]\n");
+    out.push_str(&format!(
+        "name = {}\n",
+        toml_string(&format!("{org}/{}", manifest.name))
+    ));
+    out.push_str(&format!("version = {}\n", toml_string(&manifest.version)));
+    out.push_str(&format!(
+        "description = {}\n",
+        toml_string(&manifest.description)
+    ));
+    if manifest.author.trim().is_empty() {
+        out.push_str("authors = []\n");
+    } else {
+        out.push_str(&format!(
+            "authors = [{{ name = {} }}]\n",
+            toml_string(manifest.author.trim())
+        ));
+    }
+    let keywords: Vec<String> = manifest.tags.iter().map(|t| toml_string(t)).collect();
+    out.push_str(&format!("keywords = [{}]\n", keywords.join(", ")));
+    out.push_str("\n[metadata]\n");
+    out.push_str("generated_by = \"membrick export pack --format harbor\"\n");
+    out.push_str(&format!(
+        "membrick_pack = {}\n",
+        toml_string(&manifest.name)
+    ));
+    out.push_str(&format!(
+        "document_count = {}\n",
+        manifest.document_count
+    ));
+    if !manifest.source.trim().is_empty() {
+        out.push_str(&format!("source = {}\n", toml_string(&manifest.source)));
+    }
+    if !manifest.license.trim().is_empty() {
+        out.push_str(&format!(
+            "license = {}\n",
+            toml_string(&manifest.license)
+        ));
+    }
+    out.push_str("\n[verifier]\ntimeout_sec = 600.0\n");
+    out.push_str("\n[agent]\ntimeout_sec = 3600.0\n");
+    out.push_str("\n[environment]\nbuild_timeout_sec = 1800.0\nworkdir = \"/workspace\"\n");
+    out.push_str(
+        "\n[[environment.mcp_servers]]\nname = \"membrick\"\ntransport = \"stdio\"\ncommand = \"membrick\"\nargs = [\"serve\", \"claude\", \"/workspace\"]\n",
+    );
+    for (name, _) in steps {
+        out.push_str(&format!("\n[[steps]]\nname = {}\n", toml_string(name)));
+    }
+    out
+}
+
+fn harbor_instruction(
+    manifest: &PackManifest,
+    title: &str,
+    documents: &[&SourceDocument],
+    step_label: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# {title}\n\n"));
+    if !manifest.description.trim().is_empty() {
+        out.push_str(manifest.description.trim());
+        out.push_str("\n\n");
+    }
+    out.push_str(
+        "The knowledge for this task is in your Membrick memory: the pack \
+         was imported into /workspace before you started. Search Membrick \
+         (the `search` MCP tool, or `membrick query \"<text>\" /workspace`) \
+         for each step before acting, follow the steps in order, and save \
+         your progress with `add_memory` after each completed step so a \
+         fresh session can resume where you stopped.\n\n",
+    );
+    if let Some(label) = step_label {
+        out.push_str(&format!("This step covers {label}.\n\n"));
+    }
+    if !manifest.source.trim().is_empty() {
+        out.push_str(&format!("Source: {}\n\n", manifest.source.trim()));
+    }
+    out.push_str("## Steps\n\n");
+    for document in documents {
+        let content = document
+            .content
+            .trim()
+            .strip_prefix("assistant:")
+            .map(str::trim)
+            .unwrap_or_else(|| document.content.trim());
+        out.push_str(content);
+        out.push_str("\n\n");
+    }
+    out
+}
+
+fn harbor_test_script(step_label: &str, last_seq: Option<i64>) -> String {
+    let seq_check = match last_seq {
+        Some(seq) => format!(
+            "# Progress through seq {seq} should be recorded in memory.\n\
+             if membrick query \"tutorial progress next step\" \"$WORKSPACE\" 2>/dev/null | grep -qi \"step\"; then\n  score=1\nfi\n"
+        ),
+        None => "if membrick query \"progress\" \"$WORKSPACE\" 2>/dev/null | grep -qi \"step\"; then\n  score=1\nfi\n".to_string(),
+    };
+    format!(
+        "#!/bin/bash\n\
+         # Verifier for {step_label}, generated by membrick export pack --format harbor.\n\
+         # Generic check: the agent recorded progress in Membrick memory.\n\
+         # Task authors: add domain checks here (expected files, scene state,\n\
+         # values from the pack documents) and set score from those.\n\
+         set -u\n\
+         WORKSPACE=\"${{MEMBRICK_WORKSPACE:-/workspace}}\"\n\
+         REWARD_DIR=\"${{HARBOR_REWARD_DIR:-/logs/verifier}}\"\n\
+         mkdir -p \"$REWARD_DIR\"\n\
+         score=0\n\
+         {seq_check}\
+         echo \"$score\" > \"$REWARD_DIR/reward.txt\"\n"
+    )
+}
+
+fn harbor_dockerfile(manifest: &PackManifest) -> String {
+    let blender = manifest
+        .tags
+        .iter()
+        .any(|tag| tag.eq_ignore_ascii_case("blender"));
+    let mut out = String::new();
+    out.push_str("# Generated by `membrick export pack --format harbor`.\n");
+    out.push_str("FROM python:3.12-slim\n\n");
+    out.push_str("RUN pip install --no-cache-dir membrick\n");
+    if blender {
+        // Tag-driven extra: blender-tagged packs get Blender installed.
+        out.push_str(
+            "RUN apt-get update && apt-get install -y --no-install-recommends blender \\\n    && rm -rf /var/lib/apt/lists/*\n",
+        );
+    }
+    out.push_str("\nWORKDIR /workspace\n");
+    out.push_str("COPY pack/ /opt/membrick-pack/\n");
+    out.push_str(
+        "RUN membrick install claude /workspace \\\n    && membrick import pack /opt/membrick-pack /workspace\n",
+    );
+    out
+}
+
+fn write_harbor_file(path: &Path, contents: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    fs::write(path, contents).with_context(|| format!("cannot write {}", path.display()))
+}
+
+fn write_harbor_task(
+    output: &Path,
+    options: &PackExportOptions,
+    manifest: &PackManifest,
+    documents: &[SourceDocument],
+    documents_jsonl: &str,
+) -> Result<()> {
+    let steps = harbor_steps(documents);
+    write_harbor_file(
+        &output.join("task.toml"),
+        harbor_task_toml(options, manifest, &steps).as_bytes(),
+    )?;
+    // The embedded pack makes the task self-contained.
+    let pack_dir = output.join("environment").join("pack");
+    write_harbor_file(
+        &pack_dir.join(PACK_DOCUMENTS_FILE),
+        documents_jsonl.as_bytes(),
+    )?;
+    write_harbor_file(
+        &pack_dir.join(PACK_MANIFEST_FILE),
+        serde_json::to_string_pretty(manifest)?.as_bytes(),
+    )?;
+    write_harbor_file(
+        &output.join("environment").join("Dockerfile"),
+        harbor_dockerfile(manifest).as_bytes(),
+    )?;
+    let solution_readme = "# Reference solution\n\n\
+        Generated by `membrick export pack --format harbor`. Add a \
+        `solve.sh` here that completes the task without an agent (the \
+        oracle run), following the steps in the instruction. Until then \
+        this task has no reference solution.\n";
+    if steps.is_empty() {
+        let all: Vec<&SourceDocument> = documents.iter().collect();
+        write_harbor_file(
+            &output.join("instruction.md"),
+            harbor_instruction(manifest, &manifest.name, &all, None).as_bytes(),
+        )?;
+        let last_seq = documents.iter().filter_map(SourceDocument::seq).max();
+        write_harbor_file(
+            &output.join("tests").join("test.sh"),
+            harbor_test_script(&manifest.name, last_seq).as_bytes(),
+        )?;
+        write_harbor_file(
+            &output.join("solution").join("README.md"),
+            solution_readme.as_bytes(),
+        )?;
+    } else {
+        // Multi-step: per-step instruction/tests/solution under steps/,
+        // plus a base tests/test.sh fallback (Harbor overlays step tests
+        // on the base tests directory).
+        let last_seq = documents.iter().filter_map(SourceDocument::seq).max();
+        write_harbor_file(
+            &output.join("tests").join("test.sh"),
+            harbor_test_script(&manifest.name, last_seq).as_bytes(),
+        )?;
+        for (name, docs) in &steps {
+            let step_dir = output.join("steps").join(name);
+            let label = format!(
+                "{} ({} steps)",
+                name.replace('-', " "),
+                docs.len()
+            );
+            write_harbor_file(
+                &step_dir.join("instruction.md"),
+                harbor_instruction(manifest, &manifest.name, docs, Some(&label)).as_bytes(),
+            )?;
+            let step_last_seq = docs.iter().filter_map(|d| d.seq()).max();
+            write_harbor_file(
+                &step_dir.join("tests").join("test.sh"),
+                harbor_test_script(&label, step_last_seq).as_bytes(),
+            )?;
+            write_harbor_file(
+                &step_dir.join("solution").join("README.md"),
+                solution_readme.as_bytes(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1393,6 +1719,80 @@ mod tests {
         let mut target = service();
         let report = import_pack(&mut target, &dir).unwrap();
         assert_eq!(report.added, 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn harbor_export_multi_step_from_parts() {
+        let dir = temp_dir("harbor-multi");
+        let task_dir = dir.join("tree-task");
+        let mut source = service();
+        add_ordered(&mut source, "s2", "tutorial", "Step two: Branch Rings 100.", 2, vec![], pack_filters(&[("part", "1")]));
+        add_ordered(&mut source, "s1", "tutorial", "Step one: download bark.", 1, vec![], pack_filters(&[("part", "1")]));
+        add_ordered(&mut source, "s3", "tutorial", "Step three: emission strength 20.", 3, vec![], pack_filters(&[("part", "2")]));
+        let mut options = PackExportOptions::new("tree", PackScope::Session("tutorial".into()));
+        options.format = PackExportFormat::Harbor;
+        options.description = "Build the tree.".into();
+        options.author = "RooAGI".into();
+        options.tags = vec!["blender".into(), "tutorial".into()];
+        let report = export_pack(&source, &options, &task_dir).unwrap();
+        assert_eq!(report.format, "harbor");
+        assert_eq!(report.document_count, 3);
+        let toml = fs::read_to_string(task_dir.join("task.toml")).unwrap();
+        assert!(toml.contains("schema_version = \"1.4\""), "{toml}");
+        assert!(toml.contains("name = \"membrick/tree\""), "{toml}");
+        assert!(toml.contains("multi_step_reward_strategy = \"mean\""), "{toml}");
+        assert!(toml.contains("[[steps]]\nname = \"part-1\""), "{toml}");
+        assert!(toml.contains("[[steps]]\nname = \"part-2\""), "{toml}");
+        assert!(toml.contains("[[environment.mcp_servers]]"), "{toml}");
+        let part1 = fs::read_to_string(task_dir.join("steps/part-1/instruction.md")).unwrap();
+        assert!(part1.find("Step one").unwrap() < part1.find("Branch Rings 100").unwrap(), "{part1}");
+        assert!(!part1.contains("emission strength 20"), "{part1}");
+        let part2 = fs::read_to_string(task_dir.join("steps/part-2/instruction.md")).unwrap();
+        assert!(part2.contains("emission strength 20"), "{part2}");
+        for rel in ["tests/test.sh", "steps/part-1/tests/test.sh", "steps/part-2/tests/test.sh",
+                    "steps/part-1/solution/README.md", "environment/Dockerfile",
+                    "environment/pack/pack.json", "environment/pack/documents.jsonl"] {
+            assert!(task_dir.join(rel).exists(), "missing {rel}");
+        }
+        let test_sh = fs::read_to_string(task_dir.join("steps/part-1/tests/test.sh")).unwrap();
+        assert!(test_sh.contains("/logs/verifier"), "{test_sh}");
+        assert!(test_sh.contains("reward.txt"), "{test_sh}");
+        let dockerfile = fs::read_to_string(task_dir.join("environment/Dockerfile")).unwrap();
+        assert!(dockerfile.contains("pip install --no-cache-dir membrick"), "{dockerfile}");
+        assert!(dockerfile.contains("blender"), "blender tag installs blender: {dockerfile}");
+        assert!(dockerfile.contains("membrick import pack /opt/membrick-pack /workspace"), "{dockerfile}");
+        // Embedded pack is a valid pack in step order.
+        let (manifest, documents) = read_pack(&task_dir.join("environment/pack")).unwrap();
+        assert_eq!(manifest.document_count, 3);
+        assert_eq!(documents[0].seq(), Some(1));
+        // Deterministic: re-export elsewhere, same task.toml and instructions.
+        let task2 = dir.join("tree-task-2");
+        export_pack(&source, &options, &task2).unwrap();
+        assert_eq!(toml, fs::read_to_string(task2.join("task.toml")).unwrap());
+        assert_eq!(part1, fs::read_to_string(task2.join("steps/part-1/instruction.md")).unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn harbor_export_single_step_fallback() {
+        let dir = temp_dir("harbor-single");
+        let task_dir = dir.join("notes-task");
+        let mut source = service();
+        add(&mut source, "n1", "session-a", "A remembered decision.");
+        let mut options = PackExportOptions::new("notes", PackScope::Session("session-a".into()));
+        options.format = PackExportFormat::Harbor;
+        options.harbor_org = "rooagi".into();
+        export_pack(&source, &options, &task_dir).unwrap();
+        let toml = fs::read_to_string(task_dir.join("task.toml")).unwrap();
+        assert!(toml.contains("name = \"rooagi/notes\""), "{toml}");
+        assert!(!toml.contains("[[steps]]"), "{toml}");
+        assert!(task_dir.join("instruction.md").exists());
+        assert!(task_dir.join("tests/test.sh").exists());
+        assert!(task_dir.join("solution/README.md").exists());
+        assert!(!task_dir.join("steps").exists());
+        let dockerfile = fs::read_to_string(task_dir.join("environment/Dockerfile")).unwrap();
+        assert!(!dockerfile.contains("install -y"), "no blender without the tag: {dockerfile}");
         let _ = fs::remove_dir_all(dir);
     }
 }

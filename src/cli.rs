@@ -143,7 +143,7 @@ pub enum IndexInspectView {
 #[command(
     name = "membrick",
     version = env!("CARGO_PKG_VERSION"),
-    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n  membrick export pack <NAME> [PATH] [--session ID|--group ID] [--output DIR]\n  membrick import pack <PACK_DIR> [PATH]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, claude-desktop, codex, agy. Providers: claude, claude-desktop, codex, gemini, agy, muse, openclaw, hermes, roo-runtime."
+    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n  membrick export pack <NAME> [PATH] [--session ID|--group ID] [--format pack|harbor] [--output DIR]\n  membrick import pack <PACK_DIR> [PATH]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, claude-desktop, codex, agy. Providers: claude, claude-desktop, codex, gemini, agy, muse, openclaw, hermes, roo-runtime."
 )]
 /// CLI arguments for the membrick binary.
 pub struct Args {
@@ -566,6 +566,12 @@ pub struct Args {
     /// Replace an existing pack at the output directory.
     #[arg(long, hide = true)]
     pub pack_overwrite: bool,
+    /// Pack export format: `pack` (native) or `harbor` (Harbor task).
+    #[arg(long, hide = true)]
+    pub pack_format: Option<String>,
+    /// Harbor package organization for `--format harbor`.
+    #[arg(long, hide = true)]
+    pub pack_org: Option<String>,
     #[arg(long, default_value_t = 2_000_000, hide = true)]
     pub max_config_bytes: u64,
     #[arg(long, default_value_t = 100_000_000, hide = true)]
@@ -857,6 +863,8 @@ fn normalize_project_command(args: &mut Vec<String>) {
                 replace_option(args, "--version", "--pack-version");
                 replace_option(args, "--provider", "--pack-provider");
                 replace_switch(args, "--overwrite", "--pack-overwrite");
+                replace_option(args, "--format", "--pack-format");
+                replace_option(args, "--org", "--pack-org");
                 return;
             }
             _ => {}
