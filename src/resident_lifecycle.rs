@@ -443,6 +443,23 @@ pub(crate) fn starting_lock_path(marker: &Path) -> PathBuf {
     marker.with_extension("startup.lock")
 }
 
+/// Whether a resident may still be starting. The starter leaves the marker
+/// until the resident records its socket and removes it, so a served queue
+/// with the marker present, or with no record yet, is a resident part-way
+/// up, not one reachable only through its queue. A resident that finished
+/// starting has neither sign: the marker is gone and, on Unix, the record
+/// names its socket even when a sandbox blocks connecting to it.
+pub(crate) fn resident_may_be_starting(root: &Path) -> bool {
+    if starting_path(root).is_ok_and(|marker| marker.exists()) {
+        return true;
+    }
+    #[cfg(unix)]
+    if read_resident_record(root).is_err() {
+        return true;
+    }
+    false
+}
+
 pub(crate) fn resident_log_path(root: &Path) -> Result<PathBuf> {
     Ok(runtime_dir(root)?.join("resident.log"))
 }

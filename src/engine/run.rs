@@ -1440,8 +1440,8 @@ fn run_recapture_session(args: &crate::cli::Args, session_id: &str) -> Result<()
 /// promote/replay` for local recorded-session work.
 fn run_pack_command(args: &crate::cli::Args) -> Result<()> {
     use crate::memory_pack::{
-        default_pack_output, export_pack, import_pack, with_project_store, PackExportOptions,
-        PackScope,
+        default_pack_output, export_pack, import_pack, with_project_store, PackExportFormat,
+        PackExportOptions, PackScope,
     };
     let root = Path::new(&args.path);
     if let Some(pack_path) = args.import_pack.as_deref() {
@@ -1482,6 +1482,12 @@ fn run_pack_command(args: &crate::cli::Args) -> Result<()> {
         .unwrap_or_default();
     options.origin_provider = args.pack_provider.clone();
     options.overwrite = args.pack_overwrite;
+    if let Some(format) = &args.pack_format {
+        options.format = PackExportFormat::parse(format)?;
+    }
+    if let Some(org) = &args.pack_org {
+        options.harbor_org = org.clone();
+    }
     let output = args
         .pack_output
         .as_deref()

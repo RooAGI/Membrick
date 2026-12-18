@@ -385,7 +385,7 @@ impl GeminiMcp {
                     .and_then(Value::as_u64)
                     .unwrap_or(5)
                     .clamp(1, 20) as usize;
-                let filters = match mcp_tools::search_provider_filters(&args) {
+                let filters = match mcp_tools::search_argument_filters(&args) {
                     Ok(filters) => filters,
                     Err(message) => return Ok(error_response(id, -32602, &message)),
                 };
@@ -524,7 +524,8 @@ fn tool_definitions(provider_display_name: &str) -> Vec<ToolDefinition> {
             name: "search".into(),
             description: format!("Search {name} project memory."),
             input_schema: schema(
-                json!({"query":{"type":"string"},"top_k":{"type":"integer"},"provider": mcp_tools::provider_argument_schema(),"session_id": {"type": "string", "description": "Optional conversation session id for follow-up resolution against prior session state. When omitted, the search inherits the session most recently seen active in this workspace (tracked by Membrick hooks); omit entirely only for stateless search."}}),
+                json!({"query":{"type":"string"},"top_k":{"type":"integer"},"provider": mcp_tools::provider_argument_schema(),
+                        "filters": mcp_tools::filters_argument_schema(),"session_id": {"type": "string", "description": "Optional conversation session id for follow-up resolution against prior session state. When omitted, the search inherits the session most recently seen active in this workspace (tracked by Membrick hooks); omit entirely only for stateless search."}}),
                 vec!["query"],
             ),
         },

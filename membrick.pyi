@@ -134,6 +134,9 @@ class Memory:
         request_id: Optional[str] = ...,
         session_id: Optional[str] = ...,
         wait_for_visibility: bool = ...,
+        seq: Optional[int] = ...,
+        links: Optional[Sequence[str]] = ...,
+        filters: Optional[Mapping[str, str]] = ...,
     ) -> Dict[str, Any]: ...
 
     def add_transaction(
@@ -231,6 +234,9 @@ class MemorySession:
         messages: Union[str, Mapping[str, Any], Sequence[Mapping[str, Any]]],
         request_id: Optional[str] = ...,
         wait_for_visibility: bool = ...,
+        seq: Optional[int] = ...,
+        links: Optional[Sequence[str]] = ...,
+        filters: Optional[Mapping[str, str]] = ...,
     ) -> Dict[str, Any]: ...
 
     def search(

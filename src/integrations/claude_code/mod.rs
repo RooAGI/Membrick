@@ -922,7 +922,7 @@ impl ClaudeMcp {
         match tool_name {
             "search" => {
                 if let Some(name) =
-                    unknown_argument(&arguments, &["query", "top_k", "provider", "session_id"])
+                    unknown_argument(&arguments, &["query", "top_k", "provider", "session_id", "filters"])
                 {
                     return Ok(error_response(
                         id,
@@ -943,7 +943,7 @@ impl ClaudeMcp {
                     .and_then(Value::as_u64)
                     .unwrap_or(DEFAULT_QUERY_TOP_K as u64)
                     .clamp(1, 20) as usize;
-                let filters = match mcp_tools::search_provider_filters(&arguments) {
+                let filters = match mcp_tools::search_argument_filters(&arguments) {
                     Ok(filters) => filters,
                     Err(message) => return Ok(error_response(id, -32602, &message)),
                 };
@@ -1240,6 +1240,7 @@ impl ClaudeMcp {
                         "query": { "type": "string" },
                         "top_k": { "type": "integer", "minimum": 1, "maximum": 20, "default": DEFAULT_QUERY_TOP_K },
                         "provider": mcp_tools::provider_argument_schema(),
+                        "filters": mcp_tools::filters_argument_schema(),
                         "session_id": { "type": "string", "description": "Optional conversation session id. When supplied, the search resolves follow-up phrasing and temporal anchors against the bounded prior state for this session before retrieval. When omitted, the search inherits the session most recently seen active in this workspace (tracked by Membrick hooks); omit entirely only for stateless search." },
                     },
                     "required": ["query"],
