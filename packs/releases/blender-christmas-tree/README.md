@@ -41,4 +41,7 @@ picks up at the right step — Part boundaries make natural session breaks.
   Sapling Tree Gen add-on before starting.
 - A few values are not stated in the tutorial (exact render resolution,
   most color RGBs) and are flagged in the steps rather than invented.
-- Step order and prev/next navigation are carried in each step's text.
+- Pack version 1.1.0 is stored in step order. Each step also carries a
+  structured `seq` filter, part and executable filters, and prev/next links,
+  so an agent can address a step directly instead of relying only on content
+  search.
