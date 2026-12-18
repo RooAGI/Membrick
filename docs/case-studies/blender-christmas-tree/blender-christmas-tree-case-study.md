@@ -2,7 +2,7 @@
 
 **Status:** Working end-to-end demo
 **Project:** A Blender Christmas tree built by following an imported Membrick memory pack
-**Pack:** `blender-christmas-tree`, 129 step documents
+**Pack:** `blender-christmas-tree` v1.1.0, 129 step documents in structural step order
 
 ## Summary
 
@@ -57,9 +57,11 @@ I split the three part tutorial into 129 step documents. Each step has a title, 
 | Mixed | 73 | Agent work plus some hand work or judgment |
 | Manual | 14 | A person has to do it, such as downloads, add-on setup, placement by eye, or color correction |
 
-The steps were loaded into Membrick memory and exported as the `blender-christmas-tree` pack. A pack is a directory with a `pack.json` manifest and a `documents.jsonl` file. The manifest carries the name, description, author, source, license note, tags, and document count. The documents are the memory itself, so the pack is portable and reviewable. It is not a copy of a local index directory.
+The steps were loaded into Membrick memory and exported as the `blender-christmas-tree` pack. A pack is a directory with a `pack.json` manifest and a `documents.jsonl` file. The manifest carries the name, description, author, source, license note, tags, document count, and an ordered sequence of document IDs. The documents are the memory itself, so the pack is portable and reviewable. It is not a copy of a local index directory.
 
-That distinction matters. Another person does not need my machine, my index files, or my session. They import the documents into their own project, Membrick indexes them locally, and their agent can search the same steps.
+Pack v1.1.0 also makes the order structural. `documents.jsonl` is written in step order from 1 to 129. Each step carries a queryable `seq` filter, structured part and executable filters, and prev/next links. An agent can address step 1 directly with a `{"seq": 1}` search filter instead of hoping a phrase such as “first step” ranks well, and it can navigate from step 36 to step 37 through the link.
+
+That distinction matters. Another person does not need my machine, my index files, or my session. They import the documents into their own project, Membrick indexes them locally, and their agent can search and navigate the same steps.
 
 ## The build
 
@@ -103,6 +105,10 @@ These are the checks behind the video.
 | Pack import into a fresh project | `added 129` |
 | Re-import of the same pack | `added 0, updated 129` |
 | Search `download bark texture HDRI` | Step 1 at rank 1 |
+| Search with filter `{"seq": 1}` | Step 1 at rank 1 |
+| Search with filter `{"seq": 37}` | Step 37 at rank 1 |
+| Pack file order | `documents.jsonl` and manifest sequence both run from step 1 to step 129 |
+| Step navigation | Step 36 links next to step 37, and step 37 links back to step 36 |
 | Search `branch rings leaf scale` | Step 18 at rank 1, Step 9 with Branch Rings 100 at rank 2 |
 | Search `emission strength` | Step 60 at rank 1, emission strength 20 |
 | Search `ornament material settings` | Step 87 at rank 1 |
@@ -113,15 +119,29 @@ These are the checks behind the video.
 
 The Blender adapter is the other half of project memory. A small script inside Blender writes a JSON scene dump next to the `.blend` file. Membrick indexes one document per data-block, covering objects, materials, collections, node groups, images, armatures, actions, particles, lights, cameras, linked libraries, Asset Browser catalogs, and the long tail of Blender asset types. The agent can then search the project it is working on, not only the tutorial it is following.
 
+## The same pack as a Harbor task
+
+The pack is Membrick's native format, but it can also be exported as a [Harbor](https://docs.harborframework.com/tasks/overview) multi-step task:
+
+```bash
+membrick export pack blender-christmas-tree --format harbor
+```
+
+The exporter maps the pack manifest to `task.toml`, groups the sequenced documents by tutorial part into Harbor steps, embeds the pack in the task environment, imports it at image build, and declares Membrick as a stdio MCP server. The generated Christmas tree task has three steps covering 36, 44, and 49 tutorial steps. Its instructions preserve the step order and subtle values, and its verifier scripts write Harbor rewards.
+
+That gives the same memory two uses. A person can import the pack and build the tree. An evaluation can run the Harbor task and measure whether an agent can build it, with or without the imported memory. The generated task follows Harbor's documented schema and its verifier logic was exercised locally. It has not yet been run through Harbor's own CLI or built as a Docker image.
+
 Related work:
 
 - [PR #157](https://github.com/RooAGI/Membrick/pull/157) adds the Claude Desktop install target.
 - [PR #158](https://github.com/RooAGI/Membrick/pull/158) adds the Blender adapter covering all asset types through scene dumps.
 - [PR #159](https://github.com/RooAGI/Membrick/pull/159) adds memory pack export and import through the CLI and MCP tools.
+- [PR #161](https://github.com/RooAGI/Membrick/pull/161) adds structural pack ordering and Harbor task export.
+- [PR #162](https://github.com/RooAGI/Membrick/pull/162) adds the packs folder and the ordered Christmas tree release pack.
 
 ## Try it
 
-Memory pack support is in PR #159 at the time of writing. Once that is available in your Membrick build, the flow is:
+With a Membrick build that includes memory packs and structural ordering, the flow is:
 
 ```bash
 # Point Membrick at your Blender project folder.
@@ -139,10 +159,12 @@ stored in Membrick memory (pack: blender-christmas-tree, 129 steps).
 
 - At the start of every session, search Membrick for
   "tutorial progress next step". If a progress memory exists, resume
-  at the step it names. If none exists, start at step 1: search
-  "download bark texture HDRI".
-- For each step, search Membrick for the step by its title or key
-  values, read the full step, and use the exact values given.
+  at the step it names. If none exists, start at step 1 by searching
+  with the filter {"seq": 1}.
+- For each step, address it directly with its seq filter when you know
+  the step number, or search by title and key values when you do not.
+  Read the full step, follow its prev/next links, and use the exact
+  values given.
 - After finishing a step, save progress with add_memory and supersede
   the previous progress memory, so only the latest progress is current.
 - For manual steps, tell me what I need to do by hand and wait.
@@ -157,13 +179,13 @@ This demo proves memory, search, import, execution of the detail rich stages, pr
 
 - 14 steps are manual and 73 are mixed. Texture and HDRI downloads, Sapling add-on setup, ornament and cord placement by eye, and RGB curve color correction need a person or careful judgment.
 - Some assets should be staged before building: the Bark001 texture, Artist Workshop HDRI, fabric and wrapping paper textures, and the Sapling add-on.
-- Search works best by content and key values. Queries such as `branch rings leaf scale` land on the exact steps. Queries such as `first step` rank poorly, so the instruction block starts from a content search.
-- The pack file is not yet in step order, and part or execution metadata lives in document text rather than structured filters. Prev and next step survive as text inside each step, which the agent can follow, but structural order is a clear next improvement for the pack format.
+- Sequence addressing is exact only for now. A `seq` filter can address one step directly, but there is no range query yet for requests such as steps 37 through 44.
+- The Harbor export follows the documented task schema and its generated verifier was exercised locally, but the generated task still needs validation through Harbor's own CLI and a Docker image build.
 - The tree in the video uses procedural bark and area lights. It does not use Ryan King Art's model, textures, HDRI, or hand placement, so it does not match his final render. It is recognizably built from his method, and it still falls short of his artistry.
 - The live Claude Desktop loop still needs filming on a Mac. The terminal recording proves the process with real tools. The Desktop recording will prove the experience most Blender users will actually have.
 
 ## What this establishes
 
-A tutorial can become memory. Memory can become a pack. A pack can move to a fresh project and let an agent start building immediately, with the subtle details intact and a clear place to resume after the session ends.
+A tutorial can become memory. Memory can become a pack. A pack can move to a fresh project and let an agent start building immediately, with the subtle details intact, structural step order, and a clear place to resume after the session ends. The same pack can also become a Harbor task, so the build can be measured as well as followed.
 
 That is the point of Membrick in Blender. Not AI built into Blender. Memory for your agent, kept locally, holding what is still true.
