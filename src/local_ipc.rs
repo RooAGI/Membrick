@@ -466,6 +466,50 @@ pub(crate) async fn serve_with_transports(
         })
     });
     let queue_wakeup = std::sync::Arc::new(tokio::sync::Notify::new());
+    // Record the socket before announcing the served queues, so a client
+    // that sees a served queue can already reach this resident by socket
+    // instead of failing its first call against a resident part-way up.
+    // The previous-owner check comes first: bailing after overwriting the
+    // record would point clients at a socket that is about to vanish.
+    #[cfg(unix)]
+    let (listener, endpoint, bound_inode) = {
+        use std::os::unix::fs::MetadataExt;
+        let endpoint = transports.endpoint.clone();
+        // A previous resident's socket is stale once this process owns the
+        // workspace, unless that resident still answers.
+        if let Ok(previous) = read_resident_record(root) {
+            if previous.pid != std::process::id()
+                && tokio::net::UnixStream::connect(&previous.socket)
+                    .await
+                    .is_ok()
+            {
+                anyhow::bail!("a resident Membrick service already owns this workspace");
+            }
+            if previous.socket != endpoint {
+                let _ = std::fs::remove_file(&previous.socket);
+            }
+        }
+        // Builds before per-start names used one fixed name per project.
+        let _ =
+            std::fs::remove_file(runtime_dir(root)?.join(format!("{}.sock", instance_name(root))));
+        let listener = transports.socket.take();
+        // Remember which socket file this process created, so shutdown never
+        // removes a newer owner's endpoint at the same path.
+        let bound_inode = listener
+            .as_ref()
+            .and_then(|_| std::fs::metadata(&endpoint).ok())
+            .map(|metadata| metadata.ino());
+        if listener.is_some() {
+            let record = ResidentRecord {
+                pid: std::process::id(),
+                socket: endpoint.clone(),
+            };
+            if let Err(error) = write_resident_record(root, &record) {
+                tracing::warn!("could not record the resident socket; clients will use HTTP or the file queue: {error:#}");
+            }
+        }
+        (listener, endpoint, bound_inode)
+    };
     // Announce each served queue, so a client that cannot reach this
     // resident any other way publishes there instead of starting another
     // resident. Released as soon as the serve loop stops.
@@ -506,40 +550,7 @@ pub(crate) async fn serve_with_transports(
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let endpoint = transports.endpoint.clone();
-        // A previous resident's socket is stale once this process owns the
-        // workspace, unless that resident still answers.
-        if let Ok(previous) = read_resident_record(root) {
-            if previous.pid != std::process::id()
-                && tokio::net::UnixStream::connect(&previous.socket)
-                    .await
-                    .is_ok()
-            {
-                anyhow::bail!("a resident Membrick service already owns this workspace");
-            }
-            if previous.socket != endpoint {
-                let _ = std::fs::remove_file(&previous.socket);
-            }
-        }
-        // Builds before per-start names used one fixed name per project.
-        let _ =
-            std::fs::remove_file(runtime_dir(root)?.join(format!("{}.sock", instance_name(root))));
-        let mut listener = transports.socket.take();
-        // Remember which socket file this process created, so shutdown never
-        // removes a newer owner's endpoint at the same path.
-        let bound_inode = listener
-            .as_ref()
-            .and_then(|_| std::fs::metadata(&endpoint).ok())
-            .map(|metadata| metadata.ino());
-        if listener.is_some() {
-            let record = ResidentRecord {
-                pid: std::process::id(),
-                socket: endpoint.clone(),
-            };
-            if let Err(error) = write_resident_record(root, &record) {
-                tracing::warn!("could not record the resident socket; clients will use HTTP or the file queue: {error:#}");
-            }
-        }
+        let mut listener = listener;
         let _ = std::fs::remove_file(starting_path(root)?);
         if listener.is_some() {
             tracing::info!("Membrick resident IPC listening on {}", endpoint.display());
@@ -2010,6 +2021,230 @@ mod tests {
         worker.abort();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["value"], 3);
+    }
+
+    /// A project root the client transport accepts as installed.
+    #[cfg(unix)]
+    fn installed_project_root(root: &Path) {
+        std::fs::create_dir_all(root.join(".membrick")).unwrap();
+        std::fs::write(
+            root.join(".membrick/server.toml"),
+            format!("project_root = {:?}\n", root.display().to_string()),
+        )
+        .unwrap();
+    }
+
+    /// Hold the state a starting resident leaves behind: its queue already
+    /// announced as served, the startup marker present with the startup
+    /// lock held by the starter, and no resident record yet. Returns the
+    /// served lock and the startup claim; dropping the served lock lets a
+    /// real resident take the queue over.
+    #[cfg(unix)]
+    fn starting_resident_state(root: &Path) -> (std::fs::File, StartupClaim) {
+        installed_project_root(root);
+        let project = project_rendezvous_dir(root);
+        queue_dirs_in(&runtime_dir(root).unwrap()).unwrap();
+        let served = hold_queue_served(&project).unwrap();
+        let claim = claim_startup(&starting_path(root).unwrap())
+            .unwrap()
+            .expect("the test starter owns startup");
+        assert!(
+            read_resident_record(root).is_err(),
+            "no record while the resident is part-way up"
+        );
+        (served, claim)
+    }
+
+    /// Wait until a client request has registered its lease, so the request
+    /// is known to be in flight rather than not yet scheduled.
+    #[cfg(unix)]
+    async fn wait_for_request_lease(root: &Path) {
+        let leases = project_rendezvous_dir(root).join("provider-leases");
+        for _ in 0..250 {
+            if provider_lease_files(&leases).is_ok_and(|files| !files.is_empty()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("client request never registered its lease");
+    }
+
+    fn health_router() -> Router {
+        Router::new().route(
+            "/health",
+            get(|| async { axum::Json(serde_json::json!({"status": "ok"})) }),
+        )
+    }
+
+    /// Regression: a client whose first call lands while the resident is
+    /// part-way up (queue served, marker present, no record) waits for
+    /// startup and succeeds, instead of failing at once with the
+    /// queue-only error. Covers the async path the MCP adapters use.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn async_client_waits_out_a_starting_resident() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let _shared = SharedMeeting::of(&root);
+        let (served, _claim) = starting_resident_state(&root);
+
+        let client_root = root.clone();
+        let client = tokio::spawn(async move {
+            request_with_transport_async(
+                &client_root,
+                hyper::Method::GET,
+                "/health",
+                None,
+                false,
+                None,
+            )
+            .await
+        });
+        wait_for_request_lease(&root).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !client.is_finished(),
+            "client must wait out startup, not fail against a starting resident"
+        );
+
+        // The resident finishes starting: record written, marker removed,
+        // queue served by the resident itself.
+        drop(served);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server_root = root.clone();
+        let server = tokio::spawn(async move {
+            serve(
+                health_router(),
+                &server_root,
+                async move {
+                    let _ = shutdown_rx.await;
+                    None
+                },
+                None,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+
+        let (status, body, transport) = tokio::time::timeout(Duration::from_secs(10), client)
+            .await
+            .expect("client should succeed once the resident is up")
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert_eq!(transport, "ipc");
+        shutdown_tx.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    /// The same wait on the synchronous path the provider warm-up uses.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sync_client_waits_out_a_starting_resident() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let _shared = SharedMeeting::of(&root);
+        let (served, _claim) = starting_resident_state(&root);
+
+        let client_root = root.clone();
+        let client = tokio::task::spawn_blocking(move || {
+            request_with_transport_safe(
+                &client_root,
+                hyper::Method::GET,
+                "/health",
+                None,
+                false,
+                None,
+            )
+        });
+        wait_for_request_lease(&root).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !client.is_finished(),
+            "client must wait out startup, not fail against a starting resident"
+        );
+
+        drop(served);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server_root = root.clone();
+        let server = tokio::spawn(async move {
+            serve(
+                health_router(),
+                &server_root,
+                async move {
+                    let _ = shutdown_rx.await;
+                    None
+                },
+                None,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+
+        let (status, body, transport) = tokio::time::timeout(Duration::from_secs(10), client)
+            .await
+            .expect("client should succeed once the resident is up")
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+        assert_eq!(transport, "ipc");
+        shutdown_tx.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    /// Sandbox semantics stay: a resident that finished starting (record
+    /// present, no marker) but cannot be reached by socket still fails a
+    /// GET promptly with the queue-only error, not after a startup wait.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn queue_only_resident_still_fails_get_promptly_after_startup() {
+        let directory = TempDir::short();
+        let root = directory.0.canonicalize().unwrap();
+        let _shared = SharedMeeting::of(&root);
+        installed_project_root(&root);
+        let project = project_rendezvous_dir(&root);
+        queue_dirs_in(&runtime_dir(&root).unwrap()).unwrap();
+        let _served = hold_queue_served(&project).unwrap();
+        write_resident_record(
+            &root,
+            &ResidentRecord {
+                pid: std::process::id(),
+                socket: project.join("missing.sock"),
+            },
+        )
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let result = request_with_transport_async(
+            &root,
+            hyper::Method::GET,
+            "/health",
+            None,
+            false,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(ClientTransportError::ResidentUnavailable(ref reason))
+                    if reason.contains("reachable only through its file queue")
+            ),
+            "{result:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "queue-only error must be prompt, took {:?}",
+            started.elapsed()
+        );
     }
 
     /// When the project folder blocks leases, a client registers in the

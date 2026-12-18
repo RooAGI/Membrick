@@ -19,6 +19,61 @@ impl std::fmt::Display for ClientTransportError {
     }
 }
 
+/// After waiting out a resident startup, settle a request that still cannot
+/// reach the socket: a POST goes through the queue the resident now serves,
+/// and anything else gets the queue-only error. `None` when no resident
+/// serves a queue, so the caller keeps its own error.
+fn queue_only_outcome(
+    root: &Path,
+    method: &hyper::Method,
+    path: &str,
+    body: &[u8],
+    last_error: &str,
+) -> Option<std::result::Result<(StatusCode, Value, &'static str), ClientTransportError>> {
+    if !resident_serves_a_queue(root) {
+        return None;
+    }
+    if *method == hyper::Method::POST {
+        if let Ok(payload) = serde_json::from_slice::<Value>(body) {
+            return Some(match queue_post_json_to_served(root, path, &payload) {
+                Ok((status, body)) => Ok((status, body, "file-queue")),
+                Err(ClientTransportError::BeforeDispatch(_)) => {
+                    Err(ClientTransportError::ResidentUnavailable(format!(
+                        "{SERVED_ONLY_BY_QUEUE}; initial transport error: {last_error}"
+                    )))
+                }
+                Err(error) => Err(error),
+            });
+        }
+    }
+    Some(Err(ClientTransportError::ResidentUnavailable(format!(
+        "{SERVED_ONLY_BY_QUEUE}; initial transport error: {last_error}"
+    ))))
+}
+
+/// [`queue_only_outcome`] on the blocking pool, for the async request path.
+async fn queue_only_outcome_async(
+    root: &Path,
+    method: &hyper::Method,
+    path: &str,
+    body: &[u8],
+    last_error: &str,
+) -> Option<std::result::Result<(StatusCode, Value, &'static str), ClientTransportError>> {
+    let (root, method, path, body, last_error) = (
+        root.to_owned(),
+        method.clone(),
+        path.to_owned(),
+        body.to_vec(),
+        last_error.to_owned(),
+    );
+    tokio::task::spawn_blocking(move || {
+        queue_only_outcome(&root, &method, &path, &body, &last_error)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Memory-only local transport. Unlike the legacy helper below, this
 /// never switches transports or retries after a POST may have been sent.
 pub(crate) fn post_json_with_transport_safe(
@@ -127,7 +182,11 @@ pub(crate) fn request_with_transport_safe(
                     "not starting a resident: {error}; initial transport error: {first_error}"
                 ))
             })?;
-            if resident_serves_a_queue(&root) {
+            // A served queue with startup still in progress is a resident
+            // part-way up: wait for it below instead of failing the first
+            // call that races its startup. Only a resident that finished
+            // starting and still cannot be reached by socket is queue-only.
+            if resident_serves_a_queue(&root) && !resident_may_be_starting(&root) {
                 return Err(ClientTransportError::ResidentUnavailable(format!(
                     "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
                 )));
@@ -173,10 +232,13 @@ pub(crate) fn request_with_transport_safe(
                         // owns the workspace; use that resident if it answers.
                         return match call() {
                             Err(ClientTransportError::BeforeDispatch(_)) => {
-                                Err(ClientTransportError::BeforeDispatch(format!(
-                                    "resident exited during startup: {}",
-                                    startup_exit_error(status)
-                                )))
+                                queue_only_outcome(&root, &method, &path, &body, &last_error)
+                                    .unwrap_or_else(|| {
+                                        Err(ClientTransportError::BeforeDispatch(format!(
+                                            "resident exited during startup: {}",
+                                            startup_exit_error(status)
+                                        )))
+                                    })
                             }
                             result => result,
                         };
@@ -194,11 +256,16 @@ pub(crate) fn request_with_transport_safe(
                 if !marker.exists() {
                     // The starter records the socket and then removes the
                     // marker, so the resident may have become ready after the
-                    // attempt above. Try once more before giving up.
+                    // attempt above. Try once more before giving up. Startup
+                    // is over either way, so a resident still unreachable by
+                    // socket is queue-only now.
                     return match call() {
                         Ok(response) => Ok(response),
                         Err(ClientTransportError::BeforeDispatch(_)) => {
-                            Err(ClientTransportError::BeforeDispatch(last_error))
+                            queue_only_outcome(&root, &method, &path, &body, &last_error)
+                                .unwrap_or_else(|| {
+                                    Err(ClientTransportError::BeforeDispatch(last_error.clone()))
+                                })
                         }
                         Err(error) => Err(error),
                     };
@@ -206,6 +273,9 @@ pub(crate) fn request_with_transport_safe(
             }
             if let Some(owner) = startup_owner.take() {
                 retain_startup_owner(owner);
+            }
+            if let Some(outcome) = queue_only_outcome(&root, &method, &path, &body, &last_error) {
+                return outcome;
             }
             Err(ClientTransportError::BeforeDispatch(format!(
                 "resident did not become ready before startup timeout: {last_error}"
@@ -281,12 +351,18 @@ pub(crate) async fn request_with_transport_async(
                 }
             }
             let served_root = root.clone();
-            if tokio::task::spawn_blocking(move || resident_serves_a_queue(&served_root))
-                .await
-                .unwrap_or(false)
+            if tokio::task::spawn_blocking(move || {
+                resident_serves_a_queue(&served_root) && !resident_may_be_starting(&served_root)
+            })
+            .await
+            .unwrap_or(false)
             {
-                // Not BeforeDispatch: that would send a POST to the general
-                // queue fallback, which may pick a folder nobody serves.
+                // The resident finished starting and still cannot be reached
+                // by socket, so it is queue-only. Not BeforeDispatch: that
+                // would send a POST to the general queue fallback, which may
+                // pick a folder nobody serves. A resident still starting
+                // falls through to the wait below instead of failing the
+                // first call that races its startup.
                 return Err(ClientTransportError::ResidentUnavailable(format!(
                     "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
                 )));
@@ -358,10 +434,23 @@ pub(crate) async fn request_with_transport_async(
                         .await
                         {
                             Err(ClientTransportError::BeforeDispatch(_)) => {
-                                Err(ClientTransportError::ResidentUnavailable(format!(
-                                    "resident exited during startup: {}",
-                                    startup_exit_error(status)
-                                )))
+                                match queue_only_outcome_async(
+                                    &root,
+                                    &method,
+                                    &path,
+                                    &body,
+                                    &last_error,
+                                )
+                                .await
+                                {
+                                    Some(outcome) => outcome,
+                                    None => {
+                                        Err(ClientTransportError::ResidentUnavailable(format!(
+                                            "resident exited during startup: {}",
+                                            startup_exit_error(status)
+                                        )))
+                                    }
+                                }
                             }
                             result => result,
                         };
@@ -387,6 +476,8 @@ pub(crate) async fn request_with_transport_async(
                         // The starter records the socket and then removes the
                         // marker, so the resident may have become ready after
                         // the attempt above. Try once more before giving up.
+                        // Startup is over either way, so a resident still
+                        // unreachable by socket is queue-only now.
                         return match request_for_memory_client(
                             &root,
                             &path,
@@ -398,7 +489,18 @@ pub(crate) async fn request_with_transport_async(
                         {
                             Ok(response) => Ok(response),
                             Err(ClientTransportError::BeforeDispatch(_)) => {
-                                Err(ClientTransportError::BeforeDispatch(last_error))
+                                match queue_only_outcome_async(
+                                    &root,
+                                    &method,
+                                    &path,
+                                    &body,
+                                    &last_error,
+                                )
+                                .await
+                                {
+                                    Some(outcome) => outcome,
+                                    None => Err(ClientTransportError::BeforeDispatch(last_error)),
+                                }
                             }
                             Err(error) => Err(error),
                         };
@@ -407,6 +509,11 @@ pub(crate) async fn request_with_transport_async(
             }
             if let Some(owner) = owner.take() {
                 retain_startup_owner(owner);
+            }
+            if let Some(outcome) =
+                queue_only_outcome_async(&root, &method, &path, &body, &last_error).await
+            {
+                return outcome;
             }
             Err(ClientTransportError::BeforeDispatch(format!(
                 "resident did not become ready before startup timeout: {last_error}"
