@@ -695,6 +695,36 @@ pub(crate) fn search_provider_filters(
     )]))
 }
 
+/// JSON Schema fragment for the optional `filters` search argument.
+pub(crate) fn filters_argument_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": "Restrict results to documents whose structured filters match exactly, e.g. {\"seq\": \"1\"} for the first step of an ordered sequence, or {\"pack_name\": \"blender-christmas-tree\", \"part\": \"1\"} inside an imported pack."
+    })
+}
+
+/// Build the document filters for an MCP search: the `provider`
+/// argument plus caller-supplied structured `filters` (exact match).
+/// A caller `provider` filter that disagrees with the provider argument
+/// is an error rather than a silently empty result.
+pub(crate) fn search_argument_filters(
+    arguments: &Value,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut filters = search_provider_filters(arguments)?;
+    for (key, value) in parse_string_filters(arguments.get("filters"), "filters")? {
+        if let Some(existing) = filters.get(&key) {
+            if existing != &value {
+                return Err(format!(
+                    "filters.{key} ({value:?}) disagrees with the {key} argument ({existing:?})"
+                ));
+            }
+        }
+        filters.insert(key, value);
+    }
+    Ok(filters)
+}
+
 /// Extract the optional `session_id` search argument. A supplied value must be
 /// a non-empty, non-blank identifier; omit the argument for stateless search.
 /// A present-but-blank value, or a present non-string value, is rejected
@@ -1479,7 +1509,7 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "add_memory".to_string(),
-            description: "Record or correct a memory: a fact, decision, or observation worth remembering. Returns the request_id. Pass a unique request_id so retries are safe. To correct an older memory, pass its memory_id in supersedes_id.".to_string(),
+            description: "Record or correct a memory: a fact, decision, or observation worth remembering. Returns the request_id. Pass a unique request_id so retries are safe. To correct an older memory, pass its memory_id in supersedes_id. For ordered material (tutorial steps, procedures), pass seq for the position, links for prev/next document ids, and filters for structured fields like part or type, so order stays addressable and pack export preserves it.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1487,7 +1517,10 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                     "request_id": {"type": "string", "description": "Unique ID for this write; reuse it when retrying."},
                     "session_id": {"type": "string", "description": "Conversation session ID. Defaults to the session most recently seen active in this workspace."},
                     "role": {"type": "string", "description": "Message role: \"user\" or \"assistant\". Defaults to \"assistant\".", "enum": ["user", "assistant"]},
-                    "supersedes_id": {"type": "string", "description": "Memory ID this new memory corrects or replaces."}
+                    "supersedes_id": {"type": "string", "description": "Memory ID this new memory corrects or replaces."},
+                    "seq": {"type": "integer", "minimum": 0, "description": "Position in an ordered sequence, e.g. tutorial step number. Stored as the queryable seq filter; search with filters {\"seq\": \"1\"} addresses the first step."},
+                    "links": {"type": "array", "items": {"type": "string"}, "description": "Document ids this memory links to, e.g. previous and next step ids."},
+                    "filters": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Plain structured filters stored as-is, e.g. {\"part\": \"1\", \"executable\": \"mcp\"}. Searchable via the search tool's filters argument."}
                 },
                 "required": ["content", "request_id"],
                 "additionalProperties": false
@@ -1649,6 +1682,9 @@ pub(crate) fn dispatch_memory_tool(
             "session_id",
             "role",
             "supersedes_id",
+            "seq",
+            "links",
+            "filters",
         ],
         "get_memory" => &["memory_id", "include_inactive"],
         "delete_memory" => &["memory_id"],
@@ -1663,7 +1699,7 @@ pub(crate) fn dispatch_memory_tool(
     match tool {
         "add_memory" => {
             let request = build_add_memory_request(arguments, service, provider)?;
-            let response = service.add(request).map_err(|e| e.to_string())?;
+            let response = service.add_with_metadata(request).map_err(|e| e.to_string())?;
             serde_json::to_value(&response).map_err(|e| e.to_string())
         }
         "get_memory" => {
@@ -1830,8 +1866,8 @@ pub(crate) fn build_add_memory_request(
     arguments: &Value,
     service: &MemoryService,
     provider: &str,
-) -> Result<crate::memory_api::AddRequest, String> {
-    use crate::memory_api::{AddRequest, Message};
+) -> Result<crate::memory_api::AddRequestWithMetadata, String> {
+    use crate::memory_api::{AddRequest, AddRequestWithMetadata, Message};
     if arguments.as_object().is_some_and(|args| {
         args.keys().any(|key| {
             ![
@@ -1840,6 +1876,9 @@ pub(crate) fn build_add_memory_request(
                 "session_id",
                 "role",
                 "supersedes_id",
+                "seq",
+                "links",
+                "filters",
             ]
             .contains(&key.as_str())
         })
@@ -1869,23 +1908,87 @@ pub(crate) fn build_add_memory_request(
     }
     let session_id = resolve_search_session_id(arguments, service, provider)?
         .ok_or_else(|| "no active session: pass session_id to add_memory".to_string())?;
-    Ok(AddRequest {
-        request_id: request_id.to_string(),
-        messages: vec![Message {
-            role: role.to_string(),
-            timestamp: None,
-            content: content.to_string(),
-            expires_at_ms: None,
-            supersedes_id: arguments
-                .get("supersedes_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string),
-        }],
-        user_id: MCP_MEMORY_USER_ID.to_string(),
-        session_id,
+    let seq = match arguments.get("seq") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|seq| *seq >= 0)
+                .ok_or_else(|| "seq must be a non-negative integer".to_string())?,
+        ),
+    };
+    let links = match arguments.get("links") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::trim)
+                    .filter(|link| !link.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| "links must be an array of document id strings".to_string())
+            })
+            .collect::<Result<Vec<String>, String>>()?,
+        Some(_) => return Err("links must be an array of document id strings".to_string()),
+    };
+    let filters = parse_string_filters(arguments.get("filters"), "filters")?;
+    Ok(AddRequestWithMetadata {
+        request: AddRequest {
+            request_id: request_id.to_string(),
+            messages: vec![Message {
+                role: role.to_string(),
+                timestamp: None,
+                content: content.to_string(),
+                expires_at_ms: None,
+                supersedes_id: arguments
+                    .get("supersedes_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
+            }],
+            user_id: MCP_MEMORY_USER_ID.to_string(),
+            session_id,
+        },
+        metadata: std::collections::BTreeMap::new(),
+        seq,
+        links,
+        filters,
     })
+}
+
+/// Parse an optional `{key: "value"}` filter object argument. Values
+/// must be strings; numbers are accepted and rendered plainly so
+/// `{"seq": 1}` and `{"seq": "1"}` address the same documents.
+pub(crate) fn parse_string_filters(
+    value: Option<&Value>,
+    argument: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut filters = std::collections::BTreeMap::new();
+    match value {
+        None | Some(Value::Null) => Ok(filters),
+        Some(Value::Object(entries)) => {
+            for (key, entry) in entries {
+                let key = key.trim();
+                if key.is_empty() {
+                    return Err(format!("{argument} keys must not be empty"));
+                }
+                let rendered = match entry {
+                    Value::String(text) => text.clone(),
+                    Value::Number(number) => number.to_string(),
+                    Value::Bool(flag) => flag.to_string(),
+                    _ => {
+                        return Err(format!(
+                            "{argument} values must be strings (key {key:?})"
+                        ))
+                    }
+                };
+                filters.insert(key.to_string(), rendered);
+            }
+            Ok(filters)
+        }
+        Some(_) => Err(format!("{argument} must be an object of string values")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2295,6 +2398,106 @@ mod tests {
             dispatch_import_pack(&json!({"path": "x", "bogus": 1}), &mut fresh, &root).is_err()
         );
         assert!(dispatch_export_pack(&json!({"name": "nope"}), &fresh, &root, "claude").is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn add_memory_seq_links_filters_flow_into_pack_export() {
+        let root =
+            std::env::temp_dir().join(format!("membrick-mcp-pack-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut service = memory_service();
+        // Step 2 first, then step 1: export must order by seq.
+        for (request_id, content, seq, links) in [
+            (
+                "ordered-step-2",
+                "Step 2: generate the sapling tree.",
+                2,
+                vec!["doc:step-1"],
+            ),
+            (
+                "ordered-step-1",
+                "Step 1: download the bark texture.",
+                1,
+                vec!["doc:step-2"],
+            ),
+        ] {
+            dispatch_memory_tool(
+                "add_memory",
+                &json!({
+                    "content": content,
+                    "request_id": request_id,
+                    "session_id": "tutorial",
+                    "seq": seq,
+                    "links": links,
+                    "filters": {"part": "1", "executable": "mcp"}
+                }),
+                &mut service,
+                "claude",
+            )
+            .unwrap();
+        }
+        // Invalid extras are clean errors, not silent drops.
+        assert!(dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "Bad seq.",
+                "request_id": "ordered-bad",
+                "session_id": "tutorial",
+                "seq": -1
+            }),
+            &mut service,
+            "claude",
+        )
+        .is_err());
+        assert!(dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "Reserved filter.",
+                "request_id": "ordered-bad-2",
+                "session_id": "tutorial",
+                "filters": {"pack_name": "forged"}
+            }),
+            &mut service,
+            "claude",
+        )
+        .is_err());
+
+        let exported = dispatch_export_pack(
+            &json!({"name": "ordered-steps", "session_id": "tutorial"}),
+            &service,
+            &root,
+            "claude",
+        )
+        .unwrap();
+        assert_eq!(exported["document_count"], json!(2));
+        let pack_path = root.join(".membrick/packs/ordered-steps");
+        let (manifest, documents) = crate::memory_pack::read_pack(&pack_path).unwrap();
+        assert_eq!(documents[0].seq(), Some(1));
+        assert_eq!(documents[1].seq(), Some(2));
+        assert_eq!(documents[0].links, vec!["doc:step-2".to_string()]);
+        assert_eq!(
+            documents[0].filters.get("executable").map(String::as_str),
+            Some("mcp")
+        );
+        assert_eq!(manifest.sequence.len(), 2);
+        assert_eq!(manifest.sequence[0], documents[0].doc_id);
+
+        // Search filters merge provider + structured filters; numeric
+        // seq values address the same documents as string values.
+        let filters = search_argument_filters(&json!({
+            "provider": "claude",
+            "filters": {"seq": 1, "part": "1"}
+        }))
+        .unwrap();
+        assert_eq!(filters.get("seq").map(String::as_str), Some("1"));
+        assert_eq!(filters.get("provider").map(String::as_str), Some("claude"));
+        assert!(search_argument_filters(&json!({
+            "provider": "claude",
+            "filters": {"provider": "codex"}
+        }))
+        .is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 

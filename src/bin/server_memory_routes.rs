@@ -10,6 +10,12 @@ pub(super) struct RestAddRequest {
     session_id: Option<String>,
     #[serde(default)]
     metadata: BTreeMap<String, Value>,
+    #[serde(default)]
+    seq: Option<i64>,
+    #[serde(default)]
+    links: Vec<String>,
+    #[serde(default)]
+    filters: BTreeMap<String, String>,
 }
 
 impl RestAddRequest {
@@ -35,6 +41,9 @@ impl RestAddRequest {
                     session_id,
                 },
                 metadata: self.metadata,
+                seq: self.seq,
+                links: self.links,
+                filters: self.filters,
             },
             session_id_was_omitted: explicit_request_id && session_id_was_omitted,
         }

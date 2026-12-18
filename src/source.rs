@@ -6,6 +6,16 @@ use crate::ids::stable_doc_id_from_source;
 
 const TIMESTAMP_KIND_FILTER: &str = "timestamp_kind";
 
+/// Reserved filter key carrying a document's integer position in an
+/// ordered sequence (tutorial step, session order, pack order). Like
+/// `timestamp_kind`, the value lives in the existing document filters so
+/// persisted records remain backward-compatible, the position is
+/// queryable through ordinary search filters (`seq=1` addresses the
+/// first step), and pack export/import preserve it without a schema
+/// change. The stored value is the plain decimal integer, never the
+/// `mem0-json:`-prefixed metadata encoding.
+pub const SEQ_FILTER: &str = "seq";
+
 /// Describes what a source document's timestamp means. The serialized value
 /// lives in the existing document filters so persisted records remain
 /// backward-compatible and provider adapters keep using `SourceDocument`.
@@ -159,6 +169,19 @@ impl SourceDocument {
                     .insert(TIMESTAMP_KIND_FILTER.to_string(), kind.as_str().to_string());
             }
         }
+    }
+
+    /// The document's position in an ordered sequence, when it carries
+    /// one (see [`SEQ_FILTER`]). Unparseable values read as absent;
+    /// writers validate before storing.
+    pub fn seq(&self) -> Option<i64> {
+        self.filters
+            .get(SEQ_FILTER)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+    }
+
+    pub fn set_seq(&mut self, seq: i64) {
+        self.filters.insert(SEQ_FILTER.to_string(), seq.to_string());
     }
 
     pub fn timestamp_kind(&self) -> TimestampKind {

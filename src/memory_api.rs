@@ -117,13 +117,33 @@ pub struct AddRequestWithMetadata {
     pub request: AddRequest,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, serde_json::Value>,
+    /// Position in an ordered sequence (tutorial step, session order),
+    /// stored as the plain `seq` filter so it stays queryable and pack
+    /// export can order by it. See `crate::source::SEQ_FILTER`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<i64>,
+    /// Structural links to other document ids (prev/next step, related
+    /// memory), stored in the document's `links` field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
+    /// Plain structured filters (string to string), stored as-is so
+    /// search filters match them exactly. Unlike `metadata`, values are
+    /// not `mem0-json:`-encoded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<String, String>,
 }
 
 impl AddRequestWithMetadata {
     /// Build a metadata-bearing add request. Direct service calls treat the
     /// supplied session ID as explicit.
     pub fn new(request: AddRequest, metadata: BTreeMap<String, serde_json::Value>) -> Self {
-        Self { request, metadata }
+        Self {
+            request,
+            metadata,
+            seq: None,
+            links: Vec::new(),
+            filters: BTreeMap::new(),
+        }
     }
 }
 
@@ -870,11 +890,11 @@ impl MemoryService {
             .into_iter()
             .filter_map(|doc| {
                 let persisted = doc.filters.get("request_fingerprint")?;
-                let fingerprint = if persisted.starts_with("v2:") || persisted.starts_with("v3:") {
+                let fingerprint = if persisted.starts_with("v2:") || persisted.starts_with("v3:") || persisted.starts_with("v4:") {
                     persisted.clone()
                 } else {
                     let messages = serde_json::from_str::<Vec<Message>>(persisted).ok()?;
-                    request_fingerprint(doc.group_id.as_deref()?, &messages, &BTreeMap::new())
+                    request_fingerprint(doc.group_id.as_deref()?, &messages, &BTreeMap::new(), &EMPTY_ADD_EXTRAS)
                         .ok()?
                 };
                 Some((
@@ -934,6 +954,9 @@ impl MemoryService {
         self.add_with_metadata(AddRequestWithMetadata {
             request,
             metadata: BTreeMap::new(),
+            seq: None,
+            links: Vec::new(),
+            filters: BTreeMap::new(),
         })
     }
 
@@ -1302,6 +1325,7 @@ impl MemoryService {
         &self,
         request: &mut AddRequest,
         metadata: &BTreeMap<String, serde_json::Value>,
+        extras: &AddExtras<'_>,
         session_id_was_omitted: bool,
     ) -> anyhow::Result<(String, Vec<SourceDocument>)> {
         validate_identifier(&request.request_id, "request_id")?;
@@ -1317,8 +1341,9 @@ impl MemoryService {
             validate_message(message, message_index)?;
         }
         validate_memory_metadata(metadata)?;
+        validate_add_extras(extras)?;
         let mut fingerprint =
-            request_fingerprint(&request.session_id, &request.messages, metadata)?;
+            request_fingerprint(&request.session_id, &request.messages, metadata, extras)?;
         let request_key = (request.user_id.clone(), request.request_id.clone());
         if let Some(previous) = self.request_fingerprints.get(&request_key) {
             if previous != &fingerprint {
@@ -1342,7 +1367,7 @@ impl MemoryService {
                         })
                         .filter_map(|document| document.group_id.clone())
                         .find(|session_id| {
-                            request_fingerprint(session_id, &request.messages, metadata)
+                            request_fingerprint(session_id, &request.messages, metadata, extras)
                                 .is_ok_and(|candidate| candidate == *previous)
                         })
                     {
@@ -1370,6 +1395,18 @@ impl MemoryService {
             for (key, value) in metadata {
                 filters.insert(key.clone(), encode_metadata_value(value)?);
             }
+            // Plain structured filters are stored as-is (no mem0-json
+            // encoding) so search filters match them exactly.
+            for (key, value) in extras.filters {
+                filters.insert(key.clone(), value.clone());
+            }
+            if let Some(seq) = extras.seq {
+                // Multi-message adds continue the sequence.
+                filters.insert(
+                    crate::source::SEQ_FILTER.to_string(),
+                    (seq + message_index as i64).to_string(),
+                );
+            }
             if let Some(expires_at_ms) = message.expires_at_ms {
                 filters.insert("expires_at_ms".to_string(), expires_at_ms.to_string());
             }
@@ -1388,7 +1425,7 @@ impl MemoryService {
                 concept: "memory".to_string(),
                 group_id: Some(request.session_id.clone()),
                 headings: vec![],
-                links: vec![],
+                links: extras.links.to_vec(),
                 timestamp,
                 doc_length: message.content.len(),
                 author_agent: Some(message.role.clone()),
@@ -1420,6 +1457,9 @@ impl MemoryService {
         self.add_unpublished_with_metadata(AddRequestWithMetadata {
             request,
             metadata: BTreeMap::new(),
+            seq: None,
+            links: Vec::new(),
+            filters: BTreeMap::new(),
         })
     }
 
@@ -1438,8 +1478,20 @@ impl MemoryService {
         context: AddRequestContext,
     ) -> anyhow::Result<(AddResponse, Vec<String>)> {
         let omitted_session = context.session_id_was_omitted;
-        let (mut request, metadata) = (context.request.request, context.request.metadata);
-        let (fingerprint, new_docs) = self.prepare_add(&mut request, &metadata, omitted_session)?;
+        let AddRequestWithMetadata {
+            mut request,
+            metadata,
+            seq,
+            links,
+            filters,
+        } = context.request;
+        let extras = AddExtras {
+            seq,
+            links: &links,
+            filters: &filters,
+        };
+        let (fingerprint, new_docs) =
+            self.prepare_add(&mut request, &metadata, &extras, omitted_session)?;
         let request_key = (request.user_id.clone(), request.request_id.clone());
         // The documents are written; key phrases arrive asynchronously.
         // `upsert` queues each document for background enrichment.
@@ -2468,22 +2520,120 @@ fn should_conversational_rerank(enabled: bool, session_id: Option<&str>, query: 
     enabled && session_id.is_some() && is_follow_up(query)
 }
 
+/// Structured write extras beyond content: sequence position, links,
+/// and plain filters. Borrowed view of the matching
+/// `AddRequestWithMetadata` fields.
+pub(crate) struct AddExtras<'a> {
+    pub seq: Option<i64>,
+    pub links: &'a [String],
+    pub filters: &'a BTreeMap<String, String>,
+}
+
+impl AddExtras<'_> {
+    fn is_empty(&self) -> bool {
+        self.seq.is_none() && self.links.is_empty() && self.filters.is_empty()
+    }
+}
+
+const EMPTY_ADD_EXTRAS: AddExtras<'static> = AddExtras {
+    seq: None,
+    links: &[],
+    filters: &BTreeMap::new(),
+};
+
 fn request_fingerprint(
     session_id: &str,
     messages: &[Message],
     metadata: &BTreeMap<String, serde_json::Value>,
+    extras: &AddExtras<'_>,
 ) -> anyhow::Result<String> {
-    let canonical = if metadata.is_empty() {
-        serde_json::to_vec(&(session_id, messages))?
+    // v2/v3 shapes are preserved byte-for-byte when no extras are
+    // present, so retries of requests written before extras existed
+    // still match their persisted fingerprint.
+    let (canonical, version) = if !extras.is_empty() {
+        (
+            serde_json::to_vec(&(
+                session_id,
+                messages,
+                metadata,
+                extras.seq,
+                extras.links,
+                extras.filters,
+            ))?,
+            "v4",
+        )
+    } else if metadata.is_empty() {
+        (serde_json::to_vec(&(session_id, messages))?, "v2")
     } else {
-        serde_json::to_vec(&(session_id, messages, metadata))?
+        (serde_json::to_vec(&(session_id, messages, metadata))?, "v3")
     };
     let digest = Sha256::digest(canonical);
-    Ok(if metadata.is_empty() {
-        format!("v2:{digest:x}")
-    } else {
-        format!("v3:{digest:x}")
-    })
+    Ok(format!("{version}:{digest:x}"))
+}
+
+/// Filter keys a caller may not set through plain `filters`: store
+/// internals and pack provenance, which only import may stamp.
+fn is_reserved_plain_filter(key: &str) -> bool {
+    !is_user_metadata_filter(key)
+        || matches!(
+            key,
+            "pack_name"
+                | "pack_version"
+                | "origin_group_id"
+                | "origin_session_id"
+                | "origin_provider"
+        )
+}
+
+fn validate_add_extras(extras: &AddExtras<'_>) -> anyhow::Result<()> {
+    if let Some(seq) = extras.seq {
+        anyhow::ensure!(seq >= 0, "seq must be a non-negative integer");
+    }
+    anyhow::ensure!(
+        extras.links.len() <= 1024,
+        "links must contain at most 1024 entries"
+    );
+    for link in extras.links {
+        anyhow::ensure!(
+            !link.trim().is_empty()
+                && link.len() <= 512
+                && !link.chars().any(char::is_control),
+            "each link must be a non-empty document id of at most 512 bytes"
+        );
+    }
+    anyhow::ensure!(
+        extras.filters.len() <= 128,
+        "filters must contain at most 128 entries"
+    );
+    for (key, value) in extras.filters {
+        anyhow::ensure!(
+            !key.is_empty()
+                && key.len() <= MAX_IDENTIFIER_BYTES
+                && !key.chars().any(char::is_control),
+            "filter key must be non-empty, at most {MAX_IDENTIFIER_BYTES} bytes, and contain no control characters"
+        );
+        anyhow::ensure!(
+            !is_reserved_plain_filter(key),
+            "filter key '{key}' is reserved"
+        );
+        anyhow::ensure!(
+            value.len() <= 4096 && !value.chars().any(char::is_control),
+            "filter value for '{key}' is too large or contains control characters"
+        );
+        if key == crate::source::SEQ_FILTER {
+            let parsed = value.trim().parse::<i64>().map_err(|_| {
+                anyhow::anyhow!("filter 'seq' must be a non-negative integer")
+            })?;
+            anyhow::ensure!(parsed >= 0, "filter 'seq' must be a non-negative integer");
+            if let Some(seq) = extras.seq {
+                anyhow::ensure!(
+                    parsed == seq,
+                    "filter 'seq' ({parsed}) disagrees with seq ({seq})"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 const MEMORY_METADATA_PREFIX: &str = "mem0-json:";
