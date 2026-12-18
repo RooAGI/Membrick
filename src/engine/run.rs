@@ -123,6 +123,9 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
     if let Some(index_path) = args.inspect_index.as_deref() {
         return inspect_index_store(Path::new(index_path), args.inspect_view);
     }
+    if args.export_pack.is_some() || args.import_pack.is_some() {
+        return run_pack_command(&args);
+    }
 
     if args.recall_server.is_some() {
         #[cfg(any(feature = "claude-code", feature = "codex"))]
@@ -1427,6 +1430,64 @@ fn run_recapture_session(args: &crate::cli::Args, session_id: &str) -> Result<()
         replace_session_documents(&root, &request, rebuilt.documents)?;
         report["applied"] = serde_json::Value::Bool(true);
     }
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+/// `membrick export pack` / `membrick import pack`: shareable memory
+/// packs over the project's shared memory store. A session pack is the
+/// shareable form of a recorded session, alongside `membrick session
+/// promote/replay` for local recorded-session work.
+fn run_pack_command(args: &crate::cli::Args) -> Result<()> {
+    use crate::memory_pack::{
+        default_pack_output, export_pack, import_pack, with_project_store, PackExportOptions,
+        PackScope,
+    };
+    let root = Path::new(&args.path);
+    if let Some(pack_path) = args.import_pack.as_deref() {
+        let report =
+            with_project_store(root, |service| import_pack(service, Path::new(pack_path)))?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    let name = args.export_pack.as_deref().expect("checked by caller");
+    anyhow::ensure!(
+        args.pack_group.is_none() || args.pack_session.is_none(),
+        "--group and --session are mutually exclusive pack scopes"
+    );
+    let scope = if let Some(session) = &args.pack_session {
+        PackScope::Session(session.clone())
+    } else if let Some(group) = &args.pack_group {
+        PackScope::Group(group.clone())
+    } else {
+        PackScope::All
+    };
+    let mut options = PackExportOptions::new(name, scope);
+    options.description = args.pack_description.clone().unwrap_or_default();
+    options.author = args.pack_author.clone().unwrap_or_default();
+    options.source = args.pack_source.clone().unwrap_or_default();
+    options.license = args.pack_license.clone().unwrap_or_default();
+    if let Some(version) = &args.pack_version {
+        options.version = version.clone();
+    }
+    options.tags = args
+        .pack_tags
+        .as_deref()
+        .map(|tags| {
+            tags.split(',')
+                .map(|tag| tag.trim().to_string())
+                .filter(|tag| !tag.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    options.origin_provider = args.pack_provider.clone();
+    options.overwrite = args.pack_overwrite;
+    let output = args
+        .pack_output
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| default_pack_output(root, name));
+    let report = with_project_store(root, |service| export_pack(service, &options, &output))?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }

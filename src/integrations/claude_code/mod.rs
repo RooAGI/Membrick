@@ -899,13 +899,17 @@ impl ClaudeMcp {
                         | "review_search"
                         | "search_feedback"
                         | "enrich_doc"
+                        | "export_pack"
+                        | "import_pack"
                 ))
         {
             // Claude Desktop has no hooks to record an active session, so
             // stamp the fallback session onto the write before it reaches
             // the resident, which would otherwise reject it.
             let mut arguments = arguments;
-            if tool_name == "add_memory" && arguments.get("session_id").is_none() {
+            if matches!(tool_name, "add_memory" | "export_pack")
+                && arguments.get("session_id").is_none()
+            {
                 if let Some(session_id) = &self.fallback_session_id {
                     arguments["session_id"] = json!(session_id);
                 }
@@ -1137,6 +1141,18 @@ impl ClaudeMcp {
                     id,
                     &arguments,
                     service.as_mut().expect("initialized"),
+                    &self.root,
+                    "claude",
+                    self.backend,
+                )
+            }
+            "export_pack" | "import_pack" => {
+                let mut service = self.store()?;
+                mcp_tools::call_mcp_tool_with_backend(
+                    tool_name,
+                    id,
+                    &arguments,
+                    service.as_mut().expect("MCP store initialized"),
                     &self.root,
                     "claude",
                     self.backend,
@@ -2067,6 +2083,8 @@ mod tests {
                 "review_search".to_string(),
                 "search_feedback".to_string(),
                 "enrich_doc".to_string(),
+                "export_pack".to_string(),
+                "import_pack".to_string(),
                 "update_membrick".to_string()
             ]
         );

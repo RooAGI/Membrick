@@ -345,6 +345,8 @@ impl GeminiMcp {
                         | "add_memory"
                         | "get_memory"
                         | "delete_memory"
+                        | "export_pack"
+                        | "import_pack"
                 ))
         {
             return mcp_tools::call_resident_tool(
@@ -496,7 +498,7 @@ impl GeminiMcp {
                 Ok(text_response(id, &serde_json::to_string_pretty(&state)?))
             }
             "add_memory" | "get_memory" | "delete_memory" | "review_search" | "search_feedback"
-            | "enrich_doc" => {
+            | "enrich_doc" | "export_pack" | "import_pack" => {
                 let mut service = self.store()?;
                 let service = service.as_mut().expect("initialized");
                 mcp_tools::call_mcp_tool_with_backend(

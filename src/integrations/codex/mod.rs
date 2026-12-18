@@ -804,6 +804,8 @@ impl CodexMcp {
                         | "review_search"
                         | "search_feedback"
                         | "enrich_doc"
+                        | "export_pack"
+                        | "import_pack"
                 ))
         {
             return mcp_tools::call_resident_tool(id, &self.root, "codex", tool_name, &arguments);
@@ -1035,6 +1037,18 @@ impl CodexMcp {
                     })),
                     error: None,
                 })
+            }
+            "export_pack" | "import_pack" => {
+                let mut service = self.store()?;
+                mcp_tools::call_mcp_tool_with_backend(
+                    tool_name,
+                    id,
+                    &arguments,
+                    service.as_mut().expect("MCP store initialized"),
+                    &self.root,
+                    "codex",
+                    self.backend,
+                )
             }
             "add_memory" | "get_memory" | "delete_memory" => {
                 let mut service = self.store()?;
@@ -1782,6 +1796,8 @@ args = ["old"]
                 "review_search".to_string(),
                 "search_feedback".to_string(),
                 "enrich_doc".to_string(),
+                "export_pack".to_string(),
+                "import_pack".to_string(),
                 "update_membrick".to_string()
             ]
         );

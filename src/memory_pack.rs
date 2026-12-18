@@ -1,0 +1,957 @@
+//! Memory packs: portable, shareable bundles of source documents.
+//!
+//! A pack is a directory with two files:
+//!
+//! - `pack.json` — the manifest (name, description, author, source,
+//!   license, version, tags, document count).
+//! - `documents.jsonl` — one [`SourceDocument`] per line.
+//!
+//! Packs carry documents, not index files: documents are portable across
+//! machines and Membrick versions, reviewable in a pull request, and
+//! re-index cleanly on import. A shared repository of packs lets people
+//! import curated memory (a tutorial's steps, a project's decisions, a
+//! session's findings) and start using it immediately.
+//!
+//! Import namespaces document ids by pack name (`pack:<name>:<doc_id>`),
+//! stamps provenance filters (`pack_name`, `pack_version`), groups the
+//! documents under `pack:<name>` (the origin group and session are kept
+//! as `origin_group_id` / `origin_session_id` filters), and replaces the
+//! previous import of the same pack, so re-importing a newer version
+//! updates in place instead of duplicating. Packs are data only: import
+//! validates the manifest and every document, caps counts and sizes, and
+//! never executes anything from the pack.
+//!
+//! A session pack is the shareable form of a recorded session: capture
+//! is toggled with the `record_session` MCP tool, recorded documents
+//! carry the session in `group_id`, and `membrick session
+//! promote/replay` works with recorded sessions locally. Exporting a
+//! session as a pack makes that same session importable elsewhere; the
+//! manifest records the origin session id, provider, and recorded time
+//! range.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::memory_api::MemoryService;
+use crate::source::SourceDocument;
+
+/// Manifest format identifier written to `pack.json`.
+pub const PACK_FORMAT: &str = "membrick-pack/1";
+/// Manifest file name inside a pack directory.
+pub const PACK_MANIFEST_FILE: &str = "pack.json";
+/// Documents file name inside a pack directory.
+pub const PACK_DOCUMENTS_FILE: &str = "documents.jsonl";
+
+/// Import safety caps. A pack is shared data from another machine, so it
+/// is treated as untrusted input even though it is never executed.
+const MAX_PACK_DOCUMENTS: usize = 100_000;
+const MAX_PACK_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PACK_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PACK_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_FILTERS_PER_DOCUMENT: usize = 128;
+const MAX_LINKS_PER_DOCUMENT: usize = 1_024;
+
+/// Filters that describe the exporting store's internals. They are stripped
+/// on export: request fingerprints and owner ids are meaningless (and
+/// mildly identifying) on another machine, and expiry belongs to the
+/// exporting store's lifecycle, not to shared knowledge.
+const STRIPPED_EXPORT_FILTERS: &[&str] = &[
+    "memory_user_id",
+    "request_id",
+    "request_fingerprint",
+    "expires_at_ms",
+];
+
+/// Which documents an export includes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackScope {
+    /// Every document in the store.
+    All,
+    /// Documents whose `group_id` equals this value.
+    Group(String),
+    /// Documents captured in one conversation session. Matches the raw
+    /// session id used by `add_memory` (`group_id` equals the session),
+    /// provider session groups (`{provider}-session:...:{session}`,
+    /// including compaction epochs), and `memory://` session sources.
+    Session(String),
+}
+
+impl PackScope {
+    fn describe(&self) -> String {
+        match self {
+            Self::All => "all".to_string(),
+            Self::Group(group) => format!("group:{group}"),
+            Self::Session(session) => format!("session:{session}"),
+        }
+    }
+}
+
+/// Caller-supplied manifest fields for an export.
+#[derive(Debug, Clone)]
+pub struct PackExportOptions {
+    pub name: String,
+    pub description: String,
+    pub author: String,
+    pub source: String,
+    pub license: String,
+    pub version: String,
+    pub tags: Vec<String>,
+    pub scope: PackScope,
+    /// Provider the exported session was recorded with (claude, codex,
+    /// ...), recorded in the manifest for session packs. The MCP
+    /// `export_pack` tool passes its own provider; the CLI takes
+    /// `--provider`.
+    pub origin_provider: Option<String>,
+    /// Replace an existing pack directory at the output path.
+    pub overwrite: bool,
+}
+
+impl PackExportOptions {
+    pub fn new(name: impl Into<String>, scope: PackScope) -> Self {
+        Self {
+            name: name.into(),
+            description: String::new(),
+            author: String::new(),
+            source: String::new(),
+            license: String::new(),
+            version: "1.0.0".to_string(),
+            tags: Vec::new(),
+            scope,
+            origin_provider: None,
+            overwrite: false,
+        }
+    }
+}
+
+/// The `pack.json` manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackManifest {
+    pub format: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    /// Where the knowledge came from (a URL, a tutorial, a project).
+    /// Credit travels with the pack.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default = "default_pack_version")]
+    pub version: String,
+    #[serde(default)]
+    pub created_at: String,
+    pub document_count: usize,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Export scope that produced the pack (`all`, `group:<id>`,
+    /// `session:<id>`), for provenance. Empty for hand-authored packs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    /// For session packs: the recorded session this pack was exported
+    /// from. A session pack is the shareable form of a recorded session
+    /// (see `record_session` and `membrick session promote/replay`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin_session_id: String,
+    /// Provider that recorded the origin session, when known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin_provider: String,
+    /// Earliest document timestamp in the pack, when documents carry
+    /// timestamps. With `recorded_to`, the recorded time range.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recorded_from: String,
+    /// Latest document timestamp in the pack.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub recorded_to: String,
+}
+
+fn default_pack_version() -> String {
+    "1.0.0".to_string()
+}
+
+/// Outcome of an export.
+#[derive(Debug, Clone, Serialize)]
+pub struct PackExportReport {
+    pub name: String,
+    pub path: String,
+    pub document_count: usize,
+    pub scope: String,
+}
+
+/// Outcome of an import.
+#[derive(Debug, Clone, Serialize)]
+pub struct PackImportReport {
+    pub name: String,
+    pub version: String,
+    pub document_count: usize,
+    /// Documents that were not already present from this pack.
+    pub added: usize,
+    /// Documents replaced from a previous import of this pack.
+    pub updated: usize,
+    /// Documents from a previous import that the new pack no longer has.
+    pub removed: usize,
+}
+
+/// Pack names become part of every imported document id, so they stay
+/// short, single-line, and path-safe.
+pub fn validate_pack_name(name: &str) -> Result<()> {
+    anyhow::ensure!(!name.is_empty(), "pack name must not be empty");
+    anyhow::ensure!(name.len() <= 128, "pack name must be at most 128 bytes");
+    anyhow::ensure!(
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
+        "pack name may only contain letters, digits, '-', '_' and '.': {name}"
+    );
+    anyhow::ensure!(
+        !name.starts_with('.') && !name.contains(".."),
+        "pack name must not start with '.' or contain '..': {name}"
+    );
+    Ok(())
+}
+
+fn document_in_session(document: &SourceDocument, session_id: &str) -> bool {
+    if let Some(group_id) = document.group_id.as_deref() {
+        let base = crate::provider_sources::session_group(group_id);
+        if base == session_id || base.ends_with(&format!(":{session_id}")) {
+            return true;
+        }
+    }
+    // add_memory sources are memory://{user}/{session}/{index}; provider
+    // captures use {provider}://.../session/{session}/... shapes.
+    let source = &document.source;
+    source.contains(&format!("/session/{session_id}/"))
+        || source
+            .strip_prefix("memory://")
+            .and_then(|rest| rest.split('/').nth(1))
+            .is_some_and(|segment| segment == session_id)
+}
+
+fn is_session_observation(document: &SourceDocument) -> bool {
+    document
+        .filters
+        .get("document_type")
+        .is_some_and(|kind| kind == "session-observation")
+}
+
+/// Select the documents an export includes, sanitized for sharing and
+/// sorted by doc_id so pack files are deterministic and diffable.
+pub fn select_pack_documents(service: &MemoryService, scope: &PackScope) -> Vec<SourceDocument> {
+    let mut documents: Vec<SourceDocument> = service
+        .source_documents()
+        .into_iter()
+        .filter(|document| !is_session_observation(document))
+        .filter(|document| match scope {
+            PackScope::All => true,
+            PackScope::Group(group) => document.group_id.as_deref() == Some(group.as_str()),
+            PackScope::Session(session) => document_in_session(document, session),
+        })
+        .cloned()
+        .collect();
+    for document in &mut documents {
+        for key in STRIPPED_EXPORT_FILTERS {
+            document.filters.remove(*key);
+        }
+        document.doc_length = document.content.len();
+    }
+    documents.sort_by(|left, right| left.doc_id.cmp(&right.doc_id));
+    documents.dedup_by(|left, right| left.doc_id == right.doc_id);
+    documents
+}
+
+fn now_rfc3339() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default();
+    chrono::DateTime::from_timestamp_millis(millis)
+        .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_default()
+}
+
+/// Export the selected documents as a pack directory at `output`.
+pub fn export_pack(
+    service: &MemoryService,
+    options: &PackExportOptions,
+    output: &Path,
+) -> Result<PackExportReport> {
+    validate_pack_name(&options.name)?;
+    let documents = select_pack_documents(service, &options.scope);
+    anyhow::ensure!(
+        !documents.is_empty(),
+        "no documents match pack scope {}; nothing to export",
+        options.scope.describe()
+    );
+    anyhow::ensure!(
+        documents.len() <= MAX_PACK_DOCUMENTS,
+        "pack would contain {} documents, over the {MAX_PACK_DOCUMENTS} limit; export a narrower scope",
+        documents.len()
+    );
+
+    anyhow::ensure!(
+        !output
+            .components()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| pair[0].as_os_str() == ".membrick" && pair[1].as_os_str() == "memory"),
+        "pack output must not be inside the .membrick/memory store: {}",
+        output.display()
+    );
+    if output.join(PACK_MANIFEST_FILE).exists() && !options.overwrite {
+        anyhow::bail!(
+            "a pack already exists at {}; pass overwrite to replace it",
+            output.display()
+        );
+    }
+    fs::create_dir_all(output)
+        .with_context(|| format!("cannot create pack directory {}", output.display()))?;
+
+    let timestamps: Vec<&str> = documents
+        .iter()
+        .filter_map(|document| document.timestamp.as_deref())
+        .collect();
+    let manifest = PackManifest {
+        format: PACK_FORMAT.to_string(),
+        name: options.name.clone(),
+        description: options.description.clone(),
+        author: options.author.clone(),
+        source: options.source.clone(),
+        license: options.license.clone(),
+        version: options.version.clone(),
+        created_at: now_rfc3339(),
+        document_count: documents.len(),
+        tags: options.tags.clone(),
+        scope: options.scope.describe(),
+        origin_session_id: match &options.scope {
+            PackScope::Session(session) => session.clone(),
+            _ => String::new(),
+        },
+        origin_provider: options.origin_provider.clone().unwrap_or_default(),
+        recorded_from: timestamps
+            .iter()
+            .min()
+            .copied()
+            .unwrap_or_default()
+            .to_string(),
+        recorded_to: timestamps
+            .iter()
+            .max()
+            .copied()
+            .unwrap_or_default()
+            .to_string(),
+    };
+
+    let mut jsonl = String::new();
+    for document in &documents {
+        jsonl.push_str(&serde_json::to_string(document)?);
+        jsonl.push('\n');
+    }
+    write_pack_file(output, PACK_DOCUMENTS_FILE, jsonl.as_bytes())?;
+    let manifest_json = serde_json::to_string_pretty(&manifest)?;
+    write_pack_file(output, PACK_MANIFEST_FILE, manifest_json.as_bytes())?;
+
+    Ok(PackExportReport {
+        name: manifest.name,
+        path: output.display().to_string(),
+        document_count: manifest.document_count,
+        scope: manifest.scope,
+    })
+}
+
+fn write_pack_file(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<()> {
+    let temporary = directory.join(format!(".{file_name}.tmp"));
+    fs::write(&temporary, bytes)
+        .with_context(|| format!("cannot write {}", temporary.display()))?;
+    fs::rename(&temporary, directory.join(file_name)).with_context(|| {
+        format!(
+            "cannot finish writing {file_name} in {}",
+            directory.display()
+        )
+    })
+}
+
+/// Read and validate a pack directory. Returns the manifest and its
+/// documents exactly as stored; import-time namespacing happens in
+/// [`import_pack`].
+pub fn read_pack(path: &Path) -> Result<(PackManifest, Vec<SourceDocument>)> {
+    anyhow::ensure!(
+        path.is_dir(),
+        "pack path is not a directory: {} (packs are directories containing {PACK_MANIFEST_FILE} and {PACK_DOCUMENTS_FILE})",
+        path.display()
+    );
+    let canonical = path
+        .canonicalize()
+        .with_context(|| format!("cannot resolve pack path {}", path.display()))?;
+    let manifest_path = pack_member_path(&canonical, PACK_MANIFEST_FILE)?;
+    let documents_path = pack_member_path(&canonical, PACK_DOCUMENTS_FILE)?;
+
+    let manifest_bytes = read_bounded(&manifest_path, MAX_PACK_MANIFEST_BYTES)?;
+    let manifest: PackManifest = serde_json::from_slice(&manifest_bytes)
+        .with_context(|| format!("invalid pack manifest {}", manifest_path.display()))?;
+    anyhow::ensure!(
+        manifest.format == PACK_FORMAT,
+        "unsupported pack format {:?}; expected {PACK_FORMAT:?}",
+        manifest.format
+    );
+    validate_pack_name(&manifest.name)?;
+    anyhow::ensure!(
+        manifest.document_count <= MAX_PACK_DOCUMENTS,
+        "pack declares {} documents, over the {MAX_PACK_DOCUMENTS} limit",
+        manifest.document_count
+    );
+
+    let documents_bytes = read_bounded(&documents_path, MAX_PACK_FILE_BYTES)?;
+    let text = String::from_utf8(documents_bytes)
+        .with_context(|| format!("pack documents are not UTF-8: {}", documents_path.display()))?;
+    let mut documents = Vec::with_capacity(manifest.document_count);
+    let mut seen_ids = BTreeSet::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        anyhow::ensure!(
+            line.len() <= MAX_PACK_DOCUMENT_BYTES,
+            "pack document on line {} is {} bytes, over the {MAX_PACK_DOCUMENT_BYTES} limit",
+            index + 1,
+            line.len()
+        );
+        let document: SourceDocument = serde_json::from_str(line)
+            .with_context(|| format!("invalid pack document on line {}", index + 1))?;
+        validate_pack_document(&document, index + 1)?;
+        anyhow::ensure!(
+            seen_ids.insert(document.doc_id.clone()),
+            "pack contains duplicate doc_id {:?}",
+            document.doc_id
+        );
+        documents.push(document);
+        anyhow::ensure!(
+            documents.len() <= MAX_PACK_DOCUMENTS,
+            "pack contains more than {MAX_PACK_DOCUMENTS} documents"
+        );
+    }
+    anyhow::ensure!(
+        documents.len() == manifest.document_count,
+        "pack manifest declares {} documents but {} contains {}",
+        manifest.document_count,
+        PACK_DOCUMENTS_FILE,
+        documents.len()
+    );
+    Ok((manifest, documents))
+}
+
+/// Resolve one pack member file, rejecting symlinks or traversal that
+/// would read outside the pack directory.
+fn pack_member_path(pack_directory: &Path, file_name: &str) -> Result<PathBuf> {
+    let candidate = pack_directory.join(file_name);
+    let canonical = candidate
+        .canonicalize()
+        .with_context(|| format!("pack is missing {file_name}: {}", candidate.display()))?;
+    anyhow::ensure!(
+        canonical.parent() == Some(pack_directory),
+        "pack file {file_name} resolves outside the pack directory"
+    );
+    anyhow::ensure!(canonical.is_file(), "pack file {file_name} is not a file");
+    Ok(canonical)
+}
+
+fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(path).with_context(|| format!("cannot stat {}", path.display()))?;
+    anyhow::ensure!(
+        metadata.len() <= max_bytes,
+        "{} is {} bytes, over the {max_bytes} limit",
+        path.display(),
+        metadata.len()
+    );
+    fs::read(path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+fn validate_pack_document(document: &SourceDocument, line: usize) -> Result<()> {
+    anyhow::ensure!(
+        !document.doc_id.trim().is_empty() && document.doc_id.len() <= 512,
+        "pack document on line {line} has an invalid doc_id"
+    );
+    anyhow::ensure!(
+        !document.content.trim().is_empty(),
+        "pack document {:?} has empty content",
+        document.doc_id
+    );
+    anyhow::ensure!(
+        document.filters.len() <= MAX_FILTERS_PER_DOCUMENT,
+        "pack document {:?} has too many filters",
+        document.doc_id
+    );
+    anyhow::ensure!(
+        document.links.len() <= MAX_LINKS_PER_DOCUMENT
+            && document.headings.len() <= MAX_LINKS_PER_DOCUMENT,
+        "pack document {:?} has too many links or headings",
+        document.doc_id
+    );
+    for (key, value) in &document.filters {
+        anyhow::ensure!(
+            !key.is_empty() && key.len() <= 128 && value.len() <= 4096,
+            "pack document {:?} has an oversized filter",
+            document.doc_id
+        );
+    }
+    Ok(())
+}
+
+/// The imported form of a pack document id. Namespacing by pack name
+/// keeps two packs (or a pack and local memory) from colliding, and is
+/// stable across re-imports of the same pack.
+fn imported_doc_id(pack_name: &str, doc_id: &str) -> String {
+    let prefix = format!("pack:{pack_name}:");
+    if doc_id.starts_with(&prefix) {
+        doc_id.to_string()
+    } else {
+        format!("{prefix}{doc_id}")
+    }
+}
+
+/// Import a pack directory into the store. Re-importing the same pack
+/// replaces its previous documents (added/updated/removed are reported),
+/// so importing a newer version updates in place.
+pub fn import_pack(service: &mut MemoryService, path: &Path) -> Result<PackImportReport> {
+    let (manifest, documents) = read_pack(path)?;
+    let pack_ids: BTreeSet<String> = documents
+        .iter()
+        .map(|document| imported_doc_id(&manifest.name, &document.doc_id))
+        .collect();
+    let previous_ids: BTreeSet<String> = service
+        .source_documents()
+        .into_iter()
+        .filter(|document| {
+            document.filters.get("pack_name").map(String::as_str) == Some(manifest.name.as_str())
+        })
+        .map(|document| document.doc_id.clone())
+        .collect();
+
+    let mut imported = Vec::with_capacity(documents.len());
+    for mut document in documents {
+        let original_id = document.doc_id.clone();
+        document.doc_id = imported_doc_id(&manifest.name, &original_id);
+        // Links and supersession that point inside the pack follow the
+        // namespacing; a supersedes_id pointing outside the pack is
+        // dropped so an import can never retire local memory by accident.
+        document.links = document
+            .links
+            .into_iter()
+            .map(|link| {
+                let namespaced = imported_doc_id(&manifest.name, &link);
+                if pack_ids.contains(&namespaced) {
+                    namespaced
+                } else {
+                    link
+                }
+            })
+            .collect();
+        if let Some(supersedes) = document.filters.get("supersedes_id").cloned() {
+            let namespaced = imported_doc_id(&manifest.name, &supersedes);
+            if pack_ids.contains(&namespaced) {
+                document
+                    .filters
+                    .insert("supersedes_id".to_string(), namespaced);
+            } else {
+                document.filters.remove("supersedes_id");
+            }
+        }
+        for key in STRIPPED_EXPORT_FILTERS {
+            document.filters.remove(*key);
+        }
+        document.filters.insert(
+            "memory_user_id".to_string(),
+            crate::MCP_MEMORY_USER_ID.to_string(),
+        );
+        document
+            .filters
+            .insert("pack_name".to_string(), manifest.name.clone());
+        document
+            .filters
+            .insert("pack_version".to_string(), manifest.version.clone());
+        // Group handling: imported documents group under the pack
+        // (`pack:<name>`), not under their origin session. The origin
+        // group and session stay available as filters, so provenance is
+        // preserved without pretending the importing workspace recorded
+        // that session. Re-exporting the pack is then a group export.
+        if let Some(origin_group) = document.group_id.take() {
+            document
+                .filters
+                .entry("origin_group_id".to_string())
+                .or_insert(origin_group);
+        }
+        if !manifest.origin_session_id.is_empty() {
+            document
+                .filters
+                .entry("origin_session_id".to_string())
+                .or_insert_with(|| manifest.origin_session_id.clone());
+        }
+        if !manifest.origin_provider.is_empty() {
+            document
+                .filters
+                .entry("origin_provider".to_string())
+                .or_insert_with(|| manifest.origin_provider.clone());
+        }
+        document.group_id = Some(format!("pack:{}", manifest.name));
+        document.doc_length = document.content.len();
+        document.normalize_timestamp_metadata();
+        imported.push(document);
+    }
+
+    let added = pack_ids.difference(&previous_ids).count();
+    let updated = pack_ids.intersection(&previous_ids).count();
+    let removed = previous_ids.difference(&pack_ids).count();
+    // Replace the whole pack group atomically: documents the new pack
+    // dropped are removed, the rest upsert under stable namespaced ids.
+    service.replace_source_group("pack_name", &manifest.name, imported)?;
+
+    Ok(PackImportReport {
+        name: manifest.name,
+        version: manifest.version,
+        document_count: pack_ids.len(),
+        added,
+        updated,
+        removed,
+    })
+}
+
+/// Default pack output directory for a project root.
+pub fn default_pack_output(root: &Path, name: &str) -> PathBuf {
+    root.join(".membrick").join("packs").join(name)
+}
+
+/// Open the project's shared memory store and run `operation` against it.
+/// This is the CLI path; MCP tools run against the resident's service.
+pub fn with_project_store<T>(
+    root: &Path,
+    operation: impl FnOnce(&mut MemoryService) -> Result<T>,
+) -> Result<T> {
+    #[cfg(any(
+        feature = "claude-code",
+        feature = "codex",
+        feature = "gemini-cli",
+        feature = "agy",
+        feature = "muse-code",
+        feature = "openclaw",
+        feature = "hermes",
+        feature = "roo-runtime"
+    ))]
+    {
+        MemoryService::with_shared_memory(root, operation)
+    }
+    #[cfg(not(any(
+        feature = "claude-code",
+        feature = "codex",
+        feature = "gemini-cli",
+        feature = "agy",
+        feature = "muse-code",
+        feature = "openclaw",
+        feature = "hermes",
+        feature = "roo-runtime"
+    )))]
+    {
+        let memory_root = root.join(".membrick").join("memory");
+        let mut service =
+            MemoryService::at_path(&memory_root, crate::pipeline::PipelineOptions::default())?;
+        operation(&mut service)
+    }
+}
+
+/// Filter map helper for tests and callers building documents.
+pub fn pack_filters(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory_api::{AddRequest, Message, SearchRequest};
+    use crate::pipeline::PipelineOptions;
+
+    fn service() -> MemoryService {
+        MemoryService::in_memory(PipelineOptions {
+            key_phrase_enrichment: false,
+            ..PipelineOptions::default()
+        })
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("membrick-pack-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn add(service: &mut MemoryService, request_id: &str, session: &str, content: &str) {
+        service
+            .add(AddRequest {
+                request_id: request_id.to_string(),
+                messages: vec![Message {
+                    role: "assistant".to_string(),
+                    timestamp: None,
+                    content: content.to_string(),
+                    expires_at_ms: None,
+                    supersedes_id: None,
+                }],
+                user_id: crate::MCP_MEMORY_USER_ID.to_string(),
+                session_id: session.to_string(),
+            })
+            .unwrap();
+    }
+
+    fn search(service: &mut MemoryService, query: &str) -> Vec<String> {
+        service
+            .search(SearchRequest {
+                query: query.to_string(),
+                options: None,
+                user_id: crate::MCP_MEMORY_USER_ID.to_string(),
+                top_k: 5,
+                session_id: None,
+                scope: None,
+                filters: None,
+                reference_date: None,
+            })
+            .unwrap()
+            .data
+            .into_iter()
+            .map(|hit| hit.content)
+            .collect()
+    }
+
+    #[test]
+    fn session_export_round_trips_into_fresh_store_and_is_searchable() {
+        let dir = temp_dir("round-trip");
+        let pack_dir = dir.join("christmas-steps");
+        let mut source = service();
+        add(
+            &mut source,
+            "req-1",
+            "session-a",
+            "The ornament material is deep red with metallic 1 and roughness 0.1.",
+        );
+        add(
+            &mut source,
+            "req-2",
+            "session-a",
+            "Warm lighting comes from the fireplace point light at energy 800.",
+        );
+        add(
+            &mut source,
+            "req-3",
+            "session-b",
+            "Unrelated note about database indexing.",
+        );
+
+        let options = PackExportOptions::new(
+            "christmas-steps",
+            PackScope::Session("session-a".to_string()),
+        );
+        let report = export_pack(&source, &options, &pack_dir).unwrap();
+        assert_eq!(report.document_count, 2, "only session-a documents export");
+
+        let (manifest, documents) = read_pack(&pack_dir).unwrap();
+        assert_eq!(manifest.format, PACK_FORMAT);
+        assert_eq!(manifest.document_count, 2);
+        assert_eq!(manifest.origin_session_id, "session-a");
+        assert_eq!(manifest.scope, "session:session-a");
+        for document in &documents {
+            assert!(
+                !document.filters.contains_key("request_fingerprint"),
+                "internal filters are stripped"
+            );
+            assert!(!document.filters.contains_key("memory_user_id"));
+        }
+
+        let mut target = service();
+        let import = import_pack(&mut target, &pack_dir).unwrap();
+        assert_eq!(import.document_count, 2);
+        assert_eq!(import.added, 2);
+        let hits = search(&mut target, "ornament material metallic roughness");
+        assert!(
+            hits.iter().any(|hit| hit.contains("deep red")),
+            "imported pack is searchable: {hits:?}"
+        );
+        let hits = search(&mut target, "database indexing");
+        assert!(
+            !hits.iter().any(|hit| hit.contains("database indexing")),
+            "other session did not travel: {hits:?}"
+        );
+        for document in target.source_documents() {
+            assert_eq!(
+                document.group_id.as_deref(),
+                Some("pack:christmas-steps"),
+                "imported documents group under the pack"
+            );
+            assert_eq!(
+                document
+                    .filters
+                    .get("origin_session_id")
+                    .map(String::as_str),
+                Some("session-a")
+            );
+            assert_eq!(
+                document.filters.get("origin_group_id").map(String::as_str),
+                Some("session-a")
+            );
+            assert_eq!(
+                document.filters.get("pack_name").map(String::as_str),
+                Some("christmas-steps")
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reimport_updates_in_place_without_duplicates() {
+        let dir = temp_dir("reimport");
+        let pack_dir = dir.join("pack");
+        let mut source = service();
+        add(
+            &mut source,
+            "req-1",
+            "s1",
+            "The star goes on top of the tree.",
+        );
+        let options = PackExportOptions::new("tree", PackScope::All);
+        export_pack(&source, &options, &pack_dir).unwrap();
+
+        let mut target = service();
+        import_pack(&mut target, &pack_dir).unwrap();
+        let second = import_pack(&mut target, &pack_dir).unwrap();
+        assert_eq!(second.added, 0);
+        assert_eq!(second.updated, 1);
+        assert_eq!(second.removed, 0);
+        let count = target
+            .source_documents()
+            .iter()
+            .filter(|doc| doc.filters.get("pack_name").map(String::as_str) == Some("tree"))
+            .count();
+        assert_eq!(count, 1, "re-import must not duplicate");
+
+        // A newer pack version that drops the document removes it.
+        let mut empty_source = service();
+        add(
+            &mut empty_source,
+            "req-9",
+            "s2",
+            "Presents go under the tree.",
+        );
+        let mut options = PackExportOptions::new("tree", PackScope::All);
+        options.version = "2.0.0".to_string();
+        options.overwrite = true;
+        export_pack(&empty_source, &options, &pack_dir).unwrap();
+        let third = import_pack(&mut target, &pack_dir).unwrap();
+        assert_eq!(third.version, "2.0.0");
+        assert_eq!(third.added, 1);
+        assert_eq!(third.removed, 1);
+        let hits = search(&mut target, "star top of the tree");
+        assert!(
+            !hits.iter().any(|hit| hit.contains("star goes on top")),
+            "dropped document is removed: {hits:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn group_export_and_provider_session_matching() {
+        let mut source = service();
+        let mut doc = SourceDocument::with_stable_doc_id_from_source(
+            "claude-code://project/session/abc/outcome".to_string(),
+            "Decided to use warm lighting for the Christmas scene.".to_string(),
+            "lighting decision".to_string(),
+            Some("claude-session:project:abc".to_string()),
+            vec![],
+            vec![],
+            None,
+            Some("claude".to_string()),
+        );
+        doc.filters = pack_filters(&[("provider", "claude")]);
+        source.upsert(doc);
+        source.refresh().unwrap();
+
+        let by_session = select_pack_documents(&source, &PackScope::Session("abc".to_string()));
+        assert_eq!(
+            by_session.len(),
+            1,
+            "provider session group matches by suffix"
+        );
+        let by_group = select_pack_documents(
+            &source,
+            &PackScope::Group("claude-session:project:abc".to_string()),
+        );
+        assert_eq!(by_group.len(), 1);
+        let by_other = select_pack_documents(&source, &PackScope::Session("xyz".to_string()));
+        assert!(by_other.is_empty());
+    }
+
+    #[test]
+    fn malformed_packs_are_rejected_cleanly() {
+        let dir = temp_dir("malformed");
+
+        // Missing files.
+        assert!(read_pack(&dir).is_err());
+
+        // Wrong format.
+        fs::write(
+            dir.join(PACK_MANIFEST_FILE),
+            r#"{"format":"other/9","name":"x","document_count":0}"#,
+        )
+        .unwrap();
+        fs::write(dir.join(PACK_DOCUMENTS_FILE), "").unwrap();
+        assert!(read_pack(&dir).is_err());
+
+        // Count mismatch.
+        fs::write(
+            dir.join(PACK_MANIFEST_FILE),
+            r#"{"format":"membrick-pack/1","name":"x","document_count":2}"#,
+        )
+        .unwrap();
+        assert!(read_pack(&dir).is_err());
+
+        // Path-unsafe pack name.
+        fs::write(
+            dir.join(PACK_MANIFEST_FILE),
+            r#"{"format":"membrick-pack/1","name":"../evil","document_count":0}"#,
+        )
+        .unwrap();
+        assert!(read_pack(&dir).is_err());
+
+        // Invalid document line.
+        fs::write(
+            dir.join(PACK_MANIFEST_FILE),
+            r#"{"format":"membrick-pack/1","name":"x","document_count":1}"#,
+        )
+        .unwrap();
+        fs::write(dir.join(PACK_DOCUMENTS_FILE), "not json\n").unwrap();
+        assert!(read_pack(&dir).is_err());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_refuses_empty_scope_and_existing_pack() {
+        let dir = temp_dir("refusals");
+        let source = service();
+        let options = PackExportOptions::new("empty", PackScope::All);
+        assert!(export_pack(&source, &options, &dir.join("empty")).is_err());
+
+        let mut source = service();
+        add(&mut source, "req-1", "s1", "Something worth packing.");
+        let options = PackExportOptions::new("one", PackScope::All);
+        export_pack(&source, &options, &dir.join("one")).unwrap();
+        assert!(
+            export_pack(&source, &options, &dir.join("one")).is_err(),
+            "existing pack needs overwrite"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
