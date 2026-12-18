@@ -72,6 +72,8 @@ mod logging;
 /// the retrieval benchmark so both present hits identically.
 pub mod memory_api;
 mod memory_client;
+/// Memory packs: portable document bundles for sharing memory.
+pub mod memory_pack;
 mod memory_search_history;
 mod resident_executable;
 /// Internal resident routes shared by Memory and the server router.

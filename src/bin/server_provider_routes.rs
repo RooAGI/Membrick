@@ -472,17 +472,21 @@ pub(super) async fn provider_mcp_tool_call(
         if tool == "search" {
             let error = anyhow::anyhow!("arguments must be an object");
             let search_id = match crate::integrations::mcp_tools::record_workspace_search_failure(
-                    &runtime.project_root,
-                    provider,
-                    value.get("request_id").cloned(),
-                    &arguments,
-                    0,
-                    &error,
-                ) {
+                &runtime.project_root,
+                provider,
+                value.get("request_id").cloned(),
+                &arguments,
+                0,
+                &error,
+            ) {
                 Ok(search_id) => search_id,
                 Err(record_error) => {
                     tracing::error!("Could not record failed workspace search: {record_error:#}");
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail":"search failure could not be recorded"}))).into_response();
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"detail":"search failure could not be recorded"})),
+                    )
+                        .into_response();
                 }
             };
             return (
@@ -647,6 +651,38 @@ pub(super) async fn provider_mcp_tool_call(
                     .cloned()
                     .unwrap_or(value))
             }
+            "export_pack" => {
+                // Export reads the composed workspace view; the default
+                // scope is the current session, resolved the same way
+                // add_memory resolves it.
+                let mut arguments = arguments.clone();
+                if arguments.get("session_id").is_none() {
+                    if let Some(session_id) = invocation_session_id.as_deref() {
+                        arguments["session_id"] = serde_json::Value::String(session_id.to_string());
+                    }
+                }
+                let view = runtime.staged_writer.read_view()?;
+                crate::integrations::mcp_tools::dispatch_export_pack(
+                    &arguments,
+                    &view,
+                    &runtime.project_root,
+                    provider,
+                )
+                .map_err(anyhow::Error::msg)
+            }
+            "import_pack" => {
+                let root = runtime.project_root.clone();
+                let arguments = arguments.clone();
+                runtime
+                    .staged_writer
+                    .mutate(move |service| {
+                        crate::integrations::mcp_tools::dispatch_import_pack(
+                            &arguments, service, &root,
+                        )
+                        .map_err(anyhow::Error::msg)
+                    })
+                    .await
+            }
             "get_memory" => {
                 let mut owner = runtime
                     .service
@@ -766,7 +802,8 @@ pub(super) async fn provider_mcp_tool_call(
             Err(error) => {
                 let status =
                     server_writer::mutation_status(&error, StatusCode::UNPROCESSABLE_ENTITY);
-                let search_id = match crate::integrations::mcp_tools::record_workspace_search_failure(
+                let search_id =
+                    match crate::integrations::mcp_tools::record_workspace_search_failure(
                         &runtime.project_root,
                         provider,
                         value.get("request_id").cloned(),
@@ -774,12 +811,18 @@ pub(super) async fn provider_mcp_tool_call(
                         call_started.elapsed().as_millis() as u64,
                         &error,
                     ) {
-                    Ok(search_id) => search_id,
-                    Err(record_error) => {
-                        tracing::error!("Could not record failed workspace search: {record_error:#}");
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail":"search failure could not be recorded"}))).into_response();
-                    }
-                };
+                        Ok(search_id) => search_id,
+                        Err(record_error) => {
+                            tracing::error!(
+                                "Could not record failed workspace search: {record_error:#}"
+                            );
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({"detail":"search failure could not be recorded"})),
+                            )
+                                .into_response();
+                        }
+                    };
                 return (
                     status,
                     Json(json!({"detail": format!("{error:#}"), "search_id": search_id})),

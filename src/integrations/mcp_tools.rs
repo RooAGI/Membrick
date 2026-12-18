@@ -156,7 +156,12 @@ pub(crate) fn call_resident_tool(
     let may_mutate = extension_tool_is_mutating(tool)
         || matches!(
             tool,
-            "add_memory" | "delete_memory" | "update_memory" | "refresh"
+            "add_memory"
+                | "delete_memory"
+                | "update_memory"
+                | "refresh"
+                | "export_pack"
+                | "import_pack"
         );
     let (mut body, transport) = match client.call_workspace_tool_with_transport(
         &context,
@@ -415,12 +420,8 @@ pub(crate) fn record_workspace_search_failure(
     duration_ms: u64,
     error: &anyhow::Error,
 ) -> anyhow::Result<String> {
-    let (timestamp_ms, search_id) = crate::telemetry::mcp_trace_id_for_call(
-        provider,
-        "search",
-        &request_id,
-        arguments,
-    )?;
+    let (timestamp_ms, search_id) =
+        crate::telemetry::mcp_trace_id_for_call(provider, "search", &request_id, arguments)?;
     crate::telemetry::record_mcp_call_with_trace_id(
         root,
         provider,
@@ -1581,6 +1582,41 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties":false
             }),
         },
+        ToolDefinition {
+            name: "export_pack".to_string(),
+            description: "Save memory as a shareable pack: a directory with pack.json and documents.jsonl that anyone can import with import_pack or `membrick import pack`. Use it when the user asks to save, share, or publish what was figured out in this session, or to package project knowledge for others. By default it exports the current session (the recorded session, like record_session captures); pass scope \"group\" with group_id, or scope \"all\" for the whole memory store. Returns the pack path and document count.".to_string(),
+            input_schema: json!({
+                "type":"object",
+                "properties": {
+                    "name":{"type":"string","description":"Pack name: letters, digits, '-', '_' and '.'. Also the default folder name."},
+                    "scope":{"type":"string","enum":["session","group","all"],"default":"session","description":"What to export. \"session\" (default) is the current recorded session."},
+                    "session_id":{"type":"string","description":"Session to export. Defaults to the session most recently seen active in this workspace, the same source add_memory uses."},
+                    "group_id":{"type":"string","description":"Group to export when scope is \"group\" (for example \"pack:other\" to re-export an imported pack)."},
+                    "output_path":{"type":"string","description":"Directory to write the pack to. Defaults to .membrick/packs/<name> in the project."},
+                    "description":{"type":"string","description":"What this pack contains, for the manifest."},
+                    "author":{"type":"string"},
+                    "source":{"type":"string","description":"Where the knowledge came from (URL, tutorial, project). Credit travels with the pack."},
+                    "license":{"type":"string"},
+                    "version":{"type":"string","default":"1.0.0"},
+                    "tags":{"type":"array","items":{"type":"string"}},
+                    "overwrite":{"type":"boolean","default":false,"description":"Replace an existing pack at output_path."}
+                },
+                "required":["name"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: "import_pack".to_string(),
+            description: "Import a shared memory pack (a directory with pack.json and documents.jsonl) into this project's memory so its knowledge becomes searchable immediately. Use it when the user points at a pack someone shared or asks to load packaged knowledge. Re-importing the same pack updates it in place instead of duplicating. Returns added/updated/removed counts.".to_string(),
+            input_schema: json!({
+                "type":"object",
+                "properties": {
+                    "path":{"type":"string","description":"Path to the pack directory."}
+                },
+                "required":["path"],
+                "additionalProperties":false
+            }),
+        },
     ]
 }
 
@@ -1655,6 +1691,139 @@ pub(crate) fn dispatch_memory_tool(
         }
         _ => Err(format!("unknown memory tool: {tool}")),
     }
+}
+
+/// Dispatch an `export_pack` tool call against a read view of the store.
+/// The default scope is the current session, resolved from the same
+/// source `add_memory` uses: an explicit `session_id`, else the session
+/// most recently seen active in this workspace.
+pub(crate) fn dispatch_export_pack(
+    arguments: &Value,
+    service: &MemoryService,
+    root: &Path,
+    provider: &str,
+) -> Result<Value, String> {
+    use crate::memory_pack::{default_pack_output, export_pack, PackExportOptions, PackScope};
+
+    const ALLOWED: &[&str] = &[
+        "name",
+        "scope",
+        "session_id",
+        "group_id",
+        "output_path",
+        "description",
+        "author",
+        "source",
+        "license",
+        "version",
+        "tags",
+        "overwrite",
+    ];
+    if let Some(unknown) = arguments
+        .as_object()
+        .and_then(|args| args.keys().find(|key| !ALLOWED.contains(&key.as_str())))
+    {
+        return Err(format!("unknown export_pack argument: {unknown}"));
+    }
+    let get_str = |name: &str| {
+        arguments
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let name = get_str("name").ok_or_else(|| "name is required".to_string())?;
+    let scope = match get_str("scope").unwrap_or("session") {
+        "session" => {
+            let session_id = resolve_search_session_id(arguments, service, provider)?
+                .ok_or_else(|| {
+                    "no active session to export: pass session_id, or use scope \"group\" or \"all\""
+                        .to_string()
+                })?;
+            PackScope::Session(session_id)
+        }
+        "group" => PackScope::Group(
+            get_str("group_id")
+                .ok_or_else(|| "group_id is required when scope is \"group\"".to_string())?
+                .to_string(),
+        ),
+        "all" => PackScope::All,
+        other => {
+            return Err(format!(
+                "scope must be \"session\", \"group\", or \"all\": {other}"
+            ))
+        }
+    };
+    let mut options = PackExportOptions::new(name, scope);
+    options.description = get_str("description").unwrap_or_default().to_string();
+    options.author = get_str("author").unwrap_or_default().to_string();
+    options.source = get_str("source").unwrap_or_default().to_string();
+    options.license = get_str("license").unwrap_or_default().to_string();
+    if let Some(version) = get_str("version") {
+        options.version = version.to_string();
+    }
+    options.tags = arguments
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .map(|tag| tag.trim().to_string())
+                .filter(|tag| !tag.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    options.origin_provider = Some(provider.to_string());
+    options.overwrite = arguments
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let output = get_str("output_path")
+        .map(|path| {
+            let path = Path::new(path);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            }
+        })
+        .unwrap_or_else(|| default_pack_output(root, name));
+    // Never write a pack inside the memory store itself.
+    let memory_root = crate::integrations::mcp_index::shared_memory_root(root);
+    if output.starts_with(&memory_root) {
+        return Err("output_path must not be inside the .membrick/memory store".to_string());
+    }
+    let report = export_pack(service, &options, &output).map_err(|error| format!("{error:#}"))?;
+    serde_json::to_value(&report).map_err(|error| error.to_string())
+}
+
+/// Dispatch an `import_pack` tool call against the writable store.
+pub(crate) fn dispatch_import_pack(
+    arguments: &Value,
+    service: &mut MemoryService,
+    root: &Path,
+) -> Result<Value, String> {
+    if let Some(unknown) = arguments
+        .as_object()
+        .and_then(|args| args.keys().find(|key| key.as_str() != "path"))
+    {
+        return Err(format!("unknown import_pack argument: {unknown}"));
+    }
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "path is required".to_string())?;
+    let path = Path::new(path);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    let report =
+        crate::memory_pack::import_pack(service, &path).map_err(|error| format!("{error:#}"))?;
+    serde_json::to_value(&report).map_err(|error| error.to_string())
 }
 
 pub(crate) fn build_add_memory_request(
@@ -1773,7 +1942,12 @@ pub(crate) fn call_mcp_tool_with_backend(
     let is_write = extension_tool_is_mutating(tool_name)
         || matches!(
             tool_name,
-            "add_memory" | "delete_memory" | "search_feedback" | "enrich_doc"
+            "add_memory"
+                | "delete_memory"
+                | "search_feedback"
+                | "enrich_doc"
+                | "export_pack"
+                | "import_pack"
         );
     let result: Result<Value, String> = if is_write {
         // Resolve the session from the composed service, which tracks hook
@@ -1781,7 +1955,7 @@ pub(crate) fn call_mcp_tool_with_backend(
         // service (a fresh service never sees hook-tracked sessions).
         let mut write_arguments = arguments.clone();
         let invocation_session_id = service.current_session_id(provider);
-        if !is_extension_tool_name(tool_name) {
+        if !is_extension_tool_name(tool_name) && matches!(tool_name, "add_memory" | "export_pack") {
             let resolved_session_id = resolve_search_session_id(arguments, service, provider)
                 .map_err(anyhow::Error::msg)?;
             if write_arguments.get("session_id").is_none() {
@@ -1889,6 +2063,8 @@ fn dispatch_core_write_tool(
         "enrich_doc" => service
             .enrich_doc_mcp(arguments)
             .map_err(|error| format!("{error:#}")),
+        "export_pack" => dispatch_export_pack(arguments, service, root, provider),
+        "import_pack" => dispatch_import_pack(arguments, service, root),
         _ => Err(format!("unknown write tool: {tool_name}")),
     }
 }
@@ -2023,7 +2199,9 @@ mod tests {
                 "delete_memory",
                 "review_search",
                 "search_feedback",
-                "enrich_doc"
+                "enrich_doc",
+                "export_pack",
+                "import_pack"
             ]
         );
         // Schemas require only the essentials.
@@ -2043,6 +2221,81 @@ mod tests {
             defs[5].input_schema["required"],
             json!(["doc_id", "expected_source_hash", "evidence"])
         );
+        assert_eq!(defs[6].input_schema["required"], json!(["name"]));
+        assert_eq!(defs[7].input_schema["required"], json!(["path"]));
+    }
+
+    #[test]
+    fn pack_tools_export_current_session_and_import_into_fresh_store() {
+        let root = std::env::temp_dir().join(format!("membrick-mcp-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut service = memory_service();
+        dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "The Christmas tree star is gold and goes on last.",
+                "request_id": "pack-req-1",
+                "session_id": "session-pack"
+            }),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+        dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "A different session decided the database schema.",
+                "request_id": "pack-req-2",
+                "session_id": "session-other"
+            }),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+
+        // Default scope is the session, resolved like add_memory.
+        let exported = dispatch_export_pack(
+            &json!({"name": "tree-session", "session_id": "session-pack"}),
+            &service,
+            &root,
+            "claude",
+        )
+        .unwrap();
+        assert_eq!(exported["document_count"], json!(1));
+        assert_eq!(exported["scope"], json!("session:session-pack"));
+        let pack_path = root.join(".membrick/packs/tree-session");
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(pack_path.join("pack.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["origin_session_id"], json!("session-pack"));
+        assert_eq!(manifest["origin_provider"], json!("claude"));
+
+        let mut fresh = memory_service();
+        let imported = dispatch_import_pack(
+            &json!({"path": pack_path.to_string_lossy()}),
+            &mut fresh,
+            &root,
+        )
+        .unwrap();
+        assert_eq!(imported["added"], json!(1));
+        assert_eq!(imported["document_count"], json!(1));
+        let again = dispatch_import_pack(
+            &json!({"path": pack_path.to_string_lossy()}),
+            &mut fresh,
+            &root,
+        )
+        .unwrap();
+        assert_eq!(again["added"], json!(0));
+        assert_eq!(again["updated"], json!(1));
+
+        // Unknown arguments and missing session are clean errors.
+        assert!(
+            dispatch_import_pack(&json!({"path": "x", "bogus": 1}), &mut fresh, &root).is_err()
+        );
+        assert!(dispatch_export_pack(&json!({"name": "nope"}), &fresh, &root, "claude").is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

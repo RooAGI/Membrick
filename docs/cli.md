@@ -63,6 +63,8 @@ registration and leaves project memory data in place.
 | `membrick session replay <ID> [--provider PROVIDER] [--root PATH]` | Replay a recorded session, optionally toggling Membrick |
 | `membrick export graph <FORMAT> [PATH]` | Export a document, chunk, or entity graph |
 | `membrick export ontology [PATH]` | Export ontology data |
+| `membrick export pack <NAME> [PATH] [--session ID\|--group ID] [--output DIR]` | Export a shareable [memory pack](packs.md) |
+| `membrick import pack <PACK_DIR> [PATH]` | Import a [memory pack](packs.md) into project memory |
 
 `PATH` defaults to the current folder only after a command is supplied. The
 status command lists persisted stores and their document, record, publication,

@@ -489,6 +489,8 @@ impl MuseMcp {
                         | "review_search"
                         | "search_feedback"
                         | "enrich_doc"
+                        | "export_pack"
+                        | "import_pack"
                 ))
         {
             return crate::integrations::mcp_tools::call_resident_tool(
@@ -505,6 +507,8 @@ impl MuseMcp {
                     | "review_search"
                     | "search_feedback"
                     | "enrich_doc"
+                    | "export_pack"
+                    | "import_pack"
             )
         {
             let mut service = self.store()?;
