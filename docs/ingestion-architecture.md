@@ -21,7 +21,7 @@ resolution work the same way for all of them. Code files are not scanned.
 | `.html`, `.htm` | HTML | Readable content only. Headings become heading lines, lists, tables, code blocks and image alt text are kept, and scripts, styles and `<head>` are dropped. `<title>` is the top heading when the page has no `<h1>`, and `<meta name="author">` sets the author. |
 | `.txt` | Plain text | The file name as the top heading. Long files are split at blank lines into parts of about 2,000 characters under `<name> (part N)` headings. Lines starting with `#` are escaped so they are not read as headings. |
 | `.jpg`, `.jpeg`, `.png` (any case) | Image | The description in a `.txt` file next to the image: the full image name plus `.txt` if it exists (`photo1.jpg.txt`, `photo1.png.txt`), otherwise the same stem (`photo1.txt`). The image file itself is never read. |
-| `.blend` (any case) | Blender | The scene dump next to the file (`scene.blend.json`), written by `scripts/blender_dump.py` inside Blender. One document per object, material, collection, and node group, plus a scene document with the render settings. The `.blend` file itself is never read. See [Blender projects](blender.md). |
+| `.blend` (any case) | Blender | The scene dump next to the file (`scene.blend.json`), written by `scripts/blender_dump.py` inside Blender. One document per data-block, covering every Blender asset type (objects, materials, images, actions, rigs, node groups, libraries, catalogs, and the rest; see the coverage table in the Blender doc). The `.blend` file itself is never read. See [Blender projects](blender.md). |
 
 Image documents use the image path as their id and source, so search results
 point at the image. They carry a `media_type` filter (`image/jpeg` or

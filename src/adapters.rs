@@ -305,7 +305,7 @@ pub fn graph_to_source_documents(graph: &Graph) -> Vec<SourceDocument> {
             }
             // Blender data-block documents carry their kind and file so
             // search can filter by them.
-            for key in ["type", "blend_file", "collection"] {
+            for key in blender::BLENDER_FILTER_KEYS {
                 if let Some(value) = t0.and_then(|record| record.metadata.get(key)) {
                     filters.insert(key.to_string(), value.clone());
                 }
