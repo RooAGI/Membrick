@@ -1,0 +1,19 @@
+{
+  "format": "membrick-pack/1",
+  "name": "blender-christmas-tree",
+  "description": "129 paraphrased step documents for building a Christmas tree in Blender, following Ryan King Art's Christmas Tree tutorial series. Import into your project and your agent can follow the build step by step, track progress, and resume across sessions.",
+  "author": "RooAGI",
+  "source": "Ryan King Art, Christmas Tree tutorial series (2021): Part 1 https://www.youtube.com/watch?v=9fCWQe9MkYs Part 2 https://www.youtube.com/watch?v=-ybwVTlpIus Part 3 https://www.youtube.com/watch?v=GsKEC3LXBtM",
+  "license": "Steps paraphrased in our own words with credit to Ryan King Art; tutorial itself remains his. Credit required; do not republish the original transcript.",
+  "version": "1.0.0",
+  "created_at": "2026-12-18T15:46:23Z",
+  "document_count": 129,
+  "tags": [
+    "blender",
+    "christmas",
+    "tutorial"
+  ],
+  "scope": "session:blender-christmas-tree-tutorial",
+  "origin_session_id": "blender-christmas-tree-tutorial",
+  "origin_provider": "claude-desktop"
+}
