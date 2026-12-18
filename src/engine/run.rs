@@ -24,8 +24,9 @@ use crate::integrations::agy::{
 use crate::integrations::claude_code::hooks::{run_hook, ClaudeHookKind};
 #[cfg(feature = "claude-code")]
 use crate::integrations::claude_code::{
-    install_hook_settings, install_local_config, install_memory_skill, run_server, run_status_line,
-    uninstall as uninstall_claude, ClaudeCodeServerOptions,
+    install_desktop_config, install_hook_settings, install_local_config, install_memory_skill,
+    run_desktop_server, run_server, run_status_line, uninstall as uninstall_claude,
+    uninstall_desktop_config, ClaudeCodeServerOptions,
 };
 #[cfg(feature = "codex")]
 use crate::integrations::codex::hooks::{run_hook as run_codex_hook, CodexHookKind};
@@ -474,6 +475,19 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
         return Ok(());
     }
 
+    #[cfg(feature = "claude-code")]
+    if args.claude_desktop_uninstall {
+        uninstall_desktop_config(
+            Path::new(&args.path),
+            args.claude_desktop_config.as_deref().map(Path::new),
+        )?;
+        crate::integrations::project_registry::unregister(Path::new(&args.path), "claude-desktop")?;
+        println!(
+            "Removed the Claude Desktop Membrick entry. Project memory data and the Membrick executable were kept."
+        );
+        return Ok(());
+    }
+
     #[cfg(feature = "codex")]
     if args.codex_uninstall {
         uninstall_codex(
@@ -521,6 +535,21 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
         let written = install_hook_settings(Path::new(&args.path), settings_path)?;
         println!("Wrote Claude Code hook settings to {}", written.display());
         crate::integrations::project_registry::register(Path::new(&args.path), "claude")?;
+        return Ok(());
+    }
+
+    #[cfg(feature = "claude-code")]
+    if args.claude_desktop_install {
+        let settings = crate::state_paths::initialize_project_state(Path::new(&args.path))?;
+        println!(
+            "Initialized Membrick project settings at {}",
+            settings.display()
+        );
+        let config_path = args.claude_desktop_config.as_deref().map(Path::new);
+        let written = install_desktop_config(Path::new(&args.path), config_path)?;
+        println!("Wrote Claude Desktop MCP config to {}", written.display());
+        println!("Quit and reopen Claude Desktop so it picks up the membrick server.");
+        crate::integrations::project_registry::register(Path::new(&args.path), "claude-desktop")?;
         return Ok(());
     }
 
@@ -847,6 +876,38 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
         crate::integrations::mcp_health::verify(
             Path::new(&args.path),
             "--claude-code-serve",
+            args.mcp_timeout_ms,
+        )?;
+        return Ok(());
+    }
+
+    #[cfg(feature = "claude-code")]
+    if args.claude_desktop_serve {
+        let cfg = load_config(
+            args.config.as_deref(),
+            &args.path,
+            args.strict_config,
+            args.max_config_bytes,
+        )
+        .map_err(|err| anyhow::anyhow!(err))?;
+        run_desktop_server(
+            Path::new(&args.path),
+            ClaudeCodeServerOptions {
+                max_bytes: args.max_bytes,
+                max_files: args.max_files,
+                max_depth: args.max_depth,
+                max_total_bytes: args.max_total_bytes,
+                ignore_paths: &cfg.ignore_paths,
+            },
+        )?;
+        return Ok(());
+    }
+
+    #[cfg(feature = "claude-code")]
+    if args.claude_desktop_verify_mcp {
+        crate::integrations::mcp_health::verify(
+            Path::new(&args.path),
+            "--claude-desktop-serve",
             args.mcp_timeout_ms,
         )?;
         return Ok(());

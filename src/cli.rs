@@ -143,7 +143,7 @@ pub enum IndexInspectView {
 #[command(
     name = "membrick",
     version = env!("CARGO_PKG_VERSION"),
-    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, codex, agy. Providers: claude, codex, gemini, agy, muse, openclaw, hermes, roo-runtime."
+    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, claude-desktop, codex, agy. Providers: claude, claude-desktop, codex, gemini, agy, muse, openclaw, hermes, roo-runtime."
 )]
 /// CLI arguments for the membrick binary.
 pub struct Args {
@@ -309,6 +309,21 @@ pub struct Args {
     #[arg(long, hide = true)]
     #[cfg(feature = "claude-code")]
     pub claude_code_settings: Option<String>,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "claude-code")]
+    pub claude_desktop_install: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "claude-code")]
+    pub claude_desktop_uninstall: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "claude-code")]
+    pub claude_desktop_serve: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "claude-code")]
+    pub claude_desktop_verify_mcp: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "claude-code")]
+    pub claude_desktop_config: Option<String>,
     #[arg(long, hide = true)]
     #[cfg(feature = "codex")]
     pub codex_install: bool,
@@ -572,6 +587,10 @@ fn normalize_provider_command(args: impl IntoIterator<Item = String>) -> Vec<Str
         ("claude", "verify-mcp") => "--claude-code-verify-mcp",
         ("claude", "hook") => "--claude-code-hook",
         ("claude", "statusline") => "--claude-code-statusline",
+        ("claude-desktop", "install") => "--claude-desktop-install",
+        ("claude-desktop", "uninstall") => "--claude-desktop-uninstall",
+        ("claude-desktop", "serve") => "--claude-desktop-serve",
+        ("claude-desktop", "verify-mcp") => "--claude-desktop-verify-mcp",
         ("codex", "install") => "--codex-install",
         ("codex", "uninstall") => "--codex-uninstall",
         ("codex", "serve") => "--codex-serve",
@@ -624,6 +643,14 @@ fn normalize_provider_command(args: impl IntoIterator<Item = String>) -> Vec<Str
         "claude" => [
             ("--provider-config", "--claude-code-config"),
             ("--provider-settings", "--claude-code-settings"),
+            ("--provider-skills-dir", "--provider-skills-dir"),
+            ("--provider-hooks-dir", "--provider-hooks-dir"),
+            ("--provider-plugin-dir", "--provider-plugin-dir"),
+            ("--force-skill", "--force-skill"),
+        ],
+        "claude-desktop" => [
+            ("--provider-config", "--claude-desktop-config"),
+            ("--provider-settings", "--provider-settings"),
             ("--provider-skills-dir", "--provider-skills-dir"),
             ("--provider-hooks-dir", "--provider-hooks-dir"),
             ("--provider-plugin-dir", "--provider-plugin-dir"),
@@ -952,6 +979,7 @@ mod tests {
     fn public_provider_commands_and_shared_options_parse_for_enabled_providers() {
         let mut providers = vec![
             "claude",
+            "claude-desktop",
             "codex",
             "gemini",
             "gemini-cli",
@@ -962,7 +990,7 @@ mod tests {
             "roo-runtime",
         ];
         providers.retain(|provider| match *provider {
-            "claude" => cfg!(feature = "claude-code"),
+            "claude" | "claude-desktop" => cfg!(feature = "claude-code"),
             "codex" => cfg!(feature = "codex"),
             "gemini" | "gemini-cli" => cfg!(feature = "gemini-cli"),
             "agy" => cfg!(feature = "agy"),
@@ -1049,6 +1077,14 @@ mod tests {
                 assert!(parsed.agy_uninstall);
             }
 
+            if provider == "claude-desktop" {
+                let args = ["uninstall", provider, "."];
+                let parsed = parse_public_args(&args).unwrap_or_else(|error| {
+                    panic!("public command {args:?} failed to parse: {error}")
+                });
+                assert!(parsed.claude_desktop_uninstall);
+            }
+
             let events: &[&str] = match provider {
                 "claude" => &[
                     "session-start",
@@ -1110,7 +1146,7 @@ mod tests {
                     "session-end",
                     "shutdown",
                 ],
-                "hermes" => &[],
+                "hermes" | "claude-desktop" => &[],
                 "roo-runtime" => &[
                     "run-start",
                     "agent-turn-start",
@@ -1248,7 +1284,7 @@ mod tests {
     fn codex_help_exposes_feature_flags_when_enabled() {
         let help = Args::command().render_long_help().to_string();
         assert!(help.contains("membrick install <provider> [PATH]"));
-        assert!(help.contains("Providers: claude, codex,"));
+        assert!(help.contains("Providers: claude, claude-desktop, codex,"));
         assert!(!help.contains("--codex-install"));
     }
 
@@ -1270,7 +1306,7 @@ mod tests {
     fn muse_code_help_exposes_feature_flags_when_enabled() {
         let help = Args::command().render_long_help().to_string();
         assert!(help.contains("membrick install <provider> [PATH]"));
-        assert!(help.contains("Providers: claude, codex, gemini, agy, muse,"));
+        assert!(help.contains("Providers: claude, claude-desktop, codex, gemini, agy, muse,"));
         assert!(!help.contains("--muse-install"));
     }
 }

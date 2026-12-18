@@ -33,6 +33,7 @@ const SERVER_NAME: &str = "membrick";
 /// The manager now shares `SERVER_NAME`; this name is only cleaned up.
 const LEGACY_MANAGER_SERVER_NAME: &str = "membrick_manager";
 const MANAGER_SERVE_ARG: &str = "--manager-serve";
+const DESKTOP_SERVE_ARG: &str = "--claude-desktop-serve";
 const DEFAULT_QUERY_TOP_K: usize = 5;
 const HOOK_MARKER: &str = "--claude-code-hook";
 const HOOK_EVENTS: &[(&str, &str)] = &[
@@ -75,6 +76,10 @@ struct ClaudeMcp {
     ignore_paths: Vec<String>,
     workspace_watcher: Option<mcp_index::WorkspaceWatcher>,
     store: Mutex<Option<crate::memory_api::MemoryService>>,
+    /// Session id for `add_memory` when the client has no hooks to create
+    /// one (Claude Desktop). `None` for Claude Code, where hooks track the
+    /// active session.
+    fallback_session_id: Option<String>,
 }
 
 pub fn install_local_config(root: &Path, config_path: Option<&Path>) -> Result<PathBuf> {
@@ -184,6 +189,72 @@ pub fn install_manager_config(config_path: Option<&Path>) -> Result<PathBuf> {
     }
     write_claude_config(&config_path, &config)?;
     Ok(config_path)
+}
+
+/// Register the project memory server in Claude Desktop's config.
+///
+/// Desktop has no working directory and no project scope, so the entry pins
+/// the project root explicitly in its arguments. The config file is shared
+/// by every Desktop MCP server, so existing entries and unrelated top-level
+/// keys are preserved; only the `membrick` entry is written. Installing for
+/// a second project replaces the root in that one entry.
+pub fn install_desktop_config(root: &Path, config_path: Option<&Path>) -> Result<PathBuf> {
+    let config_path = match config_path {
+        Some(path) => path.to_path_buf(),
+        None => default_claude_desktop_config_path()?,
+    };
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("failed to canonicalize {}", root.display()))?;
+    let executable = env::current_exe()
+        .context("failed to locate membrick executable; refusing PATH-based installation")?
+        .to_string_lossy()
+        .into_owned();
+    let mut config = read_claude_config(&config_path)?;
+    let entry = config
+        .mcp_servers
+        .entry(SERVER_NAME.to_string())
+        .or_insert_with(|| json!({}));
+    let entry = entry
+        .as_object_mut()
+        .context("Claude Desktop MCP server entry must be a JSON object")?;
+    entry.insert("command".to_string(), json!(executable));
+    entry.insert(
+        "args".to_string(),
+        json!([DESKTOP_SERVE_ARG, root.to_string_lossy().into_owned()]),
+    );
+    write_claude_config(&config_path, &config)?;
+    Ok(config_path)
+}
+
+/// Remove the Desktop `membrick` entry, but only when it still points at
+/// this project. An entry repointed at another project is left in place.
+pub fn uninstall_desktop_config(root: &Path, config_path: Option<&Path>) -> Result<PathBuf> {
+    let config_path = match config_path {
+        Some(path) => path.to_path_buf(),
+        None => default_claude_desktop_config_path()?,
+    };
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("failed to canonicalize {}", root.display()))?;
+    let mut config = read_claude_config(&config_path)?;
+    if config
+        .mcp_servers
+        .get(SERVER_NAME)
+        .is_some_and(|entry| desktop_entry_targets_root(entry, &root))
+    {
+        config.mcp_servers.remove(SERVER_NAME);
+        write_claude_config(&config_path, &config)?;
+    }
+    Ok(config_path)
+}
+
+fn desktop_entry_targets_root(entry: &Value, root: &Path) -> bool {
+    let Some(args) = entry.get("args").and_then(Value::as_array) else {
+        return false;
+    };
+    args.first().and_then(Value::as_str) == Some(DESKTOP_SERVE_ARG)
+        && args.get(1).and_then(Value::as_str) == Some(root.to_string_lossy().as_ref())
 }
 
 fn manager_entry(executable: &str) -> Value {
@@ -605,6 +676,26 @@ pub fn run_status_line() -> Result<()> {
 }
 
 pub fn run_server(root: &Path, options: ClaudeCodeServerOptions<'_>) -> Result<()> {
+    run_server_with_fallback_session(root, options, None)
+}
+
+/// Serve Claude Desktop, which has no lifecycle hooks: nothing records an
+/// active session, so `add_memory` would always fail without one. Give the
+/// server process its own session id so agent-driven saves work; memories
+/// from one Desktop launch group under it.
+pub fn run_desktop_server(root: &Path, options: ClaudeCodeServerOptions<'_>) -> Result<()> {
+    run_server_with_fallback_session(
+        root,
+        options,
+        Some(format!("claude-desktop-{}", std::process::id())),
+    )
+}
+
+fn run_server_with_fallback_session(
+    root: &Path,
+    options: ClaudeCodeServerOptions<'_>,
+    fallback_session_id: Option<String>,
+) -> Result<()> {
     let _resident_lease =
         crate::integrations::provider_lifecycle::ResidentConnectionLease::start(root, "claude")?;
     crate::local_ipc::ensure_provider_resident(root, "claude")?;
@@ -619,8 +710,16 @@ pub fn run_server(root: &Path, options: ClaudeCodeServerOptions<'_>) -> Result<(
         ignore_paths: options.ignore_paths.to_vec(),
         workspace_watcher: None,
         store: Mutex::new(None),
+        fallback_session_id,
     };
     mcp.serve()
+}
+
+/// The session an `add_memory` write lands in: the hook-tracked active
+/// session when there is one, otherwise the server's fallback session
+/// (Claude Desktop), otherwise none and the write is rejected downstream.
+fn add_memory_session_id(resolved: Option<String>, fallback: Option<&str>) -> Option<String> {
+    resolved.or_else(|| fallback.map(str::to_string))
 }
 
 impl ClaudeMcp {
@@ -802,6 +901,15 @@ impl ClaudeMcp {
                         | "enrich_doc"
                 ))
         {
+            // Claude Desktop has no hooks to record an active session, so
+            // stamp the fallback session onto the write before it reaches
+            // the resident, which would otherwise reject it.
+            let mut arguments = arguments;
+            if tool_name == "add_memory" && arguments.get("session_id").is_none() {
+                if let Some(session_id) = &self.fallback_session_id {
+                    arguments["session_id"] = json!(session_id);
+                }
+            }
             return crate::integrations::mcp_tools::call_resident_tool(
                 id, &self.root, "claude", tool_name, &arguments,
             );
@@ -1046,12 +1154,14 @@ impl ClaudeMcp {
                 let result = if matches!(tool_name, "add_memory" | "delete_memory") {
                     let mut memory_arguments = arguments.clone();
                     if tool_name == "add_memory" && memory_arguments.get("session_id").is_none() {
-                        if let Some(session_id) = mcp_tools::resolve_search_session_id(
+                        let resolved = mcp_tools::resolve_search_session_id(
                             &memory_arguments,
                             service,
                             "claude",
                         )
-                        .map_err(anyhow::Error::msg)?
+                        .map_err(anyhow::Error::msg)?;
+                        if let Some(session_id) =
+                            add_memory_session_id(resolved, self.fallback_session_id.as_deref())
                         {
                             memory_arguments["session_id"] = json!(session_id);
                         }
@@ -1210,6 +1320,11 @@ fn read_claude_config(path: &Path) -> Result<ClaudeConfig> {
         return Ok(ClaudeConfig::default());
     }
     let text = fs::read_to_string(path)?;
+    // Claude Desktop's Edit Config can create the file empty; treat that
+    // like a missing file instead of failing to parse it.
+    if text.trim().is_empty() {
+        return Ok(ClaudeConfig::default());
+    }
     Ok(serde_json::from_str(&text)?)
 }
 
@@ -1275,6 +1390,44 @@ fn default_claude_config_path() -> Result<PathBuf> {
     anyhow::bail!("unable to determine Claude Code config path; set --claude-code-config");
 }
 
+/// Claude Desktop reads local MCP servers from `claude_desktop_config.json`
+/// in the per-user application config directory for the platform.
+fn default_claude_desktop_config_path() -> Result<PathBuf> {
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    claude_desktop_config_path(
+        env::consts::OS,
+        home.as_deref(),
+        env::var_os("APPDATA").map(PathBuf::from).as_deref(),
+        env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).as_deref(),
+    )
+    .context(
+        "unable to determine Claude Desktop config path; pass --provider-config with the path \
+         to claude_desktop_config.json",
+    )
+}
+
+fn claude_desktop_config_path(
+    os: &str,
+    home: Option<&Path>,
+    app_data: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+) -> Option<PathBuf> {
+    let base = match os {
+        "macos" => home?.join("Library").join("Application Support"),
+        "windows" => match app_data {
+            Some(app_data) => app_data.to_path_buf(),
+            None => home?.join("AppData").join("Roaming"),
+        },
+        _ => match xdg_config_home {
+            Some(xdg_config_home) => xdg_config_home.to_path_buf(),
+            None => home?.join(".config"),
+        },
+    };
+    Some(base.join("Claude").join("claude_desktop_config.json"))
+}
+
 fn default_claude_settings_path() -> Result<PathBuf> {
     if let Some(home) = env::var_os("HOME") {
         return Ok(PathBuf::from(home).join(".claude").join("settings.json"));
@@ -1312,6 +1465,132 @@ mod tests {
         assert_eq!(value["theme"], "dark");
         assert_eq!(value["mcpServers"]["other"]["command"], "other");
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn desktop_install_merges_into_existing_config_and_pins_root() {
+        let config_path = temp_path("claude-desktop-merge");
+        let root = temp_dir("claude-desktop-merge-root");
+        // Shape of a real Desktop config that already runs another server,
+        // plus an unrelated top-level key Desktop itself may add later.
+        fs::write(
+            &config_path,
+            r#"{"mcpServers":{"blender":{"command":"uvx","args":["mcp-for-blender"],"env":{"DISABLE_TELEMETRY":"true"}}},"preferences":{"sidebarMode":"chat"}}"#,
+        )
+        .unwrap();
+
+        install_desktop_config(&root, Some(&config_path)).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        let root_key = root.canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            value["mcpServers"][SERVER_NAME]["args"],
+            json!([DESKTOP_SERVE_ARG, root_key])
+        );
+        assert_eq!(
+            value["mcpServers"][SERVER_NAME]["command"].as_str(),
+            Some(env::current_exe().unwrap().to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            value["mcpServers"]["blender"],
+            json!({"command": "uvx", "args": ["mcp-for-blender"], "env": {"DISABLE_TELEMETRY": "true"}})
+        );
+        assert_eq!(value["preferences"], json!({"sidebarMode": "chat"}));
+
+        let _ = fs::remove_file(config_path);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_install_handles_missing_and_empty_config_files() {
+        let root = temp_dir("claude-desktop-empty-root");
+        for initial in [None, Some(""), Some("  \n")] {
+            let config_path = temp_path("claude-desktop-empty")
+                .parent()
+                .unwrap()
+                .join("Claude")
+                .join("claude_desktop_config.json");
+            if let Some(text) = initial {
+                fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+                fs::write(&config_path, text).unwrap();
+            }
+            install_desktop_config(&root, Some(&config_path)).unwrap();
+            let value: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+            assert_eq!(
+                value["mcpServers"][SERVER_NAME]["args"][0],
+                DESKTOP_SERVE_ARG
+            );
+            let _ = fs::remove_dir_all(config_path.parent().unwrap());
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_uninstall_only_removes_entry_for_this_root() {
+        let config_path = temp_path("claude-desktop-uninstall");
+        let root = temp_dir("claude-desktop-uninstall-root");
+        let other_root = temp_dir("claude-desktop-uninstall-other");
+        install_desktop_config(&root, Some(&config_path)).unwrap();
+
+        // Repointed at another project: uninstalling this root keeps it.
+        install_desktop_config(&other_root, Some(&config_path)).unwrap();
+        uninstall_desktop_config(&root, Some(&config_path)).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        assert!(value["mcpServers"].get(SERVER_NAME).is_some());
+
+        uninstall_desktop_config(&other_root, Some(&config_path)).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+        assert!(value["mcpServers"].get(SERVER_NAME).is_none());
+
+        let _ = fs::remove_file(config_path);
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(other_root);
+    }
+
+    #[test]
+    fn add_memory_session_prefers_active_session_then_fallback() {
+        assert_eq!(
+            add_memory_session_id(Some("hook-session".into()), Some("claude-desktop-1")).as_deref(),
+            Some("hook-session")
+        );
+        assert_eq!(
+            add_memory_session_id(None, Some("claude-desktop-1")).as_deref(),
+            Some("claude-desktop-1")
+        );
+        assert_eq!(add_memory_session_id(None, None), None);
+    }
+
+    #[test]
+    fn desktop_config_paths_match_platform_locations() {
+        let home = Path::new("/home/artist");
+        assert_eq!(
+            claude_desktop_config_path("macos", Some(home), None, None).unwrap(),
+            home.join("Library/Application Support/Claude/claude_desktop_config.json")
+        );
+        assert_eq!(
+            claude_desktop_config_path(
+                "windows",
+                Some(home),
+                Some(Path::new("C:/Users/artist/AppData/Roaming")),
+                None
+            )
+            .unwrap(),
+            Path::new("C:/Users/artist/AppData/Roaming/Claude/claude_desktop_config.json")
+        );
+        assert_eq!(
+            claude_desktop_config_path("linux", Some(home), None, None).unwrap(),
+            home.join(".config/Claude/claude_desktop_config.json")
+        );
+        assert_eq!(
+            claude_desktop_config_path(
+                "linux",
+                Some(home),
+                None,
+                Some(Path::new("/home/artist/xdg"))
+            )
+            .unwrap(),
+            Path::new("/home/artist/xdg/Claude/claude_desktop_config.json")
+        );
+        assert!(claude_desktop_config_path("macos", None, None, None).is_none());
     }
 
     #[test]
@@ -1536,6 +1815,7 @@ mod tests {
             ignore_paths: Vec::new(),
             workspace_watcher: None,
             store: Mutex::new(Some(crate::memory_api::MemoryService::new(store))),
+            fallback_session_id: None,
         }
     }
 
@@ -1856,6 +2136,7 @@ mod tests {
             ignore_paths: Vec::new(),
             workspace_watcher: None,
             store: Mutex::new(None),
+            fallback_session_id: None,
         };
 
         assert!(mcp.store.lock().unwrap().is_none());
