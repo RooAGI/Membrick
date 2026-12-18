@@ -82,6 +82,44 @@ Import semantics:
   `request_id`, `request_fingerprint`, `expires_at_ms`) are stripped
   on export and ignored on import.
 
+## Ordering
+
+Order is structural, in three places:
+
+- **In the file.** Export writes `documents.jsonl` in sequence order,
+  deterministically, so a pack diffs like a table of contents instead
+  of a hash shuffle.
+- **In each document.** A document's position is the reserved `seq`
+  filter, a plain integer stored in the existing filters map (the same
+  pattern as `timestamp_kind`, so persisted records stay compatible
+  and no schema change is needed). Because it is a filter, it is
+  queryable: search with `filters: {"seq": "1"}` addresses the first
+  step exactly, instead of hoping ranking finds it. Prev/next
+  navigation uses the document `links` field, which import namespaces
+  like every other in-pack link.
+- **In the manifest.** `sequence` lists the doc_ids in order. Import
+  validates the documents against it and restores that order; a
+  mismatch is reported, never silently repaired, because order is
+  content. Packs written before ordering existed have no `sequence`
+  and import in file order.
+
+Writers set order at write time. The `add_memory` MCP tool takes
+optional `seq`, `links`, and `filters` arguments (the Python SDK
+`add` takes the same keyword arguments), so a tutorial bridge writes
+step 37 with `seq: 37`, links to steps 36 and 38, and filters like
+`{"part": "2", "executable": "mcp"}`. Plain `filters` are stored
+as-is for exact search matching; they are not `mem0-json:`-encoded
+metadata. Reserved keys (store internals and pack provenance such as
+`pack_name`) cannot be set this way.
+
+Export preserves existing `seq` values. Documents without one are
+assigned a `seq` in the exported pack, continuing after the highest
+existing value (or from 1), in recorded order: timestamp first, doc_id
+as the stable tie-break. The store itself is not modified. A session
+recorded before writers set `seq` therefore still exports as an
+ordered, addressable pack, with the caveat that untimestamped
+documents order by doc_id among themselves.
+
 ## Pack format
 
 `pack.json` fields:
@@ -97,6 +135,7 @@ Import semantics:
 | `version` | Pack version, default `1.0.0` |
 | `created_at` | Export time, RFC 3339 |
 | `document_count` | Number of lines in `documents.jsonl` |
+| `sequence` | Ordered doc_ids, the pack's table of contents |
 | `tags` | Free-form tags |
 | `scope` | Export scope: `all`, `group:<id>`, or `session:<id>` |
 | `origin_session_id` | For session packs, the recorded session id |

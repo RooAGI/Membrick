@@ -120,6 +120,13 @@ pub struct AddOptions {
     /// Explicit conversation identity. If absent, add creates a standalone ID.
     pub session_id: Option<String>,
     pub wait_for_visibility: bool,
+    /// Position in an ordered sequence, stored as the plain `seq`
+    /// filter (see `crate::source::SEQ_FILTER`).
+    pub seq: Option<i64>,
+    /// Structural links to other document ids (prev/next step).
+    pub links: Vec<String>,
+    /// Plain structured filters, stored as-is for exact search matching.
+    pub filters: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -131,6 +138,12 @@ struct AddRequestWire<'a> {
     session_id: Option<&'a str>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     metadata: &'a std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seq: Option<i64>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    links: &'a [String],
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    filters: &'a std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -539,7 +552,13 @@ impl Memory {
         } else {
             "/v1/memories"
         };
-        let wrapped = AddRequestWithMetadata { request, metadata };
+        let wrapped = AddRequestWithMetadata {
+            request,
+            metadata,
+            seq: options.seq,
+            links: options.links.clone(),
+            filters: options.filters.clone(),
+        };
         let wire_omits_session_id = explicit_request_id && session_id_was_omitted;
         let wire = AddRequestWire {
             request_id: &wrapped.request.request_id,
@@ -547,6 +566,9 @@ impl Memory {
             user_id: &wrapped.request.user_id,
             session_id: (!wire_omits_session_id).then_some(wrapped.request.session_id.as_str()),
             metadata: &wrapped.metadata,
+            seq: wrapped.seq,
+            links: &wrapped.links,
+            filters: &wrapped.filters,
         };
         let value = self.post_async(path, &wire, true).await?;
         decode(value)

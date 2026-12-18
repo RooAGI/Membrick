@@ -516,7 +516,7 @@ pub(super) async fn provider_mcp_tool_call(
             "search" => {
                 if arguments.as_object().is_some_and(|args| {
                     args.keys().any(|key| {
-                        !["query", "top_k", "provider", "session_id"].contains(&key.as_str())
+                        !["query", "top_k", "provider", "session_id", "filters"].contains(&key.as_str())
                     })
                 }) {
                     anyhow::bail!("unknown search argument");
@@ -532,7 +532,7 @@ pub(super) async fn provider_mcp_tool_call(
                     .and_then(Value::as_u64)
                     .unwrap_or(5)
                     .clamp(1, 20) as usize;
-                let filters = crate::integrations::mcp_tools::search_provider_filters(&arguments)
+                let filters = crate::integrations::mcp_tools::search_argument_filters(&arguments)
                     .map_err(anyhow::Error::msg)?;
                 let view = runtime.staged_writer.read_view()?;
                 let session_id = crate::integrations::mcp_tools::resolve_search_session_id(
@@ -642,7 +642,13 @@ pub(super) async fn provider_mcp_tool_call(
                 };
                 let writer = &runtime.staged_writer;
                 let value = writer
-                    .add(vec![request], true)
+                    .add_with_metadata(
+                        crate::memory_api::AddRequestContext {
+                            request,
+                            session_id_was_omitted: false,
+                        },
+                        true,
+                    )
                     .await
                     .map_err(|status| anyhow::anyhow!("provider write failed with {status}"))?;
                 Ok(value
