@@ -171,6 +171,7 @@ impl Memory {
                         request_id: options.request_id,
                         session_id: options.session_id,
                         wait_for_visibility: options.wait_for_visibility.unwrap_or(false),
+                        ..Default::default()
                     },
                 )
                 .map_err(memory_client_error)?;
@@ -501,6 +502,7 @@ impl MemorySession {
                         request_id: options.request_id,
                         session_id: Some(session_id),
                         wait_for_visibility: options.wait_for_visibility.unwrap_or(false),
+                        ..Default::default()
                     },
                 )
                 .map_err(memory_client_error)?;
