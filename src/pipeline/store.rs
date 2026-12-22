@@ -1633,6 +1633,13 @@ impl IndexStore {
         self.semantic_relations.claims()
     }
 
+    pub(crate) fn indexed_claims_for(
+        &self,
+        doc_id: &str,
+    ) -> impl Iterator<Item = &crate::semantic_relations::SemanticClaim> {
+        self.semantic_relations.indexed_claims_for(doc_id)
+    }
+
     pub fn semantic_claim_states(
         &self,
         doc_id: &str,

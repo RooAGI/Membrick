@@ -609,14 +609,21 @@ impl SemanticRelationStore {
             .unwrap_or_default()
     }
 
-    /// Claim state is independent of document state so one retired fact in a
-    /// note does not retire unrelated facts from that same note.
-    pub fn claim_states_for_document(&self, doc_id: &str) -> Vec<SemanticClaimState> {
+    pub(crate) fn indexed_claims_for(
+        &self,
+        doc_id: &str,
+    ) -> impl Iterator<Item = &crate::semantic_relations::SemanticClaim> {
         self.claims_by_doc
             .get(doc_id)
             .into_iter()
             .flatten()
-            .filter_map(|claim_id| self.claim_by_id.get(claim_id))
+            .filter_map(|id| self.claim_by_id.get(id))
+    }
+
+    /// Claim state is independent of document state so one retired fact in a
+    /// note does not retire unrelated facts from that same note.
+    pub fn claim_states_for_document(&self, doc_id: &str) -> Vec<SemanticClaimState> {
+        self.indexed_claims_for(doc_id)
             .map(|claim| {
                 let superseding = self.relations.iter().find(|relation| {
                     relation.kind == SemanticRelationKind::Supersedes

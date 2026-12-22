@@ -1055,6 +1055,13 @@ impl MemoryService {
         self.store.semantic_document_state(doc_id)
     }
 
+    pub(crate) fn indexed_claims_for(
+        &self,
+        doc_id: &str,
+    ) -> impl Iterator<Item = &crate::semantic_relations::SemanticClaim> {
+        self.store.indexed_claims_for(doc_id)
+    }
+
     /// Claim states preserve independently current and superseded facts within
     /// a compound source note.
     pub fn semantic_claim_states(

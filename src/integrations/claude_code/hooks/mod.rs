@@ -459,10 +459,7 @@ fn retrieve_with_identity(
         if normalized.is_empty() || !seen.insert(normalized.to_string()) {
             continue;
         }
-        let semantic_status = result
-            .get("semantic_status")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
+        let semantic_status = crate::integrations::mcp_tools::hook_memory_status(result);
         let relation_evidence = result
             .get("relation_evidence")
             .and_then(Value::as_array)
