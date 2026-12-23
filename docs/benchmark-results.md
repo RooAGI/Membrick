@@ -438,7 +438,13 @@ arm's cost grows with the number of segments: on a real project store with 627
 segments, 40 searches over HTTP had a median of 119 ms fused and 35 ms
 routed-only.
 
+Per-question results are in
+[`session-recall-locomo-longmemeval-2026-12-23.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-23.json).
+
 ## LoCoMo agentic evaluation
+
+The per-question output of this run was not published, so these numbers cannot
+be checked independently.
 
 A 150-question agentic-reader evaluation on the LoCoMo dataset, replicating
 Letta's published methodology: the reader (`gpt-5.6-luna`) must start with

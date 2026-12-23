@@ -20,9 +20,10 @@
 ## Automatic context leaves out retired memories
 
 - Automatic context drops superseded and conflicted claims. When only some
-  claims in a captured turn are retired, the lines that state a current claim
-  are kept; before, the whole turn was dropped. Questions about history still
-  return superseded memories, labeled as historical.
+  claims in a captured turn are retired, only the sentences that state them are
+  left out, and the memory status says the turn is partly outdated; before, the
+  whole turn was dropped. Questions about history still return superseded
+  memories, labeled as historical.
 - Search flags a result whose referenced source has changed, and moves it down
   by at most one place.
 - The Claude Code and Codex hooks report `current` as the default memory
@@ -35,6 +36,21 @@
   queue". The resident now publishes its socket before it announces its file
   queue, and a client tries the socket once more before it reports this error.
   The problem was introduced in v0.11.0.
+
+## The mutation log covers every memory change
+
+- `mutations.jsonl` now records queued adds and `enrich_doc` changes, including
+  the document an `enrich_doc` call retires. If the record cannot be written,
+  the change is rejected. See [Server](../server.md).
+
+## Smaller fixes
+
+- Temporal facts are built when a `temporal_*` method is first called, not on
+  every write.
+- The unused BART tokenizer, its vocabulary files, and 28 dependencies are
+  removed. Only builds with the `experimental` feature contained it.
+- The README no longer quotes a LoCoMo answer score that had no published
+  results. It shows session recall, with per-question results in the repository.
 
 ## Search compatibility
 
