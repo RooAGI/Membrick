@@ -99,6 +99,60 @@ fn lexical_test_doc(doc_id: &str, content: &str) -> DocRecord {
 }
 
 #[test]
+fn prefix_lookup_picks_the_same_completion_in_every_trie() {
+    // Each trie node hashes with its own seed, so rebuilding the trie stands
+    // in for restarting the process.
+    let words = [
+        "deployment",
+        "deploys",
+        "deployed",
+        "deployer",
+        "deploying",
+        "deploy-key",
+    ];
+    for _ in 0..50 {
+        let mut trie = super::model::LexiconTrie::new();
+        for (id, word) in words.iter().enumerate() {
+            trie.insert(word, id as u32);
+        }
+        // Shortest completion first, then alphabetical.
+        assert_eq!(trie.prefix_ids("deploy", 1), [1]);
+        assert_eq!(trie.prefix_ids("deploy", 3), [1, 2, 3]);
+        assert_eq!(trie.prefix_ids("deploy", 10), [1, 2, 3, 4, 5, 0]);
+        assert!(trie.prefix_ids("missing", 1).is_empty());
+    }
+}
+
+#[test]
+fn doc_bitmap_for_ids_matches_for_small_and_large_id_sets() {
+    let index = MemoryIndex::from_records(vec![
+        lexical_test_doc("doc-a", "alpha"),
+        lexical_test_doc("doc-b", "beta"),
+        lexical_test_doc("doc-c", "gamma"),
+    ]);
+    let resolve = |ids: &std::collections::HashSet<String>| {
+        let mut docs = index
+            .doc_bitmap_for_ids(ids)
+            .iter()
+            .map(|doc_u32| index.doc_u32_to_id[doc_u32 as usize].clone())
+            .collect::<Vec<_>>();
+        docs.sort();
+        docs
+    };
+
+    let mut ids = ["doc-a", "doc-c", "elsewhere"]
+        .map(str::to_string)
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(resolve(&ids), ["doc-a", "doc-c"]);
+
+    // More ids than documents: the index side is walked instead.
+    ids.extend((0..50).map(|n| format!("other-{n}")));
+    assert_eq!(resolve(&ids), ["doc-a", "doc-c"]);
+    assert!(resolve(&std::collections::HashSet::new()).is_empty());
+}
+
+#[test]
 fn reopened_lexical_folder_serves_stored_contents_with_a_manual_reader() {
     use std::time::{SystemTime, UNIX_EPOCH};
 

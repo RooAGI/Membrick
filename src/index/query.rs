@@ -491,6 +491,17 @@ impl MemoryIndex {
     }
 
     pub fn doc_bitmap_for_ids(&self, ids: &HashSet<String>) -> RoaringBitmap {
+        // Walk the smaller side. A project-wide allow-list holds tens of
+        // thousands of ids while one segment holds a few dozen documents, and
+        // an all-segments query calls this once per segment.
+        if self.doc_id_to_u32.len() < ids.len() {
+            return self
+                .doc_id_to_u32
+                .iter()
+                .filter(|(id, _)| ids.contains(id.as_str()))
+                .map(|(_, doc_u32)| *doc_u32)
+                .collect();
+        }
         ids.iter()
             .filter_map(|id| self.doc_id_to_u32.get(id).copied())
             .collect()

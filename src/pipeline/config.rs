@@ -72,10 +72,12 @@ pub struct PipelineOptions {
     pub supersession: SupersessionOptions,
     pub index_location: IndexLocation,
     pub memory_index_layout: MemoryIndexLayout,
-    /// When true (default), a multi-segment query also runs the corpus-wide
+    /// When true, a multi-segment query also runs the corpus-wide
     /// all-segments arm and fuses it with the routed arm via reciprocal rank
-    /// fusion. When false, only the routed arm runs: lower latency, slightly
-    /// lower recall on weak routers.
+    /// fusion. When false, only the routed arm runs: lower latency, but a
+    /// search can never return a segment the router did not select. On in
+    /// [`default_production_pipeline_options`]; off in the plain default,
+    /// whose single-index layout has nothing to fuse.
     pub fuse_global_arm: bool,
     /// When true (default), a follow-up query inside a session is retrieved
     /// deep (top-200) and rescored with the two-stage conversational rerank
@@ -181,6 +183,7 @@ pub fn default_production_pipeline_options() -> PipelineOptions {
             query_top_n: DEFAULT_SEGMENT_QUERY_TOP_N,
             routing_strategy: SegmentRoutingStrategy::TypedEvidenceMultiplicative,
         },
+        fuse_global_arm: true,
         ..PipelineOptions::default()
     }
 }
@@ -264,6 +267,6 @@ mod tests {
         assert!(options.conversational_rerank);
         assert!(options.structured_fact_retrieval);
         assert!(options.key_phrase_enrichment);
-        assert!(!options.fuse_global_arm);
+        assert!(options.fuse_global_arm);
     }
 }

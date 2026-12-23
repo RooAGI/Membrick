@@ -68,19 +68,19 @@ fn execute_selected_segments(
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     segment
                         .map(|segment| {
-                            let mut local_bitmap = temporal
+                            let segment_bitmap = temporal
                                 .allowed_segment_doc_bitmaps
-                                .and_then(|maps| maps.get(&segment.segment_id).cloned())
-                                .or_else(|| {
-                                    temporal
-                                        .allowed_doc_ids
-                                        .map(|ids| segment.index.doc_bitmap_for_ids(ids))
-                                });
-                            if let (Some(bitmap), Some(ids)) =
-                                (local_bitmap.as_mut(), temporal.allowed_doc_ids)
-                            {
-                                *bitmap &= segment.index.doc_bitmap_for_ids(ids);
-                            }
+                                .and_then(|maps| maps.get(&segment.segment_id));
+                            let ids_bitmap = temporal
+                                .allowed_doc_ids
+                                .map(|ids| segment.index.doc_bitmap_for_ids(ids));
+                            let local_bitmap = match (segment_bitmap, ids_bitmap) {
+                                (Some(segment_bitmap), Some(ids_bitmap)) => {
+                                    Some(ids_bitmap & segment_bitmap)
+                                }
+                                (Some(segment_bitmap), None) => Some(segment_bitmap.clone()),
+                                (None, ids_bitmap) => ids_bitmap,
+                            };
                             let local_temporal = TemporalQueryContext {
                                 allowed_doc_ids: None,
                                 allowed_doc_bitmap: local_bitmap.as_ref(),
