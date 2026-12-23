@@ -1654,22 +1654,6 @@ impl MemoryService {
         workspace: Self,
         provider_memory: Option<Self>,
     ) -> anyhow::Result<Self> {
-        Self::compose_segmented_inner(workspace, provider_memory, None)
-    }
-
-    pub(crate) fn compose_segmented_read_view_with_previous(
-        workspace: Self,
-        provider_memory: Option<Self>,
-        previous: crate::IndexStore,
-    ) -> anyhow::Result<Self> {
-        Self::compose_segmented_inner(workspace, provider_memory, Some(previous))
-    }
-
-    fn compose_segmented_inner(
-        workspace: Self,
-        provider_memory: Option<Self>,
-        previous: Option<crate::IndexStore>,
-    ) -> anyhow::Result<Self> {
         let provider_generation = provider_memory
             .as_ref()
             .map(|service| service.store.inspection().snapshot_revision)
@@ -1712,17 +1696,10 @@ impl MemoryService {
                     .map(|(k, v)| (k.clone(), v.clone())),
             );
         }
-        let composed = match previous {
-            Some(previous) => crate::IndexStore::compose_segmented_read_view_with_previous(
-                workspace.store,
-                provider_memory.map(|service| service.store),
-                previous,
-            )?,
-            None => crate::IndexStore::compose_segmented_read_view(
-                workspace.store,
-                provider_memory.map(|service| service.store),
-            )?,
-        };
+        let composed = crate::IndexStore::compose_segmented_read_view(
+            workspace.store,
+            provider_memory.map(|service| service.store),
+        )?;
         let mut composed = composed;
         composed.set_published_generation(provider_generation);
         crate::preload_lexical_store();

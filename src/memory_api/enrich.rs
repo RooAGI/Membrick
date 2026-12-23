@@ -343,6 +343,43 @@ impl MemoryService {
             .iter()
             .map(|(document, _)| document.doc_id.clone())
             .collect::<Vec<_>>();
+        // Recorded before staging, like staged adds: an enrichment that cannot
+        // be logged is not applied.
+        for (document, workspace_owned) in &replacements {
+            let store = if *workspace_owned {
+                self.memory_store(MemoryStore::Workspace)
+            } else {
+                &*self
+            };
+            let supersedes = document.filters.get("supersedes_id");
+            let retired = supersedes.filter(|_| {
+                store
+                    .store
+                    .source_document_by_id(&document.doc_id)
+                    .and_then(|current| current.filters.get("supersedes_id"))
+                    != supersedes
+            });
+            let memory_ids = std::iter::once(&document.doc_id)
+                .chain(retired)
+                .cloned()
+                .collect::<Vec<_>>();
+            self.append_mutation_audit(
+                if retired.is_some() {
+                    "supersede"
+                } else {
+                    "enrich"
+                },
+                document
+                    .filters
+                    .get(USER_FILTER)
+                    .map_or("mcp", String::as_str),
+                document
+                    .filters
+                    .get("membrick_last_enrichment_search_id")
+                    .map(String::as_str),
+                &memory_ids,
+            )?;
+        }
         let (captured, workspace): (Vec<_>, Vec<_>) = replacements
             .into_iter()
             .partition(|(_, workspace_owned)| !workspace_owned);

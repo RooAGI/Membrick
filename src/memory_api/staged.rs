@@ -50,23 +50,9 @@ pub struct StagedAddResponse {
 
 impl MemoryService {
     pub(crate) fn published_read_view(&self) -> anyhow::Result<Self> {
-        self.published_read_view_with_previous(None)
-    }
-
-    pub(crate) fn published_read_view_with_previous(
-        &self,
-        previous: Option<&Self>,
-    ) -> anyhow::Result<Self> {
         let provider_view = self.read_view_with_store(self.store.published_read_view());
         if let Some(workspace) = &self.workspace_store {
             let workspace_view = workspace.published_read_view()?;
-            if let Some(previous) = previous {
-                return Self::compose_segmented_read_view_with_previous(
-                    workspace_view,
-                    Some(provider_view),
-                    previous.store.published_read_view(),
-                );
-            }
             return Self::compose_segmented(workspace_view, Some(provider_view));
         }
         Ok(provider_view)
@@ -401,6 +387,7 @@ impl MemoryService {
         anyhow::ensure!(!requests.is_empty(), "requests must not be empty");
         let mut fingerprints = HashMap::new();
         let mut new_requests = Vec::new();
+        let mut new_memory_ids = Vec::new();
         for wrapped in &mut requests {
             let request = &mut wrapped.request.request;
             let (fingerprint, documents) = self.prepare_add(
@@ -415,7 +402,25 @@ impl MemoryService {
                 }
             } else if !documents.is_empty() {
                 new_requests.push(wrapped.request.clone());
+                new_memory_ids.push(
+                    documents
+                        .into_iter()
+                        .map(|document| document.doc_id)
+                        .collect::<Vec<_>>(),
+                );
             }
+        }
+        // Record the mutation first: a failed audit append then rejects the
+        // write before anything is accepted, and a retry starts clean. If the
+        // journal append below fails instead, the log lists an add that was
+        // reported as failed, which is safer than a missing record.
+        for (request, memory_ids) in new_requests.iter().zip(&new_memory_ids) {
+            self.append_mutation_audit(
+                "add",
+                &request.request.user_id,
+                Some(&request.request.request_id),
+                memory_ids,
+            )?;
         }
         if !new_requests.is_empty() {
             self.append_journal_entry(&serde_json::to_vec(&JournalAddWithMetadata {
@@ -743,6 +748,40 @@ mod tests {
             assert_eq!(view.search_cached(query()).unwrap().data.len(), 1);
             assert!(service.stage_add(request("r2")).unwrap().published);
         }
+    }
+
+    #[test]
+    fn staged_adds_are_audited_once_and_rejected_when_the_audit_log_fails() {
+        let path = root();
+        let mut service = MemoryService::at_path(&path, options()).unwrap();
+        let log = path.join("mutations.jsonl");
+        std::fs::create_dir(&log).unwrap();
+        assert!(service.stage_add(request("r1")).is_err());
+        assert_eq!(service.pending_document_count(), 0);
+        assert!(!path.join("pending-adds.jsonl").exists());
+
+        std::fs::remove_dir(&log).unwrap();
+        service.stage_add(request("r1")).unwrap();
+        service.stage_add(request("r1")).unwrap();
+        // Replaying the journal after a crash must not log the add again.
+        drop(service);
+        drop(MemoryService::at_path(&path, options()).unwrap());
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        let records = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(records.len(), 1, "{text}");
+        assert_eq!(records[0]["action"], "add");
+        assert_eq!(records[0]["user_id"], "alice");
+        assert_eq!(records[0]["request_id"], "r1");
+        assert_eq!(
+            records[0]["memory_ids"][0],
+            super::super::memory_document_id("alice", "r1", 0)
+        );
+        assert!(!text.contains("quartz"));
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

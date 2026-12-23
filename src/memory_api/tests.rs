@@ -4168,6 +4168,66 @@ fn enrichment_batch_validates_before_staging_any_document() {
 }
 
 #[test]
+fn enrich_doc_records_retirements_and_metadata_changes_in_the_audit_log() {
+    let dir = canonical_temp_dir("memory-enrich-audit");
+    let mut service = MemoryService::at_path(&dir, PipelineOptions::default()).unwrap();
+    let old = direct_doc("audit-old", "The cache holds ten entries.");
+    let new = direct_doc("audit-new", "The cache holds fifty entries.");
+    service.upsert(old.clone());
+    service.upsert(new.clone());
+    service.flush().unwrap();
+    let hash = |service: &MemoryService, id: &str| {
+        crate::source::source_document_hash(service.source_document_by_id(id).unwrap()).unwrap()
+    };
+    let retire = serde_json::json!({
+        "doc_id": new.doc_id,
+        "expected_source_hash": hash(&service, &new.doc_id),
+        "supersedes_document_id": old.doc_id,
+        "evidence": [{"doc_id": old.doc_id, "expected_source_hash": hash(&service, &old.doc_id)}]
+    });
+    // Nothing is retired when the change cannot be recorded.
+    let log = dir.join("mutations.jsonl");
+    std::fs::create_dir(&log).unwrap();
+    assert!(service.enrich_doc_mcp(&retire).is_err());
+    assert_eq!(
+        service
+            .source_document_by_id(&new.doc_id)
+            .unwrap()
+            .filters
+            .get("supersedes_id"),
+        None
+    );
+    std::fs::remove_dir(&log).unwrap();
+    service.enrich_doc_mcp(&retire).unwrap();
+    let describe = serde_json::json!({
+        "doc_id": new.doc_id,
+        "expected_source_hash": hash(&service, &new.doc_id),
+        "key_phrases": [{"text": "cache capacity", "kind": "thing"}],
+        "evidence": [{"doc_id": old.doc_id, "expected_source_hash": hash(&service, &old.doc_id)}]
+    });
+    service.enrich_doc_mcp(&describe).unwrap();
+
+    let records = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["action"], "supersede");
+    assert_eq!(
+        records[0]["memory_ids"],
+        serde_json::json!([new.doc_id, old.doc_id])
+    );
+    assert!(records[0]["request_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("enrich_doc:"));
+    assert_eq!(records[1]["action"], "enrich");
+    assert_eq!(records[1]["memory_ids"], serde_json::json!([new.doc_id]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn enrich_doc_targets_one_document_and_checks_exact_evidence_revision() {
     let mut service = MemoryService::in_memory(PipelineOptions::default());
     let target = direct_doc(

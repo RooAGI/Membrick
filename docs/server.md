@@ -23,8 +23,16 @@ Persistent `MemoryService` instances append content-free mutation records to
 `mutations.jsonl` beside `receipts.json`. Entries contain the timestamp,
 operation, owner, request ID when available, and affected memory IDs; they do
 not contain memory text. The journal covers API add, batch add, update, delete,
-supersede, expiry, and provider-hook capture publication. Capture events use an
-action such as `capture:codex`; their request ID field contains the session ID.
+supersede, expiry, `enrich_doc` changes, and provider-hook capture publication.
+Capture events use an action such as `capture:codex`; their request ID field
+contains the session ID. An `enrich_doc` call is recorded as `supersede` when it
+retires a document, with both document IDs, and as `enrich` otherwise.
+
+Queued adds and `enrich_doc` changes are recorded before they are accepted. If
+the record cannot be written, the change is rejected and can be retried.
+`receipts.jsonl` is only a cache of adjudication receipts: a failed append is
+retried with the next receipt, and a missing receipt is rebuilt from the stored
+documents, so it never fails a write.
 it does not require Claude Code, Codex, Gemini CLI, or Antigravity.
 
 ## Run locally

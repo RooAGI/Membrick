@@ -395,7 +395,7 @@ Suggested `TemporalFact` shape:
 
 How it should be used:
 
-1. Derive facts from chunks during indexing.
+1. Derive facts from indexed chunks.
 2. Keep provenance back to the source chunk and document.
 3. Version facts when later evidence changes the asserted state.
 4. Query the fact layer for:
@@ -403,6 +403,10 @@ How it should be used:
    - `between(start, end)`
    - `timeline(subject)`
    - `diff(date1, date2)`
+
+`MemoryService` builds the fact layer from the indexed records the first time a
+`temporal_*` method is called, and again after the records change. Indexing and
+search do not build or read it. It is available from Rust only.
 
 What this is not:
 
