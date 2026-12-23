@@ -13,6 +13,7 @@
   <a href="https://rooagi.github.io/Membrick/">Documentation</a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="docs/agents.md">Agent integrations</a> ·
+  <a href="packs/README.md">Memory packs</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="https://github.com/RooAGI/Membrick/discussions">Discussions</a>
 </p>

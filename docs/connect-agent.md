@@ -190,6 +190,7 @@ reference.
 | `review_search` | Retrieve a recorded search or page through unreviewed searches. |
 | `search_feedback` | Record usefulness and relevance feedback for every result from one search. |
 | `enrich_doc` | Add evidence-backed searchable metadata to an indexed source document. |
+| `export_pack`, `import_pack` | Save the current session (or a group, or all memory) as a shareable [memory pack](packs.md), or import a shared pack into project memory. |
 | `record_session` | Start, stop, or inspect capture-only session recording. |
 | `enable_membrick`, `disable_membrick`, `membrick_status` | Control and inspect memory retrieval and recording state. |
 | `update_membrick` | Install an available Membrick update after the host approves it. |

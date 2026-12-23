@@ -21,6 +21,7 @@ pub trait SourceAdapter {
     fn ingest(&self, input: &AdapterInput<'_>) -> Result<Vec<SourceDocument>>;
 }
 
+pub mod blender;
 pub mod html;
 pub mod image;
 pub mod markdown;
@@ -209,6 +210,18 @@ pub(crate) fn scanned_file_tier0_record(
 /// agreement. Images count because adding or removing one changes whether
 /// its sibling `.txt` file is indexed as a description or as plain text.
 pub(crate) fn is_indexed_source_path(path: &Path) -> bool {
+    // A Blender scene dump changing reindexes its `.blend` file, and a
+    // Blender document id (`scene.blend#object/Tree`) names a workspace
+    // document even though it is not a file path.
+    if blender::is_blend_sidecar_path(path) {
+        return true;
+    }
+    if path
+        .to_str()
+        .is_some_and(|path| path.to_ascii_lowercase().contains(".blend#"))
+    {
+        return true;
+    }
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
@@ -216,6 +229,7 @@ pub(crate) fn is_indexed_source_path(path: &Path) -> bool {
                 || html::is_html_extension(extension)
                 || txt::is_txt_extension(extension)
                 || image::is_image_extension(extension)
+                || blender::is_blend_extension(extension)
         })
 }
 
@@ -225,6 +239,7 @@ pub fn default_source_adapters() -> Vec<Box<dyn SourceAdapter>> {
         Box::new(html::HtmlAdapter),
         Box::new(txt::TxtAdapter),
         Box::new(image::ImageAdapter),
+        Box::new(blender::BlenderAdapter),
     ]
 }
 
@@ -288,12 +303,19 @@ pub fn graph_to_source_documents(graph: &Graph) -> Vec<SourceDocument> {
             if let Some(media_type) = t0.and_then(|record| record.metadata.get("media_type")) {
                 filters.insert("media_type".to_string(), media_type.clone());
             }
+            // Blender data-block documents carry their kind and file so
+            // search can filter by them.
+            for key in blender::BLENDER_FILTER_KEYS {
+                if let Some(value) = t0.and_then(|record| record.metadata.get(key)) {
+                    filters.insert(key.to_string(), value.clone());
+                }
+            }
             SourceDocument {
                 doc_id: p.rel_path.clone(),
                 source: p.rel_path.clone(),
                 content: p.content.as_str().into(),
                 concept: p.raw_concept.clone(),
-                group_id: None,
+                group_id: t0.and_then(|record| record.metadata.get("group_id").cloned()),
                 filters,
                 headings: p.headings.clone(),
                 links: p
@@ -429,8 +451,16 @@ mod tests {
         fs::write(root.join("src").join("notes.txt"), "Notes").unwrap();
         // Membrick's own state is skipped even with an empty ignore list.
         fs::create_dir_all(root.join(".membrick").join("runtime")).unwrap();
-        fs::write(root.join(".membrick").join("server.toml"), "ignore_paths = []\n").unwrap();
-        fs::write(root.join(".membrick").join("runtime").join("notes.md"), "# State").unwrap();
+        fs::write(
+            root.join(".membrick").join("server.toml"),
+            "ignore_paths = []\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".membrick").join("runtime").join("notes.md"),
+            "# State",
+        )
+        .unwrap();
 
         let graph = build_project_graph(&input_for(&root, 50_000, 100_000_000)).unwrap();
         let _ = fs::remove_dir_all(&root);
@@ -453,7 +483,10 @@ mod tests {
         assert_eq!(project_ignore_paths(&root).unwrap(), defaults);
         // A configured list replaces the defaults, including an empty one.
         fs::write(&settings, "ignore_paths = [\"drafts\", \"vendor\"]\n").unwrap();
-        assert_eq!(project_ignore_paths(&root).unwrap(), vec!["drafts", "vendor"]);
+        assert_eq!(
+            project_ignore_paths(&root).unwrap(),
+            vec!["drafts", "vendor"]
+        );
         fs::write(&settings, "ignore_paths = []\n").unwrap();
         assert!(project_ignore_paths(&root).unwrap().is_empty());
         // A wrongly typed value is rejected consistently with server startup.
@@ -490,6 +523,42 @@ mod tests {
         assert!(photo.content.contains("A harbor at dusk."));
         let guide = documents.iter().find(|d| d.doc_id == "guide.md").unwrap();
         assert!(!guide.filters.contains_key("media_type"));
+    }
+
+    #[test]
+    fn project_graph_indexes_blender_objects_from_the_scene_dump() {
+        let root = temp_dir("blender-graph");
+        fs::write(root.join("christmas.blend"), [0x42, 0x4C]).unwrap();
+        fs::write(
+            root.join("christmas.blend.json"),
+            r#"{"scene": "Christmas",
+                "objects": [{"name": "Tree", "type": "MESH",
+                             "collections": ["Holiday"],
+                             "materials": ["PineGreen"]}],
+                "materials": [{"name": "PineGreen"}],
+                "collections": [{"name": "Holiday", "objects": ["Tree"]}]}"#,
+        )
+        .unwrap();
+        fs::write(root.join("notes.md"), "# Notes").unwrap();
+
+        let graph = build_project_graph(&input_for(&root, 50_000, 100_000_000)).unwrap();
+        let documents = graph_to_source_documents(&graph);
+        let _ = fs::remove_dir_all(&root);
+
+        let tree = documents
+            .iter()
+            .find(|doc| doc.doc_id == "christmas.blend#object/Tree")
+            .expect("tree document in project graph");
+        assert_eq!(tree.group_id.as_deref(), Some("christmas.blend"));
+        assert_eq!(tree.filters.get("type").map(String::as_str), Some("object"));
+        assert_eq!(
+            tree.filters.get("collection").map(String::as_str),
+            Some("Holiday")
+        );
+        assert!(tree
+            .links
+            .contains(&"christmas.blend#material/PineGreen".to_string()));
+        assert!(documents.iter().any(|doc| doc.doc_id == "notes.md"));
     }
 
     #[test]
@@ -537,11 +606,17 @@ mod tests {
             "g.png",
             "IMG_001.JPG",
             "h.Png",
+            "scene.blend",
+            "SCENE.BLEND",
+            "scene.blend.json",
+            "scene.blend#object/Tree",
         ] {
             assert!(is_indexed_source_path(Path::new(indexed)), "{indexed}");
         }
         // Markdown and text matching stay case sensitive, as before.
-        for skipped in ["a.MD", "b.HTML", "c.TXT", "d.gif", "e.rs", "f", ".md", "g.md.bak"] {
+        for skipped in [
+            "a.MD", "b.HTML", "c.TXT", "d.gif", "e.rs", "f", ".md", "g.md.bak",
+        ] {
             assert!(!is_indexed_source_path(Path::new(skipped)), "{skipped}");
         }
     }

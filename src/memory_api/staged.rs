@@ -353,6 +353,9 @@ impl MemoryService {
                 .map(|request| AddRequestWithMetadata {
                     request,
                     metadata: BTreeMap::new(),
+                    seq: None,
+                    links: Vec::new(),
+                    filters: BTreeMap::new(),
                 })
                 .collect(),
         )
@@ -389,10 +392,16 @@ impl MemoryService {
         let mut new_requests = Vec::new();
         let mut new_memory_ids = Vec::new();
         for wrapped in &mut requests {
+            let extras = AddExtras {
+                seq: wrapped.request.seq,
+                links: &wrapped.request.links,
+                filters: &wrapped.request.filters,
+            };
             let request = &mut wrapped.request.request;
             let (fingerprint, documents) = self.prepare_add(
                 request,
                 &wrapped.request.metadata,
+                &extras,
                 wrapped.session_id_was_omitted,
             )?;
             let key = (request.user_id.clone(), request.request_id.clone());

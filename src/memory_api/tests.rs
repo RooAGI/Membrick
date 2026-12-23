@@ -487,7 +487,7 @@ fn legacy_memory_retry_keeps_stored_id_after_reopening() {
             .insert("request_id".into(), request.request_id.clone());
         legacy.filters.insert(
             "request_fingerprint".into(),
-            request_fingerprint(&request.session_id, &request.messages, &BTreeMap::new()).unwrap(),
+            request_fingerprint(&request.session_id, &request.messages, &BTreeMap::new(), &EMPTY_ADD_EXTRAS).unwrap(),
         );
         service.upsert(legacy);
         service.refresh().unwrap();
@@ -926,6 +926,9 @@ fn omitted_session_retry_after_upgrade_recovers_the_legacy_session() {
                     session_id: legacy_session.into(),
                 },
                 metadata: BTreeMap::new(),
+                seq: None,
+                links: Vec::new(),
+                filters: BTreeMap::new(),
             })
             .unwrap();
         service.refresh().unwrap();
@@ -944,6 +947,9 @@ fn omitted_session_retry_after_upgrade_recovers_the_legacy_session() {
                 session_id: retry_session.clone(),
             },
             metadata: BTreeMap::new(),
+            seq: None,
+            links: Vec::new(),
+            filters: BTreeMap::new(),
         },
         session_id_was_omitted: true,
     };
@@ -962,6 +968,9 @@ fn omitted_session_retry_after_upgrade_recovers_the_legacy_session() {
             session_id: retry_session.clone(),
         },
         metadata: BTreeMap::new(),
+        seq: None,
+        links: Vec::new(),
+        filters: BTreeMap::new(),
     };
     assert!(service
         .add_with_metadata(explicit_canonical_session)

@@ -137,7 +137,9 @@ nav:
               - HTTP server benchmarks: http-server-benchmarks.md
               - LongMemEval strategies: longmemeval-strategies.md
               - Cross-system comparison: comparison.md
-  - Case study: case-studies/know-how-distillation-membrick/membrick-know-how-case-study.md
+  - Case studies:
+      - Know-how distillation: case-studies/know-how-distillation-membrick/membrick-know-how-case-study.md
+      - Blender Christmas tree: case-studies/blender-christmas-tree/blender-christmas-tree-case-study.md
   - Releases:
       - Unreleased: releases/unreleased.md
       - 0.11.0: releases/0.11.0.md

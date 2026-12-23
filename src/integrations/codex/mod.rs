@@ -804,6 +804,8 @@ impl CodexMcp {
                         | "review_search"
                         | "search_feedback"
                         | "enrich_doc"
+                        | "export_pack"
+                        | "import_pack"
                 ))
         {
             return mcp_tools::call_resident_tool(id, &self.root, "codex", tool_name, &arguments);
@@ -825,7 +827,7 @@ impl CodexMcp {
             }
             "search" => {
                 if let Some(name) =
-                    unknown_argument(&arguments, &["query", "top_k", "provider", "session_id"])
+                    unknown_argument(&arguments, &["query", "top_k", "provider", "session_id", "filters"])
                 {
                     return Ok(error_response(
                         id,
@@ -846,7 +848,7 @@ impl CodexMcp {
                     .and_then(Value::as_u64)
                     .unwrap_or(DEFAULT_QUERY_TOP_K as u64)
                     .clamp(1, 20) as usize;
-                let filters = match mcp_tools::search_provider_filters(&arguments) {
+                let filters = match mcp_tools::search_argument_filters(&arguments) {
                     Ok(filters) => filters,
                     Err(message) => return Ok(error_response(id, -32602, &message)),
                 };
@@ -1036,6 +1038,18 @@ impl CodexMcp {
                     error: None,
                 })
             }
+            "export_pack" | "import_pack" => {
+                let mut service = self.store()?;
+                mcp_tools::call_mcp_tool_with_backend(
+                    tool_name,
+                    id,
+                    &arguments,
+                    service.as_mut().expect("MCP store initialized"),
+                    &self.root,
+                    "codex",
+                    self.backend,
+                )
+            }
             "add_memory" | "get_memory" | "delete_memory" => {
                 let mut service = self.store()?;
                 let service = service.as_mut().expect("MCP store initialized");
@@ -1121,6 +1135,7 @@ impl CodexMcp {
                         "query": { "type": "string" },
                         "top_k": { "type": "integer", "minimum": 1, "maximum": 20, "default": DEFAULT_QUERY_TOP_K },
                         "provider": mcp_tools::provider_argument_schema(),
+                        "filters": mcp_tools::filters_argument_schema(),
                         "session_id": { "type": "string", "description": "Optional conversation session id. When supplied, the search resolves follow-up phrasing and temporal anchors against the bounded prior state for this session before retrieval. When omitted, the search inherits the session most recently seen active in this workspace (tracked by Membrick hooks); omit entirely only for stateless search." },
                     },
                     "required": ["query"],
@@ -1782,6 +1797,8 @@ args = ["old"]
                 "review_search".to_string(),
                 "search_feedback".to_string(),
                 "enrich_doc".to_string(),
+                "export_pack".to_string(),
+                "import_pack".to_string(),
                 "update_membrick".to_string()
             ]
         );

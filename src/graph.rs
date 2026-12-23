@@ -1,7 +1,8 @@
+use crate::adapters::blender::build_blender_corpus;
 use crate::adapters::html::build_html_corpus;
 use crate::adapters::image::build_image_corpus;
-use crate::adapters::txt::build_txt_corpus;
 use crate::adapters::markdown::build_markdown_corpus;
+use crate::adapters::txt::build_txt_corpus;
 use anyhow::Result;
 use deunicode::deunicode;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -256,10 +257,19 @@ impl Graph {
             build_markdown_corpus(root, max_bytes, max_files, max_depth, max_total_bytes)?;
         // The other formats share the scan limits with Markdown: each one gets
         // whatever file and byte budget the scans before it left unused.
-        type CorpusBuilder =
-            fn(&Path, usize, usize, usize, usize) -> Result<crate::adapters::markdown::MarkdownCorpus>;
-        let other_formats: [CorpusBuilder; 3] =
-            [build_html_corpus, build_txt_corpus, build_image_corpus];
+        type CorpusBuilder = fn(
+            &Path,
+            usize,
+            usize,
+            usize,
+            usize,
+        ) -> Result<crate::adapters::markdown::MarkdownCorpus>;
+        let other_formats: [CorpusBuilder; 4] = [
+            build_html_corpus,
+            build_txt_corpus,
+            build_image_corpus,
+            build_blender_corpus,
+        ];
         for build_corpus in other_formats {
             let used_bytes: usize = corpus.tier0_records.iter().map(|r| r.doc_length).sum();
             let more = build_corpus(

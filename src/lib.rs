@@ -72,6 +72,8 @@ mod logging;
 /// the retrieval benchmark so both present hits identically.
 pub mod memory_api;
 mod memory_client;
+/// Memory packs: portable document bundles for sharing memory.
+pub mod memory_pack;
 mod memory_search_history;
 mod resident_executable;
 /// Internal resident routes shared by Memory and the server router.
@@ -190,6 +192,7 @@ pub use crate::segments::{SegmentRoutingStrategy, ShardQueryCompleteness, ShardQ
 pub use crate::semantic_relations::{SemanticStatus, SupersessionOptions};
 pub use crate::source::{
     source_document_hash, KeyPhrase, KeyPhraseOrigin, SourceDocument, SourceDocumentEnrichment,
+    SEQ_FILTER,
     SourceDocumentEvidence,
 };
 pub use crate::temporal::{FreshnessMode, FreshnessPolicy};
@@ -483,7 +486,7 @@ impl PySdkMemoryClient {
         })
     }
 
-    #[pyo3(signature = (messages, user_id, request_id=None, session_id=None, wait_for_visibility=false))]
+    #[pyo3(signature = (messages, user_id, request_id=None, session_id=None, wait_for_visibility=false, seq=None, links=None, filters=None))]
     fn add(
         &self,
         py: Python<'_>,
@@ -492,6 +495,9 @@ impl PySdkMemoryClient {
         request_id: Option<String>,
         session_id: Option<String>,
         wait_for_visibility: bool,
+        seq: Option<i64>,
+        links: Option<Vec<String>>,
+        filters: Option<BTreeMap<String, String>>,
     ) -> PyResult<Py<PyAny>> {
         let messages = python_value_to_json(py, messages)?;
         let messages =
@@ -506,6 +512,9 @@ impl PySdkMemoryClient {
                         request_id,
                         session_id,
                         wait_for_visibility,
+                        seq,
+                        links: links.unwrap_or_default(),
+                        filters: filters.unwrap_or_default(),
                     },
                 )
             })
@@ -1406,13 +1415,16 @@ impl PySdkMemorySession {
         self.client.close();
     }
 
-    #[pyo3(signature = (messages, request_id=None, wait_for_visibility=false))]
+    #[pyo3(signature = (messages, request_id=None, wait_for_visibility=false, seq=None, links=None, filters=None))]
     fn add(
         &self,
         py: Python<'_>,
         messages: &Bound<'_, PyAny>,
         request_id: Option<String>,
         wait_for_visibility: bool,
+        seq: Option<i64>,
+        links: Option<Vec<String>>,
+        filters: Option<BTreeMap<String, String>>,
     ) -> PyResult<Py<PyAny>> {
         let messages = python_value_to_json(py, messages)?;
         let messages =
@@ -1429,6 +1441,9 @@ impl PySdkMemorySession {
                         request_id,
                         session_id: Some(session_id),
                         wait_for_visibility,
+                        seq,
+                        links: links.unwrap_or_default(),
+                        filters: filters.unwrap_or_default(),
                     },
                 )
             })

@@ -156,7 +156,12 @@ pub(crate) fn call_resident_tool(
     let may_mutate = extension_tool_is_mutating(tool)
         || matches!(
             tool,
-            "add_memory" | "delete_memory" | "update_memory" | "refresh"
+            "add_memory"
+                | "delete_memory"
+                | "update_memory"
+                | "refresh"
+                | "export_pack"
+                | "import_pack"
         );
     let (mut body, transport) = match client.call_workspace_tool_with_transport(
         &context,
@@ -415,12 +420,8 @@ pub(crate) fn record_workspace_search_failure(
     duration_ms: u64,
     error: &anyhow::Error,
 ) -> anyhow::Result<String> {
-    let (timestamp_ms, search_id) = crate::telemetry::mcp_trace_id_for_call(
-        provider,
-        "search",
-        &request_id,
-        arguments,
-    )?;
+    let (timestamp_ms, search_id) =
+        crate::telemetry::mcp_trace_id_for_call(provider, "search", &request_id, arguments)?;
     crate::telemetry::record_mcp_call_with_trace_id(
         root,
         provider,
@@ -694,6 +695,36 @@ pub(crate) fn search_provider_filters(
         "provider".to_string(),
         provider.to_string(),
     )]))
+}
+
+/// JSON Schema fragment for the optional `filters` search argument.
+pub(crate) fn filters_argument_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": "Restrict results to documents whose structured filters match exactly, e.g. {\"seq\": \"1\"} for the first step of an ordered sequence, or {\"pack_name\": \"blender-christmas-tree\", \"part\": \"1\"} inside an imported pack."
+    })
+}
+
+/// Build the document filters for an MCP search: the `provider`
+/// argument plus caller-supplied structured `filters` (exact match).
+/// A caller `provider` filter that disagrees with the provider argument
+/// is an error rather than a silently empty result.
+pub(crate) fn search_argument_filters(
+    arguments: &Value,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut filters = search_provider_filters(arguments)?;
+    for (key, value) in parse_string_filters(arguments.get("filters"), "filters")? {
+        if let Some(existing) = filters.get(&key) {
+            if existing != &value {
+                return Err(format!(
+                    "filters.{key} ({value:?}) disagrees with the {key} argument ({existing:?})"
+                ));
+            }
+        }
+        filters.insert(key, value);
+    }
+    Ok(filters)
 }
 
 /// Extract the optional `session_id` search argument. A supplied value must be
@@ -1781,7 +1812,7 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "add_memory".to_string(),
-            description: "Record or correct a memory: a fact, decision, or observation worth remembering. Returns the request_id. Pass a unique request_id so retries are safe. To correct an older memory, pass its memory_id in supersedes_id.".to_string(),
+            description: "Record or correct a memory: a fact, decision, or observation worth remembering. Returns the request_id. Pass a unique request_id so retries are safe. To correct an older memory, pass its memory_id in supersedes_id. For ordered material (tutorial steps, procedures), pass seq for the position, links for prev/next document ids, and filters for structured fields like part or type, so order stays addressable and pack export preserves it.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1789,7 +1820,10 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                     "request_id": {"type": "string", "description": "Unique ID for this write; reuse it when retrying."},
                     "session_id": {"type": "string", "description": "Conversation session ID. Defaults to the session most recently seen active in this workspace."},
                     "role": {"type": "string", "description": "Message role: \"user\" or \"assistant\". Defaults to \"assistant\".", "enum": ["user", "assistant"]},
-                    "supersedes_id": {"type": "string", "description": "Memory ID this new memory corrects or replaces."}
+                    "supersedes_id": {"type": "string", "description": "Memory ID this new memory corrects or replaces."},
+                    "seq": {"type": "integer", "minimum": 0, "description": "Position in an ordered sequence, e.g. tutorial step number. Stored as the queryable seq filter; search with filters {\"seq\": \"1\"} addresses the first step."},
+                    "links": {"type": "array", "items": {"type": "string"}, "description": "Document ids this memory links to, e.g. previous and next step ids."},
+                    "filters": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Plain structured filters stored as-is, e.g. {\"part\": \"1\", \"executable\": \"mcp\"}. Searchable via the search tool's filters argument."}
                 },
                 "required": ["content", "request_id"],
                 "additionalProperties": false
@@ -1884,6 +1918,43 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                 "additionalProperties":false
             }),
         },
+        ToolDefinition {
+            name: "export_pack".to_string(),
+            description: "Save memory as a shareable pack: a directory with pack.json and documents.jsonl that anyone can import with import_pack or `membrick import pack`. Use it when the user asks to save, share, or publish what was figured out in this session, or to package project knowledge for others. By default it exports the current session (the recorded session, like record_session captures); pass scope \"group\" with group_id, or scope \"all\" for the whole memory store. Returns the pack path and document count.".to_string(),
+            input_schema: json!({
+                "type":"object",
+                "properties": {
+                    "name":{"type":"string","description":"Pack name: letters, digits, '-', '_' and '.'. Also the default folder name."},
+                    "scope":{"type":"string","enum":["session","group","all"],"default":"session","description":"What to export. \"session\" (default) is the current recorded session."},
+                    "session_id":{"type":"string","description":"Session to export. Defaults to the session most recently seen active in this workspace, the same source add_memory uses."},
+                    "group_id":{"type":"string","description":"Group to export when scope is \"group\" (for example \"pack:other\" to re-export an imported pack)."},
+                    "output_path":{"type":"string","description":"Directory to write the pack to. Defaults to .membrick/packs/<name> in the project."},
+                    "description":{"type":"string","description":"What this pack contains, for the manifest."},
+                    "author":{"type":"string"},
+                    "source":{"type":"string","description":"Where the knowledge came from (URL, tutorial, project). Credit travels with the pack."},
+                    "license":{"type":"string"},
+                    "version":{"type":"string","default":"1.0.0"},
+                    "tags":{"type":"array","items":{"type":"string"}},
+                    "overwrite":{"type":"boolean","default":false,"description":"Replace an existing pack at output_path."},
+                    "format":{"type":"string","enum":["pack","harbor"],"default":"pack","description":"Export format. \"pack\" is the native Membrick pack; \"harbor\" writes a Harbor task directory (task.toml, instruction, environment with the pack imported, tests) instead."},
+                    "org":{"type":"string","description":"Harbor package organization for format \"harbor\" (task name becomes <org>/<name>)."}
+                },
+                "required":["name"],
+                "additionalProperties":false
+            }),
+        },
+        ToolDefinition {
+            name: "import_pack".to_string(),
+            description: "Import a shared memory pack (a directory with pack.json and documents.jsonl) into this project's memory so its knowledge becomes searchable immediately. Use it when the user points at a pack someone shared or asks to load packaged knowledge. Re-importing the same pack updates it in place instead of duplicating. Returns added/updated/removed counts.".to_string(),
+            input_schema: json!({
+                "type":"object",
+                "properties": {
+                    "path":{"type":"string","description":"Path to the pack directory."}
+                },
+                "required":["path"],
+                "additionalProperties":false
+            }),
+        },
     ]
 }
 
@@ -1916,6 +1987,9 @@ pub(crate) fn dispatch_memory_tool(
             "session_id",
             "role",
             "supersedes_id",
+            "seq",
+            "links",
+            "filters",
         ],
         "get_memory" => &["memory_id", "include_inactive"],
         "delete_memory" => &["memory_id"],
@@ -1930,7 +2004,7 @@ pub(crate) fn dispatch_memory_tool(
     match tool {
         "add_memory" => {
             let request = build_add_memory_request(arguments, service, provider)?;
-            let response = service.add(request).map_err(|e| e.to_string())?;
+            let response = service.add_with_metadata(request).map_err(|e| e.to_string())?;
             serde_json::to_value(&response).map_err(|e| e.to_string())
         }
         "get_memory" => {
@@ -1960,12 +2034,156 @@ pub(crate) fn dispatch_memory_tool(
     }
 }
 
+/// Dispatch an `export_pack` tool call against a read view of the store.
+/// The default scope is the current session, resolved from the same
+/// source `add_memory` uses: an explicit `session_id`, else the session
+/// most recently seen active in this workspace.
+pub(crate) fn dispatch_export_pack(
+    arguments: &Value,
+    service: &MemoryService,
+    root: &Path,
+    provider: &str,
+) -> Result<Value, String> {
+    use crate::memory_pack::{
+        default_pack_output, export_pack, PackExportFormat, PackExportOptions, PackScope,
+    };
+
+    const ALLOWED: &[&str] = &[
+        "name",
+        "scope",
+        "session_id",
+        "group_id",
+        "output_path",
+        "description",
+        "author",
+        "source",
+        "license",
+        "version",
+        "tags",
+        "overwrite",
+        "format",
+        "org",
+    ];
+    if let Some(unknown) = arguments
+        .as_object()
+        .and_then(|args| args.keys().find(|key| !ALLOWED.contains(&key.as_str())))
+    {
+        return Err(format!("unknown export_pack argument: {unknown}"));
+    }
+    let get_str = |name: &str| {
+        arguments
+            .get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let name = get_str("name").ok_or_else(|| "name is required".to_string())?;
+    let scope = match get_str("scope").unwrap_or("session") {
+        "session" => {
+            let session_id = resolve_search_session_id(arguments, service, provider)?
+                .ok_or_else(|| {
+                    "no active session to export: pass session_id, or use scope \"group\" or \"all\""
+                        .to_string()
+                })?;
+            PackScope::Session(session_id)
+        }
+        "group" => PackScope::Group(
+            get_str("group_id")
+                .ok_or_else(|| "group_id is required when scope is \"group\"".to_string())?
+                .to_string(),
+        ),
+        "all" => PackScope::All,
+        other => {
+            return Err(format!(
+                "scope must be \"session\", \"group\", or \"all\": {other}"
+            ))
+        }
+    };
+    let mut options = PackExportOptions::new(name, scope);
+    options.description = get_str("description").unwrap_or_default().to_string();
+    options.author = get_str("author").unwrap_or_default().to_string();
+    options.source = get_str("source").unwrap_or_default().to_string();
+    options.license = get_str("license").unwrap_or_default().to_string();
+    if let Some(version) = get_str("version") {
+        options.version = version.to_string();
+    }
+    options.tags = arguments
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .map(|tag| tag.trim().to_string())
+                .filter(|tag| !tag.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    options.origin_provider = Some(provider.to_string());
+    options.overwrite = arguments
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(format) = get_str("format") {
+        options.format =
+            PackExportFormat::parse(format).map_err(|error| format!("{error:#}"))?;
+    }
+    if let Some(org) = get_str("org") {
+        options.harbor_org = org.to_string();
+    }
+    let output = get_str("output_path")
+        .map(|path| {
+            let path = Path::new(path);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            }
+        })
+        .unwrap_or_else(|| default_pack_output(root, name));
+    // Never write a pack inside the memory store itself.
+    let memory_root = crate::integrations::mcp_index::shared_memory_root(root);
+    if output.starts_with(&memory_root) {
+        return Err("output_path must not be inside the .membrick/memory store".to_string());
+    }
+    let report = export_pack(service, &options, &output).map_err(|error| format!("{error:#}"))?;
+    serde_json::to_value(&report).map_err(|error| error.to_string())
+}
+
+/// Dispatch an `import_pack` tool call against the writable store.
+pub(crate) fn dispatch_import_pack(
+    arguments: &Value,
+    service: &mut MemoryService,
+    root: &Path,
+) -> Result<Value, String> {
+    if let Some(unknown) = arguments
+        .as_object()
+        .and_then(|args| args.keys().find(|key| key.as_str() != "path"))
+    {
+        return Err(format!("unknown import_pack argument: {unknown}"));
+    }
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "path is required".to_string())?;
+    let path = Path::new(path);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    let report =
+        crate::memory_pack::import_pack(service, &path).map_err(|error| format!("{error:#}"))?;
+    serde_json::to_value(&report).map_err(|error| error.to_string())
+}
+
 pub(crate) fn build_add_memory_request(
     arguments: &Value,
     service: &MemoryService,
     provider: &str,
-) -> Result<crate::memory_api::AddRequest, String> {
-    use crate::memory_api::{AddRequest, Message};
+) -> Result<crate::memory_api::AddRequestWithMetadata, String> {
+    use crate::memory_api::{AddRequest, AddRequestWithMetadata, Message};
     if arguments.as_object().is_some_and(|args| {
         args.keys().any(|key| {
             ![
@@ -1974,6 +2192,9 @@ pub(crate) fn build_add_memory_request(
                 "session_id",
                 "role",
                 "supersedes_id",
+                "seq",
+                "links",
+                "filters",
             ]
             .contains(&key.as_str())
         })
@@ -2003,23 +2224,87 @@ pub(crate) fn build_add_memory_request(
     }
     let session_id = resolve_search_session_id(arguments, service, provider)?
         .ok_or_else(|| "no active session: pass session_id to add_memory".to_string())?;
-    Ok(AddRequest {
-        request_id: request_id.to_string(),
-        messages: vec![Message {
-            role: role.to_string(),
-            timestamp: None,
-            content: content.to_string(),
-            expires_at_ms: None,
-            supersedes_id: arguments
-                .get("supersedes_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string),
-        }],
-        user_id: MCP_MEMORY_USER_ID.to_string(),
-        session_id,
+    let seq = match arguments.get("seq") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|seq| *seq >= 0)
+                .ok_or_else(|| "seq must be a non-negative integer".to_string())?,
+        ),
+    };
+    let links = match arguments.get("links") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::trim)
+                    .filter(|link| !link.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| "links must be an array of document id strings".to_string())
+            })
+            .collect::<Result<Vec<String>, String>>()?,
+        Some(_) => return Err("links must be an array of document id strings".to_string()),
+    };
+    let filters = parse_string_filters(arguments.get("filters"), "filters")?;
+    Ok(AddRequestWithMetadata {
+        request: AddRequest {
+            request_id: request_id.to_string(),
+            messages: vec![Message {
+                role: role.to_string(),
+                timestamp: None,
+                content: content.to_string(),
+                expires_at_ms: None,
+                supersedes_id: arguments
+                    .get("supersedes_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
+            }],
+            user_id: MCP_MEMORY_USER_ID.to_string(),
+            session_id,
+        },
+        metadata: std::collections::BTreeMap::new(),
+        seq,
+        links,
+        filters,
     })
+}
+
+/// Parse an optional `{key: "value"}` filter object argument. Values
+/// must be strings; numbers are accepted and rendered plainly so
+/// `{"seq": 1}` and `{"seq": "1"}` address the same documents.
+pub(crate) fn parse_string_filters(
+    value: Option<&Value>,
+    argument: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut filters = std::collections::BTreeMap::new();
+    match value {
+        None | Some(Value::Null) => Ok(filters),
+        Some(Value::Object(entries)) => {
+            for (key, entry) in entries {
+                let key = key.trim();
+                if key.is_empty() {
+                    return Err(format!("{argument} keys must not be empty"));
+                }
+                let rendered = match entry {
+                    Value::String(text) => text.clone(),
+                    Value::Number(number) => number.to_string(),
+                    Value::Bool(flag) => flag.to_string(),
+                    _ => {
+                        return Err(format!(
+                            "{argument} values must be strings (key {key:?})"
+                        ))
+                    }
+                };
+                filters.insert(key.to_string(), rendered);
+            }
+            Ok(filters)
+        }
+        Some(_) => Err(format!("{argument} must be an object of string values")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2076,7 +2361,12 @@ pub(crate) fn call_mcp_tool_with_backend(
     let is_write = extension_tool_is_mutating(tool_name)
         || matches!(
             tool_name,
-            "add_memory" | "delete_memory" | "search_feedback" | "enrich_doc"
+            "add_memory"
+                | "delete_memory"
+                | "search_feedback"
+                | "enrich_doc"
+                | "export_pack"
+                | "import_pack"
         );
     let result: Result<Value, String> = if is_write {
         // Resolve the session from the composed service, which tracks hook
@@ -2084,7 +2374,7 @@ pub(crate) fn call_mcp_tool_with_backend(
         // service (a fresh service never sees hook-tracked sessions).
         let mut write_arguments = arguments.clone();
         let invocation_session_id = service.current_session_id(provider);
-        if !is_extension_tool_name(tool_name) {
+        if !is_extension_tool_name(tool_name) && matches!(tool_name, "add_memory" | "export_pack") {
             let resolved_session_id = resolve_search_session_id(arguments, service, provider)
                 .map_err(anyhow::Error::msg)?;
             if write_arguments.get("session_id").is_none() {
@@ -2192,6 +2482,8 @@ fn dispatch_core_write_tool(
         "enrich_doc" => service
             .enrich_doc_mcp(arguments)
             .map_err(|error| format!("{error:#}")),
+        "export_pack" => dispatch_export_pack(arguments, service, root, provider),
+        "import_pack" => dispatch_import_pack(arguments, service, root),
         _ => Err(format!("unknown write tool: {tool_name}")),
     }
 }
@@ -2352,7 +2644,9 @@ mod tests {
                 "delete_memory",
                 "review_search",
                 "search_feedback",
-                "enrich_doc"
+                "enrich_doc",
+                "export_pack",
+                "import_pack"
             ]
         );
         // Schemas require only the essentials.
@@ -2372,6 +2666,181 @@ mod tests {
             defs[5].input_schema["required"],
             json!(["doc_id", "expected_source_hash", "evidence"])
         );
+        assert_eq!(defs[6].input_schema["required"], json!(["name"]));
+        assert_eq!(defs[7].input_schema["required"], json!(["path"]));
+    }
+
+    #[test]
+    fn pack_tools_export_current_session_and_import_into_fresh_store() {
+        let root = std::env::temp_dir().join(format!("membrick-mcp-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut service = memory_service();
+        dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "The Christmas tree star is gold and goes on last.",
+                "request_id": "pack-req-1",
+                "session_id": "session-pack"
+            }),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+        dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "A different session decided the database schema.",
+                "request_id": "pack-req-2",
+                "session_id": "session-other"
+            }),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+
+        // Default scope is the session, resolved like add_memory.
+        let exported = dispatch_export_pack(
+            &json!({"name": "tree-session", "session_id": "session-pack"}),
+            &service,
+            &root,
+            "claude",
+        )
+        .unwrap();
+        assert_eq!(exported["document_count"], json!(1));
+        assert_eq!(exported["scope"], json!("session:session-pack"));
+        let pack_path = root.join(".membrick/packs/tree-session");
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(pack_path.join("pack.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["origin_session_id"], json!("session-pack"));
+        assert_eq!(manifest["origin_provider"], json!("claude"));
+
+        let mut fresh = memory_service();
+        let imported = dispatch_import_pack(
+            &json!({"path": pack_path.to_string_lossy()}),
+            &mut fresh,
+            &root,
+        )
+        .unwrap();
+        assert_eq!(imported["added"], json!(1));
+        assert_eq!(imported["document_count"], json!(1));
+        let again = dispatch_import_pack(
+            &json!({"path": pack_path.to_string_lossy()}),
+            &mut fresh,
+            &root,
+        )
+        .unwrap();
+        assert_eq!(again["added"], json!(0));
+        assert_eq!(again["updated"], json!(1));
+
+        // Unknown arguments and missing session are clean errors.
+        assert!(
+            dispatch_import_pack(&json!({"path": "x", "bogus": 1}), &mut fresh, &root).is_err()
+        );
+        assert!(dispatch_export_pack(&json!({"name": "nope"}), &fresh, &root, "claude").is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn add_memory_seq_links_filters_flow_into_pack_export() {
+        let root =
+            std::env::temp_dir().join(format!("membrick-mcp-pack-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut service = memory_service();
+        // Step 2 first, then step 1: export must order by seq.
+        for (request_id, content, seq, links) in [
+            (
+                "ordered-step-2",
+                "Step 2: generate the sapling tree.",
+                2,
+                vec!["doc:step-1"],
+            ),
+            (
+                "ordered-step-1",
+                "Step 1: download the bark texture.",
+                1,
+                vec!["doc:step-2"],
+            ),
+        ] {
+            dispatch_memory_tool(
+                "add_memory",
+                &json!({
+                    "content": content,
+                    "request_id": request_id,
+                    "session_id": "tutorial",
+                    "seq": seq,
+                    "links": links,
+                    "filters": {"part": "1", "executable": "mcp"}
+                }),
+                &mut service,
+                "claude",
+            )
+            .unwrap();
+        }
+        // Invalid extras are clean errors, not silent drops.
+        assert!(dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "Bad seq.",
+                "request_id": "ordered-bad",
+                "session_id": "tutorial",
+                "seq": -1
+            }),
+            &mut service,
+            "claude",
+        )
+        .is_err());
+        assert!(dispatch_memory_tool(
+            "add_memory",
+            &json!({
+                "content": "Reserved filter.",
+                "request_id": "ordered-bad-2",
+                "session_id": "tutorial",
+                "filters": {"pack_name": "forged"}
+            }),
+            &mut service,
+            "claude",
+        )
+        .is_err());
+
+        let exported = dispatch_export_pack(
+            &json!({"name": "ordered-steps", "session_id": "tutorial"}),
+            &service,
+            &root,
+            "claude",
+        )
+        .unwrap();
+        assert_eq!(exported["document_count"], json!(2));
+        let pack_path = root.join(".membrick/packs/ordered-steps");
+        let (manifest, documents) = crate::memory_pack::read_pack(&pack_path).unwrap();
+        assert_eq!(documents[0].seq(), Some(1));
+        assert_eq!(documents[1].seq(), Some(2));
+        assert_eq!(documents[0].links, vec!["doc:step-2".to_string()]);
+        assert_eq!(
+            documents[0].filters.get("executable").map(String::as_str),
+            Some("mcp")
+        );
+        assert_eq!(manifest.sequence.len(), 2);
+        assert_eq!(manifest.sequence[0], documents[0].doc_id);
+
+        // Search filters merge provider + structured filters; numeric
+        // seq values address the same documents as string values.
+        let filters = search_argument_filters(&json!({
+            "provider": "claude",
+            "filters": {"seq": 1, "part": "1"}
+        }))
+        .unwrap();
+        assert_eq!(filters.get("seq").map(String::as_str), Some("1"));
+        assert_eq!(filters.get("provider").map(String::as_str), Some("claude"));
+        assert!(search_argument_filters(&json!({
+            "provider": "claude",
+            "filters": {"provider": "codex"}
+        }))
+        .is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
