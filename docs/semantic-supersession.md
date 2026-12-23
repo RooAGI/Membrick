@@ -13,7 +13,6 @@ source adapters and agent integrations
                  ▼
            MemoryService::refresh
           ├─ claims and provenance
-          ├─ temporal facts
           └─ semantic relations
                  │
                  ▼
@@ -48,8 +47,7 @@ project semantic scope using canonical subjects and predicates.
   superseded automatically.
 - Automatic replacement suppresses a document only when that document contains
   only the superseded claim. If the document also carries other guidance, it
-  remains searchable and is marked as conflicted until claim- or chunk-level
-  filtering can isolate the replaced evidence.
+  remains searchable and is marked as conflicted.
 - A timestamp-only disagreement between a document and an agent memory is a
   conflict, not an automatic replacement.
 - Claims without enough evidence remain visible; they are never hidden merely
@@ -57,8 +55,10 @@ project semantic scope using canonical subjects and predicates.
 
 Normal searches suppress only high-confidence superseded evidence. Conflicts
 remain visible in explicit search results and carry status, confidence, and
-evidence. Automatic provider-hook context omits conflicted records so competing
-claims are not injected as current project guidance.
+evidence. Automatic provider-hook context leaves out each sentence that states a
+replaced or disputed claim and keeps the rest of the excerpt, labeled as partly
+outdated. A record with nothing else to say is omitted, so competing claims are
+not injected as current project guidance.
 The core searches project-wide, while `semantic_scope` and `memory_user_id`
 prevent unrelated users or scenarios from affecting one another.
 
@@ -81,7 +81,7 @@ their originating session, while context documents use the existing shared
 project-and-user scope for cross-session comparisons, including sessions
 captured by different providers. Hooks select bounded,
 query-matched excerpts rather than returning complete source documents, and
-exclude conflicted search results. Explicit search remains available for
+leave out replaced and disputed statements. Explicit search remains available for
 inspecting conflicts and complete source documents.
 
 For normal queries, the core computes the eligible current document IDs before

@@ -1111,6 +1111,9 @@ pub(crate) fn hook_memory_status(result: &Value) -> &str {
         _ if result["newer_source"].is_string() && result["semantic_status"] != "historical" => {
             "referenced file modified since capture (verify against source)"
         }
+        _ if result["retired_claims_removed"] == true => {
+            "partly outdated: replaced or disputed statements left out (verify against source)"
+        }
         Some("current") => "no known replacement (verify against source)",
         Some("historical") => "historical (superseded)",
         Some(status) => status,
@@ -1141,9 +1144,38 @@ pub(crate) fn automatic_context_allowed(result: &Value) -> bool {
     !unprovenanced_legacy_file_change
 }
 
-// Only promote independent evidence that actually occurs in the selected
-// excerpt. Never copy a retired claim back through relation evidence.
-fn retain_current_claims(hit: &mut Value) -> bool {
+/// Lowercase words joined by single spaces, for comparing text whose line
+/// breaks, spacing or end punctuation may differ.
+fn comparable_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(['.', '!', '?'])
+        .to_lowercase()
+}
+
+/// Whether a sentence repeats a retired claim: it holds the claim's evidence,
+/// is a cut-off part of it, or names both its subject and its value.
+fn states_retired_claim(sentence: &str, claim: &Value) -> bool {
+    let field = |name: &str| comparable_text(claim[name].as_str().unwrap_or_default());
+    let (evidence, subject, object) = (field("evidence"), field("subject"), field("object"));
+    if evidence.is_empty() || sentence.contains(&evidence) {
+        return true;
+    }
+    if sentence.split(' ').count() >= 3 && evidence.contains(sentence) {
+        return true;
+    }
+    !subject.is_empty()
+        && !object.is_empty()
+        && sentence.contains(&subject)
+        && sentence.contains(&object)
+}
+
+/// Leave out the sentences that state a replaced or disputed claim and keep
+/// the rest of the excerpt, so one changed fact does not hide a whole turn.
+/// Returns false when nothing useful is left. Never copies a retired claim
+/// back through relation evidence.
+fn remove_retired_claims(hit: &mut Value) -> bool {
     if let Some(conflicts) = hit["source_conflicts"]
         .as_object()
         .filter(|map| !map.is_empty())
@@ -1163,45 +1195,53 @@ fn retain_current_claims(hit: &mut Value) -> bool {
     let Some(states) = hit["claim_states"].as_array() else {
         return true;
     };
-    if !states
+    let (retired, current): (Vec<&Value>, Vec<&Value>) = states
         .iter()
-        .any(|state| state["status"] == "superseded" || state["status"] == "conflicted")
-    {
+        .partition(|state| state["status"] == "superseded" || state["status"] == "conflicted");
+    if retired.is_empty() {
         return true;
     }
-    let excerpt = hit["content"].as_str().unwrap_or_default();
-    let mut kept = Vec::new();
-    for line in excerpt
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
+    let mut kept = String::new();
+    let mut useful = false;
+    for segment in
+        crate::semantic_relations::sentence_segments(hit["content"].as_str().unwrap_or_default())
     {
-        let mut current = false;
-        let unsafe_line = states.iter().any(|state| {
-            let evidence = state["claim"]["evidence"]
-                .as_str()
-                .unwrap_or_default()
-                .trim();
-            if state["status"] == "current" {
-                current |= evidence == line || evidence == line.trim_end_matches(['.', '!', '?']);
-                false
-            } else {
-                evidence.is_empty() || line.contains(evidence) || evidence.contains(line)
-            }
-        });
-        if current && !unsafe_line {
-            kept.push(line);
+        let sentence = comparable_text(segment);
+        if sentence.is_empty() {
+            kept.push_str(segment);
+            continue;
         }
+        if retired
+            .iter()
+            .any(|state| states_retired_claim(&sentence, &state["claim"]))
+        {
+            // Keep the line break the sentence ended with.
+            if segment.ends_with('\n') && !kept.is_empty() && !kept.ends_with('\n') {
+                kept.push('\n');
+            }
+            continue;
+        }
+        // Capture headers such as "Message 1 [assistant]:" carry no guidance.
+        let header = sentence.starts_with('[')
+            || sentence.ends_with(':')
+            || sentence.starts_with("memory type:")
+            || sentence.starts_with("parsed transcript messages");
+        useful |= !header
+            && (sentence.split(' ').count() >= 3
+                || current.iter().any(|state| {
+                    comparable_text(state["claim"]["evidence"].as_str().unwrap_or_default())
+                        == sentence
+                }));
+        kept.push_str(segment);
     }
-    if kept.is_empty() {
+    if !useful {
         return false;
     }
-    hit["content"] = json!(kept.join("\n"));
+    let current = current.into_iter().cloned().collect::<Vec<_>>();
+    hit["content"] = json!(kept.trim());
     hit["relation_evidence"] = json!([]);
-    hit["claim_states"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|state| state["status"] == "current");
+    hit["claim_states"] = json!(current);
+    hit["retired_claims_removed"] = json!(true);
     if hit["semantic_status"] == "conflicted" {
         hit["semantic_status"] = Value::Null;
     }
@@ -1215,10 +1255,25 @@ fn filter_automatic_context_results(mut payload: Value, query: &str) -> Value {
     let historical = crate::semantic_relations::is_historical_query(query);
     if let Some(results) = payload.get_mut("results").and_then(Value::as_array_mut) {
         results.retain_mut(|hit| {
-            (historical || retain_current_claims(hit)) && automatic_context_allowed(hit)
+            (historical || remove_retired_claims(hit)) && automatic_context_allowed(hit)
         });
     }
     payload
+}
+
+/// The excerpts hooks would inject for these hits, for the suppression audit.
+pub(crate) fn automatic_context_for_hits(
+    service: &MemoryService,
+    query: &str,
+    hits: Vec<crate::SearchResult>,
+) -> Vec<String> {
+    let payload = search_results_for_query_with_comparison_operands(service, query, hits, &[]);
+    filter_automatic_context_results(payload, query)["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|hit| hit["content"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// Return a bounded, provider-neutral view of the indexed memories.
@@ -3291,7 +3346,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_claim_context_keeps_only_independent_current_lines() {
+    fn automatic_context_drops_only_the_retired_sentences() {
         let payload = json!({"results":[{
             "semantic_status":"conflicted", "content":"Use X.\nUse Y.\nUnrelated text",
             "relation_evidence":["Use X"],
@@ -3303,12 +3358,30 @@ mod tests {
         let mut mixed = payload.clone();
         mixed["results"][0]["content"] = json!("Use X. Use Y.");
         assert_eq!(
-            filter_automatic_context_results(mixed, "today")["results"],
+            filter_automatic_context_results(mixed, "today")["results"][0]["content"],
+            "Use Y."
+        );
+        // Only the retired claim and capture headers: nothing worth injecting.
+        let mut empty = payload.clone();
+        empty["results"][0]["content"] = json!("[session date: today]\nMessage 1 [user]:\nUse X.");
+        assert_eq!(
+            filter_automatic_context_results(empty, "today")["results"],
             json!([])
+        );
+        // A sentence that restates the retired value is dropped as well.
+        let mut restated = payload.clone();
+        restated["results"][0]["claim_states"][0]["claim"] =
+            json!({"evidence":"Redis backs the cache", "subject":"cache", "object":"redis"});
+        restated["results"][0]["content"] =
+            json!("Redis backs the cache. The cache still runs Redis today. Logs go to disk.");
+        assert_eq!(
+            filter_automatic_context_results(restated, "today")["results"][0]["content"],
+            "Logs go to disk."
         );
         let filtered = filter_automatic_context_results(payload, "today");
         let hit = &filtered["results"][0];
-        assert_eq!(hit["content"], "Use Y.");
+        assert_eq!(hit["content"], "Use Y.\nUnrelated text");
+        assert!(hook_memory_status(hit).starts_with("partly outdated"));
         assert_eq!(hit["relation_evidence"], json!([]));
         assert_eq!(hit["claim_states"].as_array().unwrap().len(), 1);
     }

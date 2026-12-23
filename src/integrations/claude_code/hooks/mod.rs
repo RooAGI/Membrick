@@ -1257,6 +1257,58 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_claim_leaves_the_rest_of_the_captured_turn_in_context() {
+        let root = temp_dir("partial-retirement");
+        let transcript = root.join("transcript.jsonl");
+        let says = |text: &str| {
+            serde_json::json!({
+                "type": "assistant",
+                "message": {"role": "assistant", "content": text}
+            })
+            .to_string()
+        };
+        fs::write(
+            &transcript,
+            says(
+                "The Platform POD owns billing. The Harbor POD owns valve control. \
+                 Deploy notes for valve control live in the runbook folder.",
+            ) + "\n",
+        )
+        .unwrap();
+        let stop = input(&root, Some(transcript.clone()), "Stop");
+        handle_hook_test(ClaudeHookKind::Stop, stop.clone(), &root).unwrap();
+        append_line(
+            &transcript,
+            &says("This replaces the previous decision. The Field POD owns valve control."),
+        );
+        handle_hook_test(ClaudeHookKind::Stop, stop, &root).unwrap();
+
+        let mut prompt = input(&root, None, "UserPromptSubmit");
+        prompt.prompt = Some("valve control billing deploy notes".to_string());
+        let context = handle_hook_test(ClaudeHookKind::UserPromptSubmit, prompt, &root)
+            .unwrap()
+            .hook_specific_output
+            .expect("captured memory should be retrieved")
+            .additional_context;
+
+        assert!(!context.contains("Harbor POD"), "{context}");
+        assert!(
+            context.contains("The Field POD owns valve control"),
+            "{context}"
+        );
+        assert!(
+            context.contains("The Platform POD owns billing."),
+            "{context}"
+        );
+        assert!(context.contains("live in the runbook folder."), "{context}");
+        assert!(
+            context.contains("replaced or disputed statements left out"),
+            "{context}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn parses_sanitized_runtime_transcript_fixture() {
         let transcript =
             include_str!("../../../../tests/fixtures/runtime_transcripts/claude.jsonl");
