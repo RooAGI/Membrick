@@ -391,6 +391,26 @@ pub(crate) async fn serve(
     .await
 }
 
+/// Announce each served queue, so a client that cannot reach this resident
+/// any other way publishes there instead of starting another resident. Call
+/// this only once the socket record or pipe exists: a client that sees a
+/// served queue concludes the resident has no other endpoint it can use.
+fn announce_served_queues(queue_meetings: &[PathBuf]) -> Vec<std::fs::File> {
+    queue_meetings
+        .iter()
+        .filter_map(|meeting| match hold_queue_served(meeting) {
+            Ok(file) => Some(file),
+            Err(error) => {
+                tracing::warn!(
+                    "could not mark {} as served: {error:#}",
+                    meeting.display()
+                );
+                None
+            }
+        })
+        .collect()
+}
+
 /// Serve on channels already opened by [`bind_resident_transports`]. The
 /// caller holds the project owner lock, so this records the socket and any
 /// relocated HTTP port, and recovers the previous owner's queue claims.
@@ -466,22 +486,6 @@ pub(crate) async fn serve_with_transports(
         })
     });
     let queue_wakeup = std::sync::Arc::new(tokio::sync::Notify::new());
-    // Announce each served queue, so a client that cannot reach this
-    // resident any other way publishes there instead of starting another
-    // resident. Released as soon as the serve loop stops.
-    let served_queues = queue_meetings
-        .iter()
-        .filter_map(|meeting| match hold_queue_served(meeting) {
-            Ok(file) => Some(file),
-            Err(error) => {
-                tracing::warn!(
-                    "could not mark {} as served: {error:#}",
-                    meeting.display()
-                );
-                None
-            }
-        })
-        .collect::<Vec<_>>();
     // One watcher per served queue. Fast recovery scans cover any queue
     // whose watcher could not start.
     let mut queue_watchers = Vec::with_capacity(queue_meetings.len());
@@ -540,6 +544,8 @@ pub(crate) async fn serve_with_transports(
                 tracing::warn!("could not record the resident socket; clients will use HTTP or the file queue: {error:#}");
             }
         }
+        // Released as soon as the serve loop stops.
+        let served_queues = announce_served_queues(&queue_meetings);
         let _ = std::fs::remove_file(starting_path(root)?);
         if listener.is_some() {
             tracing::info!("Membrick resident IPC listening on {}", endpoint.display());
@@ -647,6 +653,9 @@ pub(crate) async fn serve_with_transports(
     {
         use tokio::net::windows::named_pipe::ServerOptions;
         let endpoint = pipe_name(root)?;
+        let mut first_server = Some(ServerOptions::new().create(&endpoint)?);
+        // Released as soon as the serve loop stops.
+        let served_queues = announce_served_queues(&queue_meetings);
         tracing::info!("Membrick resident IPC listening on {endpoint}");
         let recovery_period = if _queue_watcher.is_some() {
             std::time::Duration::from_secs(1)
@@ -661,7 +670,10 @@ pub(crate) async fn serve_with_transports(
         let mut http_retry = tokio::time::interval(std::time::Duration::from_secs(2));
         http_retry.tick().await;
         let shutdown_gate = loop {
-            let server = ServerOptions::new().create(&endpoint)?;
+            let server = match first_server.take() {
+                Some(server) => server,
+                None => ServerOptions::new().create(&endpoint)?,
+            };
             let _ = std::fs::remove_file(starting_path(root)?);
             tokio::select! {
                 connected = server.connect() => {
@@ -1972,7 +1984,16 @@ mod tests {
         assert_eq!(body["value"], 2);
 
         drop(served);
-        assert!(!queue_is_served(&project), "the lock goes with the resident");
+        // A child that another test is starting can hold a copy of the lock
+        // between fork and exec, so the release may show a moment late.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while queue_is_served(&project) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lock goes with the resident"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     /// A resident serving only the `/tmp` folder is found by a client whose
@@ -2389,6 +2410,47 @@ mod resident_http_port_tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resident_records_its_socket_before_announcing_its_queue() {
+        let root = TempDir::new();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let resident_root = root.0.clone();
+        // A client that sees a served queue without a socket record gives up
+        // on the socket, so that state must never be visible.
+        let watched_root = root.0.clone();
+        let watcher = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !super::resident_serves_a_queue(&watched_root) {
+                assert!(std::time::Instant::now() < deadline, "queue never served");
+                std::thread::yield_now();
+            }
+            resident_record_path(&watched_root).exists()
+        });
+        let resident = tokio::spawn(async move {
+            serve(
+                axum::Router::new(),
+                &resident_root,
+                async move {
+                    let _ = stopped.await;
+                    None
+                },
+                None,
+                false,
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        assert!(
+            watcher.await.unwrap(),
+            "the queue was announced before the socket was recorded"
+        );
+        stop.send(()).unwrap();
+        resident.await.unwrap().unwrap();
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn resident_ipc_starts_while_http_port_is_occupied_and_registers_after_recovery() {
         use axum::{routing::post, Router};
@@ -2432,9 +2494,21 @@ mod resident_http_port_tests {
         .await
         .expect("local IPC should start while HTTP binding fails");
         drop((blocker, dispatcher_blocker));
-        let dispatcher_listener = tokio::net::TcpListener::bind(dispatcher_addr)
-            .await
-            .unwrap();
+        // As with file locks, a child that another test is starting can hold a
+        // copy of the dropped socket for a moment.
+        let dispatcher_listener = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match tokio::net::TcpListener::bind(dispatcher_addr).await {
+                    Ok(listener) => break listener,
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    Err(error) => panic!("cannot bind {dispatcher_addr}: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the released dispatcher port should become free");
         let heartbeat_count = heartbeats.clone();
         let dispatcher = tokio::spawn(async move {
             axum::serve(
