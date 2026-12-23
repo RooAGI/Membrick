@@ -649,8 +649,19 @@ impl MemoryService {
         if let Some(unknown) = args.keys().find(|key| !ALLOWED.contains(&key.as_str())) {
             anyhow::bail!("unknown enrich_doc argument: {unknown}");
         }
-        let enrichment: crate::source::SourceDocumentEnrichment =
+        let mut enrichment: crate::source::SourceDocumentEnrichment =
             serde_json::from_value(arguments.clone())?;
+        {
+            use crate::secret_redaction::redact_in_place;
+            enrichment
+                .session_conclusion
+                .iter_mut()
+                .for_each(redact_in_place);
+            enrichment.headings.iter_mut().for_each(redact_in_place);
+            for phrase in &mut enrichment.key_phrases {
+                redact_in_place(&mut phrase.text);
+            }
+        }
         anyhow::ensure!(
             !enrichment.evidence.is_empty(),
             "enrich_doc requires evidence"

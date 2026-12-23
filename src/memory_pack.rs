@@ -373,7 +373,12 @@ pub fn export_pack(
     output: &Path,
 ) -> Result<PackExportReport> {
     validate_pack_name(&options.name)?;
-    let documents = select_pack_documents(service, &options.scope);
+    let mut documents = select_pack_documents(service, &options.scope);
+    // Packs are made to be shared, and the store can hold memories written
+    // before credentials were removed on every write.
+    documents
+        .iter_mut()
+        .for_each(crate::secret_redaction::redact_document);
     anyhow::ensure!(
         !documents.is_empty(),
         "no documents match pack scope {}; nothing to export",
@@ -686,6 +691,7 @@ pub fn import_pack(service: &mut MemoryService, path: &Path) -> Result<PackImpor
 
     let mut imported = Vec::with_capacity(documents.len());
     for mut document in documents {
+        crate::secret_redaction::redact_document(&mut document);
         let original_id = document.doc_id.clone();
         document.doc_id = imported_doc_id(&manifest.name, &original_id);
         // Links and supersession that point inside the pack follow the
@@ -1260,6 +1266,29 @@ mod tests {
                 Some("christmas-steps")
             );
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn packs_neither_carry_nor_import_credentials() {
+        let dir = temp_dir("secrets");
+        let pack_dir = dir.join("pack");
+        let mut source = service();
+        add(&mut source, "req-1", "s1", "Deploy notes PLACEHOLDER end.");
+        let options = PackExportOptions::new("deploy", PackScope::All);
+        export_pack(&source, &options, &pack_dir).unwrap();
+        // A pack from someone else, with a credential in it.
+        let documents = pack_dir.join(PACK_DOCUMENTS_FILE);
+        let text = fs::read_to_string(&documents)
+            .unwrap()
+            .replace("PLACEHOLDER", "password=hunter2hunter2");
+        fs::write(&documents, text).unwrap();
+
+        let mut target = service();
+        import_pack(&mut target, &pack_dir).unwrap();
+        let stored = target.source_documents()[0].content.to_string();
+        assert!(!stored.contains("hunter2"), "{stored}");
+        assert!(stored.contains("Deploy notes password=[REDACTED] end."));
         let _ = fs::remove_dir_all(dir);
     }
 

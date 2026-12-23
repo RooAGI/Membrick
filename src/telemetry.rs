@@ -234,6 +234,8 @@ pub(crate) fn record_mcp_call_with_trace_id_and_attribution(
     };
     let mut record = record;
     record.trace_id = Some(trace_id);
+    crate::secret_redaction::redact_json("arguments", &mut record.arguments);
+    crate::secret_redaction::redact_json("response", &mut record.response);
     let mut line = serialize_mcp_call_record_bounded(&mut record);
     line.push(b'\n');
     let mut options = OpenOptions::new();

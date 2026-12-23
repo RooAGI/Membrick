@@ -301,8 +301,10 @@ fn recall_with_backend(
 
 fn recall_context_result(context: &str) -> HookResult {
     // Leave room for the markers that let a later capture drop this context.
+    // Escape first: it can lengthen the text.
     let markers = capture_text::mark_memory_context("").len();
-    let context = bounded(context, MAX_CONTEXT_BYTES - markers);
+    let context = capture_text::escape_context_tags(context);
+    let context = bounded(&context, MAX_CONTEXT_BYTES - markers);
     if context.len() > 40 {
         HookResult {
             additional_context: Some(capture_text::mark_memory_context(context.trim_end())),

@@ -392,6 +392,8 @@ impl MemoryService {
         let mut new_requests = Vec::new();
         let mut new_memory_ids = Vec::new();
         for wrapped in &mut requests {
+            // Before the journal, so a credential never reaches the disk.
+            wrapped.request.redact_secrets();
             let extras = AddExtras {
                 seq: wrapped.request.seq,
                 links: &wrapped.request.links,
@@ -465,11 +467,14 @@ impl MemoryService {
     /// service without a journal (in-memory or workspace-derived stores).
     pub(crate) fn stage_upsert_batch(
         &mut self,
-        documents: Vec<crate::SourceDocument>,
+        mut documents: Vec<crate::SourceDocument>,
     ) -> anyhow::Result<bool> {
         if documents.is_empty() {
             return Ok(self.staged_journal_path().is_some());
         }
+        documents
+            .iter_mut()
+            .for_each(super::redact_memory_document);
         let durable = self.staged_journal_path().is_some();
         if durable {
             self.append_journal_entry(&serde_json::to_vec(&JournalUpsert { upsert: &documents })?)?;
@@ -939,6 +944,77 @@ mod tests {
             key_phrase_extraction_hash: String::new(),
         }
     }
+    fn files_containing(root: &std::path::Path, needle: &[u8]) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files_containing(&path, needle));
+            } else if std::fs::read(&path)
+                .unwrap()
+                .windows(needle.len())
+                .any(|window| window == needle)
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn credentials_never_reach_the_journal_or_the_store() {
+        let path = root();
+        let secret = "hunter2hunter2";
+        let mut add = request("deploy");
+        add.messages[0].content = format!("quartz deploy uses password={secret} on db.test");
+        let add = AddRequestWithMetadata::new(
+            add,
+            [("api_key".to_string(), serde_json::json!(secret))].into(),
+        );
+        let mut document = capture("c1");
+        document.content = format!("quartz login password={secret}").into();
+        let mut project_file = capture("docs/setup.md");
+        project_file.source = project_file.doc_id.clone();
+        project_file.content = "quartz sample password=example99".into();
+
+        let mut service = MemoryService::at_path(&path, options()).unwrap();
+        service.stage_add_with_metadata(add.clone()).unwrap();
+        service.stage_upsert_batch(vec![document]).unwrap();
+        assert_eq!(
+            files_containing(&path, secret.as_bytes()),
+            Vec::<std::path::PathBuf>::new(),
+            "before publication"
+        );
+        // Replays the journal, then writes the index.
+        drop(service);
+        let mut service = MemoryService::at_path(&path, options()).unwrap();
+        service.flush().unwrap();
+        assert_eq!(
+            files_containing(&path, secret.as_bytes()),
+            Vec::<std::path::PathBuf>::new(),
+            "after publication"
+        );
+        // A retry of the original request is still the same request.
+        service.stage_add_with_metadata(add).unwrap();
+        let contents = service
+            .source_documents()
+            .iter()
+            .map(|document| document.content.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(contents.len(), 2, "{contents:?}");
+        assert!(contents
+            .iter()
+            .any(|text| text.contains("password=[REDACTED] on db.test")));
+        // Project files are indexed exactly as they are on disk.
+        service.upsert(project_file);
+        assert!(service
+            .source_documents()
+            .iter()
+            .any(|document| &*document.content == "quartz sample password=example99"));
+        drop(service);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn staged_upsert_is_durable_before_publication_and_survives_restart() {
         let path = root();

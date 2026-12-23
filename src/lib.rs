@@ -87,6 +87,7 @@ mod provider_sources;
 mod query_plan;
 #[cfg(feature = "experimental")]
 mod remote_query;
+mod secret_redaction;
 mod segments;
 pub mod semantic_audit;
 mod semantic_relations;

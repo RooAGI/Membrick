@@ -80,6 +80,16 @@ fn is_workspace_source_document(document: &SourceDocument) -> bool {
         && crate::adapters::is_indexed_source_path(Path::new(&document.source))
 }
 
+/// Remove credentials from a memory document. Project files are indexed as
+/// they are on disk, and extension records are state their owner reads back.
+fn redact_memory_document(document: &mut SourceDocument) {
+    let extension_record =
+        document.filters.get("doc_kind").map(String::as_str) == Some("extension_document");
+    if !extension_record && !is_workspace_source_document(document) {
+        crate::secret_redaction::redact_document(document);
+    }
+}
+
 fn workspace_documents_equal(left: &SourceDocument, right: &SourceDocument) -> bool {
     left.doc_id == right.doc_id
         && left.source == right.source
@@ -144,6 +154,21 @@ impl AddRequestWithMetadata {
             links: Vec::new(),
             filters: BTreeMap::new(),
         }
+    }
+
+    /// Remove credentials before the request is fingerprinted, journaled or
+    /// stored. The result is stable, so replaying a journaled request gives
+    /// the same fingerprint.
+    pub(crate) fn redact_secrets(&mut self) {
+        use crate::secret_redaction as redaction;
+        for message in &mut self.request.messages {
+            redaction::redact_in_place(&mut message.content);
+        }
+        for (name, value) in &mut self.metadata {
+            redaction::redact_json(name, value);
+        }
+        self.links.iter_mut().for_each(redaction::redact_in_place);
+        redaction::redact_named_strings(&mut self.filters);
     }
 }
 
@@ -1482,8 +1507,9 @@ impl MemoryService {
 
     fn add_unpublished_with_context(
         &mut self,
-        context: AddRequestContext,
+        mut context: AddRequestContext,
     ) -> anyhow::Result<(AddResponse, Vec<String>)> {
+        context.request.redact_secrets();
         let omitted_session = context.session_id_was_omitted;
         let AddRequestWithMetadata {
             mut request,
@@ -1856,7 +1882,10 @@ impl MemoryService {
     /// publish the changed search view with [`MemoryService::refresh_index`];
     /// durable resident mutations use the service's staged writer path. Agent
     /// adapters must not mutate `IndexStore` directly.
-    pub fn upsert(&mut self, document: crate::SourceDocument) {
+    ///
+    /// Credentials are removed from memory documents; see
+    /// `crate::secret_redaction`.
+    pub fn upsert(&mut self, mut document: crate::SourceDocument) {
         // Raw transcript observations duplicate the bounded turn document
         // produced by the same capture. They remain available in the provider
         // transcript, but must never consume semantic, lexical, or segment
@@ -1864,6 +1893,7 @@ impl MemoryService {
         if is_session_observation(&document) {
             return;
         }
+        redact_memory_document(&mut document);
         self.has_expiring_documents |= document.filters.contains_key("expires_at_ms");
         self.queue_key_phrase_enrichment(std::slice::from_ref(&document));
         self.store.upsert(document)

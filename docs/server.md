@@ -362,6 +362,25 @@ include an optional `workspace` field. Configure their HTTP connection in each
 provider's plugin configuration file. For remote agents, use a separately
 secured tunnel or proxy.
 
+## Secrets in memories
+
+Membrick removes credentials from a memory before writing it to the journal,
+the store or the index, whichever way it arrives: hooks, MCP tools, HTTP, the
+SDKs or a memory pack. It recognizes:
+
+- private key blocks, JWTs, and keys with a known prefix, such as `ghp_` or
+  `AKIA`
+- `Bearer` and `Basic` authorization values
+- passwords in URLs
+- values assigned to names such as `password`, `token`, `secret` or `api_key`,
+  in text, metadata and filters
+
+Only the value is replaced, with `[REDACTED]`. This is a safety net and not a
+guarantee: a password written without a label cannot be recognized. Project
+files are indexed as they are on disk, so keep secrets out of indexed files or
+exclude those files with `ignore_paths`. Memories stored before version 0.12.0
+are not rewritten; delete any that contain a secret, and replace that secret.
+
 ## Run remotely
 
 For a server that agents or people reach over a network, use a public HTTPS
