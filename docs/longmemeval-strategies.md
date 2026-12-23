@@ -86,6 +86,10 @@ comparison. It is distinct from the single-index control row. The exhaustive
 arm helps recover evidence that the router did not select, but querying all
 segments costs more time.
 
+The server fuses its fixed top-5 ranking with the all-segments
+ranking by default. That combination is measured separately in
+[Query modes](benchmark-results.md#query-modes-fused-by-default).
+
 ## Historical 500-question results (October 5)
 
 This earlier run used LongMemEval-S, Tantivy 0.25.0, the heuristic NER backend,

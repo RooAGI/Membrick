@@ -89,10 +89,14 @@ Use `--single-index` for the non-segmented layout or `--global-index` to query
 every segmented shard. These modes are intended primarily for controlled
 comparisons instead of the default routed segmented layout.
 
-By default, each multi-segment query runs the routed arm only, using the
-coverage-local router. Pass `--fuse-global` to also run the corpus-wide
-all-segments arm and fuse it with the routed arm via reciprocal rank fusion.
-See `docs/benchmark-results.md` for the measured trade-off.
+By default, each multi-segment query runs two arms: the routed arm, using the
+coverage-local router, and a corpus-wide arm that searches every segment. The
+two rankings are merged with reciprocal rank fusion, so a result the router
+missed can still be returned. Search time grows with the number of segments.
+Pass `--no-fuse-global` to run only the routed arm, which is faster but cannot
+return anything outside the routed segments. `--fuse-global` is still accepted
+and has no additional effect. See `docs/benchmark-results.md` for the measured
+trade-off.
 
 The routing strategy is selectable with `--segment-routing <name>`; names match
 the router comparison in `docs/benchmark-results.md`:
