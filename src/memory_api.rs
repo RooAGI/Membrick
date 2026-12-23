@@ -805,7 +805,7 @@ impl MemoryService {
 
     /// Append a content-free durable event for a memory API mutation. This
     /// journal records identifiers and operation metadata, never memory text.
-    fn append_mutation_audit(
+    pub(crate) fn append_mutation_audit(
         &self,
         action: &str,
         user_id: &str,

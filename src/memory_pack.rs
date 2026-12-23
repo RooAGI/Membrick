@@ -757,7 +757,22 @@ pub fn import_pack(service: &mut MemoryService, path: &Path) -> Result<PackImpor
 
     let added = pack_ids.difference(&previous_ids).count();
     let updated = pack_ids.intersection(&previous_ids).count();
-    let removed = previous_ids.difference(&pack_ids).count();
+    let removed_ids = previous_ids
+        .difference(&pack_ids)
+        .cloned()
+        .collect::<Vec<_>>();
+    let removed = removed_ids.len();
+    // Recorded before the write, like other mutations: an import that cannot
+    // be logged is not applied.
+    let imported_ids = imported
+        .iter()
+        .map(|document| document.doc_id.clone())
+        .collect::<Vec<_>>();
+    let action = format!("import_pack:{}", manifest.name);
+    service.append_mutation_audit(&action, crate::MCP_MEMORY_USER_ID, None, &imported_ids)?;
+    if !removed_ids.is_empty() {
+        service.append_mutation_audit("delete", crate::MCP_MEMORY_USER_ID, None, &removed_ids)?;
+    }
     // Replace the whole pack group atomically: documents the new pack
     // dropped are removed, the rest upsert under stable namespaced ids.
     service.replace_source_group("pack_name", &manifest.name, imported)?;
@@ -1262,7 +1277,16 @@ mod tests {
         let options = PackExportOptions::new("tree", PackScope::All);
         export_pack(&source, &options, &pack_dir).unwrap();
 
-        let mut target = service();
+        let store = dir.join("store");
+        fs::create_dir(&store).unwrap();
+        let store = store.canonicalize().unwrap();
+        let log = store.join("mutations.jsonl");
+        let mut target = MemoryService::at_path(&store, PipelineOptions::default()).unwrap();
+        // An import that cannot be logged changes nothing.
+        fs::create_dir(&log).unwrap();
+        assert!(import_pack(&mut target, &pack_dir).is_err());
+        assert!(target.source_documents().is_empty());
+        fs::remove_dir(&log).unwrap();
         import_pack(&mut target, &pack_dir).unwrap();
         let second = import_pack(&mut target, &pack_dir).unwrap();
         assert_eq!(second.added, 0);
@@ -1295,6 +1319,24 @@ mod tests {
         assert!(
             !hits.iter().any(|hit| hit.contains("star goes on top")),
             "dropped document is removed: {hits:?}"
+        );
+        let actions = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(record["memory_ids"].as_array().unwrap().len(), 1);
+                record["action"].as_str().unwrap().to_string()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [
+                "import_pack:tree",
+                "import_pack:tree",
+                "import_pack:tree",
+                "delete"
+            ]
         );
         let _ = fs::remove_dir_all(dir);
     }
