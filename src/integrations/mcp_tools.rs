@@ -635,6 +635,7 @@ pub(crate) fn search_hook_documents_with_backend(
                     results,
                     &comparison_operands,
                 ),
+                query,
             ))
         });
     }
@@ -653,9 +654,10 @@ pub(crate) fn search_hook_documents_with_backend(
             top_k,
         )
         .map_err(|error| anyhow::anyhow!("resident search failed: {error}"))?;
-    Ok(filter_automatic_context_results(serde_json::to_value(
-        response,
-    )?))
+    Ok(filter_automatic_context_results(
+        serde_json::to_value(response)?,
+        query,
+    ))
 }
 
 /// JSON Schema fragment for the optional `provider` search argument.
@@ -832,6 +834,149 @@ fn format_search_results(
     format_search_results_with_comparison_operands(service, query, results, &comparison_operands)
 }
 
+#[derive(Default)]
+struct SourceReview {
+    newer_source: Option<String>,
+    conflicts: BTreeMap<String, String>,
+}
+
+// Bound graph work independently of repository size. Only explicit references
+// get an mtime warning. A linked page needs a matching subject and predicate.
+fn review_sources(
+    service: &MemoryService,
+    document: &SourceDocument,
+    excerpt: &str,
+    captured: &str,
+    states: &[crate::semantic_relations::SemanticClaimState],
+) -> SourceReview {
+    let mut review = SourceReview::default();
+    let Ok(captured) = chrono::DateTime::parse_from_rfc3339(captured) else {
+        return review;
+    };
+    let workspace = service.memory_store(crate::memory_api::MemoryStore::Workspace);
+    let paths = excerpt
+        .split(|c: char| !(c.is_alphanumeric() || "./_-".contains(c)))
+        .map(|token| token.trim_end_matches('.'))
+        .map(|path| path.strip_prefix("./").unwrap_or(path))
+        .filter(|path| path.contains('.'))
+        .chain(document.links.iter().map(String::as_str));
+    let mut candidates = BTreeMap::new();
+    for path in paths
+        .filter(|p| !p.starts_with('/') && !p.contains("../"))
+        .take(32)
+    {
+        let Some(file) = workspace.source_document_by_id(path) else {
+            continue;
+        };
+        if file.source != path
+            || file.timestamp_kind() != crate::source::TimestampKind::SourceModified
+        {
+            continue;
+        }
+        candidates.insert(path, true);
+        for link in file.links.iter().take(8) {
+            candidates.entry(link.as_str()).or_insert(false);
+        }
+    }
+    if candidates.is_empty() {
+        return review;
+    }
+    let claims = states
+        .iter()
+        .map(|s| &s.claim)
+        .filter(|c| {
+            matches!(c.predicate.as_str(), "owner" | "implementation" | "value")
+                && !c.evidence.is_empty()
+                && excerpt.contains(&c.evidence)
+        })
+        .take(32)
+        .collect::<Vec<_>>();
+    for (path, direct) in candidates {
+        let Some(file) = workspace.source_document_by_id(path) else {
+            continue;
+        };
+        if file.source != path
+            || file.timestamp_kind() != crate::source::TimestampKind::SourceModified
+        {
+            continue;
+        }
+        let modified = file
+            .timestamp
+            .as_deref()
+            .and_then(crate::temporal::normalize_timestamp)
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(&ts).ok());
+        if !modified.is_some_and(|date| date > captured) {
+            continue;
+        }
+        // Read each indexed claim once. If a large page exceeds the budget,
+        // keep only the timestamp warning rather than judging partial evidence.
+        let mut values = HashMap::new();
+        let mut indexed = workspace.indexed_claims_for(path);
+        for current in indexed.by_ref().take(256) {
+            let key = (current.subject.as_str(), current.predicate.as_str());
+            let object = current.object.as_str();
+            values
+                .entry(key)
+                .and_modify(|value| {
+                    if *value != Some(object) {
+                        *value = None;
+                    }
+                })
+                .or_insert(Some(object));
+        }
+        if indexed.next().is_some() {
+            values.clear();
+        }
+        let mut confirmed = 0;
+        for claim in &claims {
+            // Generic scalar keys such as "version" are local to a file.
+            if !direct && claim.predicate == "value" {
+                continue;
+            }
+            let key = (claim.subject.as_str(), claim.predicate.as_str());
+            let Some(Some(value)) = values.get(&key) else {
+                continue;
+            };
+            if *value == claim.object {
+                confirmed += 1;
+            } else {
+                review
+                    .conflicts
+                    .insert(claim.claim_id.clone(), path.to_owned());
+            }
+        }
+        if direct
+            && (claims.is_empty() || confirmed != claims.len())
+            && review.newer_source.is_none()
+        {
+            review.newer_source = Some(path.to_owned());
+        }
+    }
+    if let Some(path) = review.conflicts.values().next() {
+        review.newer_source = Some(path.clone());
+    }
+    review
+}
+
+// Keep the retrieval score intact. Move a flagged result at most one place
+// down, and only for a close alternative. Preserve comparison and history order.
+fn prioritize_fresh_results(results: &mut [Value]) {
+    for i in (1..results.len()).rev() {
+        let older = &results[i - 1];
+        let other = &results[i];
+        if older["newer_source"].is_string()
+            && !other["newer_source"].is_string()
+            && matches!((older["score"].as_f64(), other["score"].as_f64()),
+                (Some(a), Some(b)) if a > 0.0 && b >= a * 0.9)
+        {
+            results.swap(i - 1, i);
+        }
+    }
+    for (i, result) in results.iter_mut().enumerate() {
+        result["rank"] = json!(i + 1);
+    }
+}
+
 fn format_search_results_with_comparison_operands(
     service: &MemoryService,
     query: Option<&str>,
@@ -859,7 +1004,7 @@ fn format_search_results_with_comparison_operands(
             .count();
         json!({"sides": sides, "covered_sides": covered, "total_sides": comparison_operands.len()})
     });
-    let results = results
+    let mut results = results
         .into_iter()
         .enumerate()
         .filter_map(|(rank, result)| {
@@ -903,6 +1048,11 @@ fn format_search_results_with_comparison_operands(
             )
             .then(|| timestamp.clone())
             .flatten();
+            let claim_states = service.semantic_claim_states(&result.doc_id);
+            let review = created_at
+                .as_deref()
+                .map(|date| review_sources(service, document, &content, date, &claim_states))
+                .unwrap_or_default();
             let modified_at = (timestamp_kind == crate::source::TimestampKind::SourceModified)
                 .then(|| timestamp.clone())
                 .flatten();
@@ -919,6 +1069,8 @@ fn format_search_results_with_comparison_operands(
                 "score": result.score,
                 "created_at": created_at,
                 "modified_at": modified_at,
+                "newer_source": review.newer_source,
+                "source_conflicts": review.conflicts,
                 "event_at": event_at,
                 "timestamp_kind": timestamp_kind.as_str(),
                 "session_id": document.group_id.clone(),
@@ -929,13 +1081,18 @@ fn format_search_results_with_comparison_operands(
                 "relation_confidence": result.relation_confidence,
                 "relation_evidence": result.relation_evidence,
                 "comparison_operands": result.comparison_operands,
-                "claim_states": service.semantic_claim_states(&result.doc_id),
+                "claim_states": claim_states,
                 "document_type": document.filters.get("document_type"),
                 "branch": document.filters.get("branch"),
                 "revision": document.filters.get("revision"),
             }))
         })
         .collect::<Vec<_>>();
+    if comparison_operands.is_empty()
+        && query.is_some_and(|q| !crate::semantic_relations::is_historical_query(q))
+    {
+        prioritize_fresh_results(&mut results);
+    }
     match comparison_coverage {
         Some(comparison) => json!({"results": results, "comparison": comparison}),
         None => json!({"results": results}),
@@ -979,11 +1136,35 @@ fn preserve_matched_excerpt(
     content[start..end].to_string()
 }
 
-/// Conflicted captures remain available through explicit MCP search, where
-/// the caller can inspect their evidence. Automatic hook context must not
-/// promote their competing claims into project guidance.
+/// Current is the default even when no relation has been recorded.
+pub(crate) fn hook_memory_status(result: &Value) -> &str {
+    match result.get("semantic_status").and_then(Value::as_str) {
+        _ if result["newer_source"].is_string() && result["semantic_status"] != "historical" => {
+            "referenced file modified since capture (verify against source)"
+        }
+        _ if result["retired_claims_removed"] == true => {
+            "partly outdated: replaced or disputed statements left out (verify against source)"
+        }
+        Some("current") => "no known replacement (verify against source)",
+        Some("historical") => "historical (superseded)",
+        Some(status) => status,
+        None => "unknown",
+    }
+}
+
+/// The query planner relabels superseded hits as historical for history queries.
+/// Keep that evidence available without injecting stale guidance on ordinary turns.
 pub(crate) fn automatic_context_allowed(result: &Value) -> bool {
-    let conflicted = result.get("semantic_status").and_then(Value::as_str) == Some("conflicted");
+    let status = result.get("semantic_status").and_then(Value::as_str);
+    if matches!(status, Some("conflicted" | "superseded"))
+        || (status != Some("historical")
+            && result
+                .get("superseded_by")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty()))
+    {
+        return false;
+    }
     let unprovenanced_legacy_file_change = result
         .get("source")
         .and_then(Value::as_str)
@@ -991,28 +1172,159 @@ pub(crate) fn automatic_context_allowed(result: &Value) -> bool {
         && result.get("branch").is_none_or(Value::is_null)
         && result.get("revision").is_none_or(Value::is_null);
 
-    !conflicted && !unprovenanced_legacy_file_change
+    !unprovenanced_legacy_file_change
+}
+
+/// Lowercase words joined by single spaces, for comparing text whose line
+/// breaks, spacing or end punctuation may differ.
+fn comparable_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(['.', '!', '?'])
+        .to_lowercase()
+}
+
+/// Whether a sentence repeats a retired claim: it holds the claim's evidence,
+/// is a cut-off part of it, or names both its subject and its value.
+fn states_retired_claim(sentence: &str, claim: &Value) -> bool {
+    let field = |name: &str| comparable_text(claim[name].as_str().unwrap_or_default());
+    let (evidence, subject, object) = (field("evidence"), field("subject"), field("object"));
+    if evidence.is_empty() || sentence.contains(&evidence) {
+        return true;
+    }
+    if sentence.split(' ').count() >= 3 && evidence.contains(sentence) {
+        return true;
+    }
+    !subject.is_empty()
+        && !object.is_empty()
+        && sentence.contains(&subject)
+        && sentence.contains(&object)
+}
+
+/// Leave out the sentences that state a replaced or disputed claim and keep
+/// the rest of the excerpt, so one changed fact does not hide a whole turn.
+/// Returns false when nothing useful is left. Never copies a retired claim
+/// back through relation evidence.
+fn remove_retired_claims(hit: &mut Value) -> bool {
+    if let Some(conflicts) = hit["source_conflicts"]
+        .as_object()
+        .filter(|map| !map.is_empty())
+        .cloned()
+    {
+        if let Some(states) = hit["claim_states"].as_array_mut() {
+            for state in states {
+                if state["claim"]["claim_id"]
+                    .as_str()
+                    .is_some_and(|id| conflicts.contains_key(id))
+                {
+                    state["status"] = json!("conflicted");
+                }
+            }
+        }
+    }
+    let Some(states) = hit["claim_states"].as_array() else {
+        return true;
+    };
+    let (retired, current): (Vec<&Value>, Vec<&Value>) = states
+        .iter()
+        .partition(|state| state["status"] == "superseded" || state["status"] == "conflicted");
+    if retired.is_empty() {
+        return true;
+    }
+    let mut kept = String::new();
+    let mut useful = false;
+    for segment in
+        crate::semantic_relations::sentence_segments(hit["content"].as_str().unwrap_or_default())
+    {
+        let sentence = comparable_text(segment);
+        if sentence.is_empty() {
+            kept.push_str(segment);
+            continue;
+        }
+        if retired
+            .iter()
+            .any(|state| states_retired_claim(&sentence, &state["claim"]))
+        {
+            // Keep the line break the sentence ended with.
+            if segment.ends_with('\n') && !kept.is_empty() && !kept.ends_with('\n') {
+                kept.push('\n');
+            }
+            continue;
+        }
+        // Capture headers such as "Message 1 [assistant]:" carry no guidance.
+        let header = sentence.starts_with('[')
+            || sentence.ends_with(':')
+            || sentence.starts_with("memory type:")
+            || sentence.starts_with("parsed transcript messages");
+        useful |= !header
+            && (sentence.split(' ').count() >= 3
+                || current.iter().any(|state| {
+                    comparable_text(state["claim"]["evidence"].as_str().unwrap_or_default())
+                        == sentence
+                }));
+        kept.push_str(segment);
+    }
+    if !useful {
+        return false;
+    }
+    let current = current.into_iter().cloned().collect::<Vec<_>>();
+    hit["content"] = json!(kept.trim());
+    hit["relation_evidence"] = json!([]);
+    hit["claim_states"] = json!(current);
+    hit["retired_claims_removed"] = json!(true);
+    if hit["semantic_status"] == "conflicted" {
+        hit["semantic_status"] = Value::Null;
+    }
+    true
 }
 
 /// Filter shared automatic-hook retrieval before any provider formats context.
 /// Explicit MCP search remains unfiltered so callers can inspect conflicts and
 /// legacy file-change history.
-fn filter_automatic_context_results(mut payload: Value) -> Value {
+fn filter_automatic_context_results(mut payload: Value, query: &str) -> Value {
+    let historical = crate::semantic_relations::is_historical_query(query);
     if let Some(results) = payload.get_mut("results").and_then(Value::as_array_mut) {
-        results.retain(automatic_context_allowed);
+        results.retain_mut(|hit| {
+            (historical || remove_retired_claims(hit)) && automatic_context_allowed(hit)
+        });
     }
     payload
 }
 
-/// Return a bounded, provider-neutral view of the indexed memories.
+/// The excerpts hooks would inject for these hits, for the suppression audit.
+pub(crate) fn automatic_context_for_hits(
+    service: &MemoryService,
+    query: &str,
+    hits: Vec<crate::SearchResult>,
+) -> Vec<String> {
+    let payload = search_results_for_query_with_comparison_operands(service, query, hits, &[]);
+    filter_automatic_context_results(payload, query)["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|hit| hit["content"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Return a bounded, provider-neutral view of the indexed memories, newest
+/// first.
 pub(crate) fn list_memories(service: &MemoryService, limit: usize) -> Value {
-    let memories = service
+    let mut documents = service
         .source_documents()
         .into_iter()
-        .filter(|document| is_recorded_memory(document))
+        .filter(|document| is_recorded_memory(document) && service.is_visible(document))
+        .collect::<Vec<_>>();
+    // The sort is stable, so memories recorded together stay in id order.
+    documents.sort_by_key(|document| {
+        std::cmp::Reverse(document.filters.get("membrick_recorded_at"))
+    });
+    let memories = documents
+        .into_iter()
         .take(limit.clamp(1, 100))
         .map(|document| {
             json!({
+                "id": document.doc_id,
                 "source": document.source,
                 "document_type": document.concept,
                 "group_id": document.group_id,
@@ -1023,8 +1335,14 @@ pub(crate) fn list_memories(service: &MemoryService, limit: usize) -> Value {
     json!({"count": memories.len(), "memories": memories})
 }
 
+/// Whether an agent saved this with `add_memory` or it was captured from an
+/// agent session. Memories of other HTTP users are not the agents' to list.
 fn is_recorded_memory(document: &SourceDocument) -> bool {
     crate::provider_sources::is_provider_source(&document.source)
+        || document
+            .filters
+            .get("memory_user_id")
+            .is_some_and(|owner| owner == MCP_MEMORY_USER_ID)
         || crate::provider_sources::INTERNAL_MEMORY_SOURCE_PREFIXES
             .iter()
             .any(|prefix| document.source.starts_with(prefix))
@@ -2214,7 +2532,33 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn automatic_context_excludes_conflicted_claims_only() {
+    fn hook_memory_status_distinguishes_unverified_from_replaced() {
+        assert_eq!(
+            hook_memory_status(&json!({"semantic_status":"current"})),
+            "no known replacement (verify against source)"
+        );
+        assert_eq!(
+            hook_memory_status(&json!({"semantic_status":"historical"})),
+            "historical (superseded)"
+        );
+        assert_eq!(hook_memory_status(&json!({})), "unknown");
+    }
+
+    #[test]
+    fn automatic_context_rejects_superseded_but_preserves_labeled_history() {
+        assert!(!automatic_context_allowed(
+            &json!({"semantic_status":"superseded"})
+        ));
+        assert!(!automatic_context_allowed(
+            &json!({"semantic_status":null,"superseded_by":"new"})
+        ));
+        assert!(automatic_context_allowed(
+            &json!({"semantic_status":"historical","superseded_by":"new"})
+        ));
+    }
+
+    #[test]
+    fn automatic_context_excludes_conflicted_claims() {
         assert!(automatic_context_allowed(
             &json!({"semantic_status":"current"})
         ));
@@ -2237,7 +2581,7 @@ mod tests {
             {"id":"conflicted","semantic_status":"conflicted"},
             {"id":"legacy","semantic_status":null}
         ]});
-        let filtered = filter_automatic_context_results(payload);
+        let filtered = filter_automatic_context_results(payload, "current");
         let results = filtered["results"].as_array().unwrap();
         assert_eq!(results.len(), 2);
         assert_eq!(results[0]["id"], "current");
@@ -3239,6 +3583,74 @@ mod tests {
     }
 
     #[test]
+    fn list_memories_shows_added_memories_newest_first() {
+        let mut service = memory_service();
+        for number in 0..3 {
+            service.upsert(service_document(&format!("a-captured-{number}")));
+        }
+        // Recording times have millisecond precision.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        dispatch_memory_tool(
+            "add_memory",
+            &json!({"content": "Deploys happen on Tuesday.", "request_id": "r1", "session_id": "s1"}),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+        // Another HTTP user's own memory is not the agent's to list.
+        service
+            .add(crate::memory_api::AddRequest {
+                request_id: "p1".into(),
+                messages: vec![crate::memory_api::Message {
+                    role: "user".into(),
+                    timestamp: None,
+                    content: "alice's diary".into(),
+                    expires_at_ms: None,
+                    supersedes_id: None,
+                }],
+                user_id: "alice".into(),
+                session_id: "s1".into(),
+            })
+            .unwrap();
+
+        let newest = list_memories(&service, 1);
+        let memory = &newest["memories"][0];
+        assert!(
+            memory["content"].as_str().unwrap().contains("Tuesday"),
+            "{newest}"
+        );
+        // The listed id opens the memory.
+        dispatch_memory_tool(
+            "get_memory",
+            &json!({"memory_id": memory["id"]}),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+        let all = list_memories(&service, 100);
+        assert_eq!(all["count"], 4, "{all}");
+        assert!(!all.to_string().contains("diary"), "{all}");
+    }
+
+    fn service_document(doc_id: &str) -> SourceDocument {
+        SourceDocument {
+            doc_id: doc_id.to_string(),
+            source: format!("codex://project/{doc_id}/outcome"),
+            content: doc_id.into(),
+            concept: "outcome".to_string(),
+            group_id: None,
+            filters: BTreeMap::new(),
+            headings: vec![],
+            links: vec![],
+            timestamp: None,
+            doc_length: 1,
+            author_agent: None,
+            key_phrases: Vec::new(),
+            key_phrase_extraction_hash: String::new(),
+        }
+    }
+
+    #[test]
     fn list_memories_recognizes_canonical_claude_code_sources() {
         let document = SourceDocument {
             doc_id: "claude-session".to_string(),
@@ -3308,55 +3720,237 @@ mod tests {
         assert_eq!(payload["comparison"]["sides"][1]["covered"], false);
     }
 
+    fn freshness_memory(doc_id: &str, timestamp: Option<&str>) -> SourceDocument {
+        SourceDocument {
+            doc_id: doc_id.to_string(),
+            source: "codex://project/session-1/outcome".to_string(),
+            content: "we deployed yesterday".into(),
+            concept: "outcome".to_string(),
+            group_id: Some("codex-session:project:session-1".to_string()),
+            filters: BTreeMap::new(),
+            headings: vec![],
+            links: vec![],
+            timestamp: timestamp.map(str::to_string),
+            doc_length: 21,
+            author_agent: None,
+            key_phrases: Vec::new(),
+            key_phrase_extraction_hash: String::new(),
+        }
+    }
+    fn freshness_hit(doc_id: &str) -> SearchResult {
+        SearchResult {
+            doc_id: doc_id.to_string(),
+            source: "codex://project/session-1/outcome".to_string(),
+            group_id: Some("codex-session:project:session-1".to_string()),
+            score: 1.0,
+            score_breakdown: crate::index::ScoreBreakdown::default(),
+            matched_entities: Vec::new(),
+            matched_terms: Vec::new(),
+            probable_topic: None,
+            doc_type_guess: None,
+            semantic_status: None,
+            superseded_by: None,
+            relation_confidence: None,
+            relation_evidence: Vec::new(),
+            comparison_operands: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn linked_source_conflicts_require_matching_claims() {
+        let mut service = memory_service();
+        let mut capture = freshness_memory("capture", Some("2026-01-01T00:00:00Z"));
+        capture.content = "See docs/index.md\nPlatform owns billing.".into();
+        service.upsert(capture);
+        for (path, body, links) in [
+            (
+                "docs/index.md",
+                "See ownership",
+                vec!["docs/team.md".to_owned()],
+            ),
+            (
+                "docs/team.md",
+                "Controls owns billing.",
+                vec!["docs/index.md".to_owned()],
+            ),
+            (
+                "docs/same.md",
+                "Platform owns billing. Other edits.",
+                vec![],
+            ),
+            ("docs/other.md", "Controls owns checkout.", vec![]),
+            (
+                "docs/ambiguous.md",
+                "Controls owns billing. Payments owns billing.",
+                vec![],
+            ),
+        ] {
+            let mut file = freshness_memory(path, Some("2026-01-02T00:00:00Z"));
+            file.source = path.into();
+            file.content = body.into();
+            file.group_id = None;
+            file.links = links;
+            file.filters
+                .insert("timestamp_kind".into(), "source_modified".into());
+            service.upsert(file);
+        }
+        service.refresh().unwrap();
+        let payload =
+            format_search_results(&service, Some("billing"), vec![freshness_hit("capture")]);
+        let hit = &payload["results"][0];
+        assert_eq!(hit["newer_source"], "docs/team.md");
+        assert_eq!(hit["source_conflicts"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            filter_automatic_context_results(payload.clone(), "billing")["results"],
+            json!([])
+        );
+        assert_eq!(
+            filter_automatic_context_results(payload, "billing history")["results"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let capture = service.source_document_by_id("capture").unwrap();
+        let states = service.semantic_claim_states("capture");
+        let review = |path| {
+            review_sources(
+                &service,
+                capture,
+                &format!("See {path}\nPlatform owns billing."),
+                "2026-01-01T00:00:00Z",
+                &states,
+            )
+        };
+        assert_eq!(review("docs/same.md").newer_source, None);
+        assert!(review("docs/other.md").conflicts.is_empty());
+        assert!(review("docs/ambiguous.md").conflicts.is_empty());
+        assert!(review("docs/ambiguous.md").newer_source.is_some());
+    }
+
+    #[test]
+    fn changed_reference_demotes_close_matches_only_for_current_queries() {
+        let mut store = IndexStore::in_memory(PipelineOptions::default());
+        let mut capture = freshness_memory("old", Some("2026-01-01T00:00:00Z"));
+        capture.content = "See `./docs/guide.md:12`".into();
+        store.upsert(capture);
+        let mut file = freshness_memory("docs/guide.md", Some("2026-01-02T00:00:00Z"));
+        file.source = file.doc_id.clone();
+        file.group_id = None;
+        file.filters
+            .insert("timestamp_kind".into(), "source_modified".into());
+        store.upsert(file);
+        store.upsert(freshness_memory("other", None));
+        let service = MemoryService::new(store);
+        let search = |query, score| {
+            let mut other = freshness_hit("other");
+            other.score = score;
+            format_search_results(&service, Some(query), vec![freshness_hit("old"), other])
+        };
+        let payload = search("guide", 0.95);
+        let results = &payload["results"];
+        assert_eq!(results[0]["doc_id"], "other");
+        assert_eq!(results[1]["rank"], 2);
+        assert_eq!(results[1]["newer_source"], "docs/guide.md");
+        assert!(hook_memory_status(&results[1]).contains("modified"));
+        assert_eq!(search("guide history", 0.95)["results"][0]["doc_id"], "old");
+        assert_eq!(search("guide", 0.5)["results"][0]["doc_id"], "old");
+        assert_eq!(
+            review_sources(
+                &service,
+                service.source_document_by_id("old").unwrap(),
+                "docs/guide.md",
+                "2026-01-02T00:00:00Z",
+                &[]
+            )
+            .newer_source,
+            None
+        );
+    }
+
+    #[test]
+    fn extracted_replacement_preserves_independent_ownership() {
+        let mut old = freshness_memory("a-old", None);
+        old.source = "docs/old.md".into();
+        old.group_id = None;
+        old.content =
+            "The National Park POD owns valve control.\nThe Platform POD owns billing.".into();
+        let mut new = old.clone();
+        new.doc_id = "z-new".into();
+        new.source = "docs/new.md".into();
+        new.content =
+            "This replaces the previous decision. The Controls POD owns valve control.".into();
+        let relations = crate::semantic_relations::SemanticRelationStore::from_documents(
+            [&old, &new],
+            Default::default(),
+        );
+        let states = relations.claim_states_for_document(&old.doc_id);
+        let payload = json!({"results":[{
+            "semantic_status":relations.document_state(&old.doc_id).status,
+            "content":old.content.as_str(),
+            "claim_states":states
+        }]});
+        let filtered = filter_automatic_context_results(payload, "billing");
+        assert_eq!(
+            filtered["results"][0]["content"],
+            "The Platform POD owns billing."
+        );
+    }
+
+    #[test]
+    fn automatic_context_drops_only_the_retired_sentences() {
+        let payload = json!({"results":[{
+            "semantic_status":"conflicted", "content":"Use X.\nUse Y.\nUnrelated text",
+            "relation_evidence":["Use X"],
+            "claim_states":[
+                {"status":"superseded","claim":{"evidence":"Use X"}},
+                {"status":"current","claim":{"evidence":"Use Y"}}
+            ]
+        }]});
+        let mut mixed = payload.clone();
+        mixed["results"][0]["content"] = json!("Use X. Use Y.");
+        assert_eq!(
+            filter_automatic_context_results(mixed, "today")["results"][0]["content"],
+            "Use Y."
+        );
+        // Only the retired claim and capture headers: nothing worth injecting.
+        let mut empty = payload.clone();
+        empty["results"][0]["content"] = json!("[session date: today]\nMessage 1 [user]:\nUse X.");
+        assert_eq!(
+            filter_automatic_context_results(empty, "today")["results"],
+            json!([])
+        );
+        // A sentence that restates the retired value is dropped as well.
+        let mut restated = payload.clone();
+        restated["results"][0]["claim_states"][0]["claim"] =
+            json!({"evidence":"Redis backs the cache", "subject":"cache", "object":"redis"});
+        restated["results"][0]["content"] =
+            json!("Redis backs the cache. The cache still runs Redis today. Logs go to disk.");
+        assert_eq!(
+            filter_automatic_context_results(restated, "today")["results"][0]["content"],
+            "Logs go to disk."
+        );
+        let filtered = filter_automatic_context_results(payload, "today");
+        let hit = &filtered["results"][0];
+        assert_eq!(hit["content"], "Use Y.\nUnrelated text");
+        assert!(hook_memory_status(hit).starts_with("partly outdated"));
+        assert_eq!(hit["relation_evidence"], json!([]));
+        assert_eq!(hit["claim_states"].as_array().unwrap().len(), 1);
+    }
+
     #[test]
     fn search_results_anchor_memories_to_their_session_date() {
-        fn memory(doc_id: &str, timestamp: Option<&str>) -> SourceDocument {
-            SourceDocument {
-                doc_id: doc_id.to_string(),
-                source: "codex://project/session-1/outcome".to_string(),
-                content: "we deployed yesterday".into(),
-                concept: "outcome".to_string(),
-                group_id: Some("codex-session:project:session-1".to_string()),
-                filters: BTreeMap::new(),
-                headings: vec![],
-                links: vec![],
-                timestamp: timestamp.map(str::to_string),
-                doc_length: 21,
-                author_agent: None,
-                key_phrases: Vec::new(),
-                key_phrase_extraction_hash: String::new(),
-            }
-        }
-        fn hit(doc_id: &str) -> SearchResult {
-            SearchResult {
-                doc_id: doc_id.to_string(),
-                source: "codex://project/session-1/outcome".to_string(),
-                group_id: Some("codex-session:project:session-1".to_string()),
-                score: 1.0,
-                score_breakdown: crate::index::ScoreBreakdown::default(),
-                matched_entities: Vec::new(),
-                matched_terms: Vec::new(),
-                probable_topic: None,
-                doc_type_guess: None,
-                semantic_status: None,
-                superseded_by: None,
-                relation_confidence: None,
-                relation_evidence: Vec::new(),
-                comparison_operands: Vec::new(),
-            }
-        }
-
         let mut store = IndexStore::in_memory(PipelineOptions::default());
-        store.upsert(memory("dated", Some("2026-09-20T10:00:00Z")));
-        store.upsert(memory("undated", None));
-        let mut file = memory("file-modified", Some("1792220974"));
+        store.upsert(freshness_memory("dated", Some("2026-09-20T10:00:00Z")));
+        store.upsert(freshness_memory("undated", None));
+        let mut file = freshness_memory("file-modified", Some("1792220974"));
         file.source = "docs/guide.md".to_string();
         file.group_id = None;
         file.filters
             .insert("timestamp_kind".to_string(), "source_modified".to_string());
         file.content = "Repository guide contents".into();
         store.upsert(file);
-        let mut event = memory("file-event", Some("1792220974000"));
+        let mut event = freshness_memory("file-event", Some("1792220974000"));
         event.source = "membrick://workspace/file-change/abc".to_string();
         event.group_id = Some("workspace-file-changes".to_string());
         event.filters.insert(
@@ -3372,10 +3966,10 @@ mod tests {
         let payload = search_results(
             &service,
             vec![
-                hit("dated"),
-                hit("undated"),
-                hit("file-modified"),
-                hit("file-event"),
+                freshness_hit("dated"),
+                freshness_hit("undated"),
+                freshness_hit("file-modified"),
+                freshness_hit("file-event"),
             ],
         );
         let results = payload["results"].as_array().unwrap();

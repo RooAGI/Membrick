@@ -24,7 +24,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tantivy::doc;
 #[derive(Debug, Clone)]
@@ -246,7 +246,10 @@ pub struct IndexStore {
     semantic_aggregate: SemanticAggregate,
     chunk_lifecycle: Arc<HashMap<String, ChunkLifecycleMeta>>,
     chunk_latest_by_lineage: HashMap<String, String>,
-    temporal_facts: Arc<TemporalFactStore>,
+    /// Built from `records` on first use, so writes and searches never pay for
+    /// it. Replaced with an empty cell whenever `records` changes, because
+    /// published views share the cell for their own generation.
+    temporal_facts: Arc<OnceLock<TemporalFactStore>>,
     semantic_relations: Arc<SemanticRelationStore>,
     dirty_docs: HashSet<String>,
     /// Prepared record changes not yet incorporated into a successful snapshot.
@@ -726,7 +729,7 @@ impl IndexStore {
     /// request process gets one in-memory query view with corpus-wide BM25
     /// statistics.
     pub fn compose_segmented(workspace: Self, provider_memory: Option<Self>) -> Result<Self> {
-        Self::compose_segmented_inner(workspace, provider_memory, true, None)
+        Self::compose_segmented_inner(workspace, provider_memory, true)
     }
 
     /// Published views query frozen snapshots and never need writer-only postings.
@@ -734,22 +737,13 @@ impl IndexStore {
         workspace: Self,
         provider_memory: Option<Self>,
     ) -> Result<Self> {
-        Self::compose_segmented_inner(workspace, provider_memory, false, None)
-    }
-
-    pub(crate) fn compose_segmented_read_view_with_previous(
-        workspace: Self,
-        provider_memory: Option<Self>,
-        previous: Self,
-    ) -> Result<Self> {
-        Self::compose_segmented_inner(workspace, provider_memory, false, Some(previous))
+        Self::compose_segmented_inner(workspace, provider_memory, false)
     }
 
     fn compose_segmented_inner(
         workspace: Self,
         provider_memory: Option<Self>,
         writer_metadata: bool,
-        previous: Option<Self>,
     ) -> Result<Self> {
         if !matches!(
             workspace.options.memory_index_layout,
@@ -874,24 +868,6 @@ impl IndexStore {
                 chunk_latest_by_lineage.insert(meta.lineage_key.clone(), meta.chunk_id.clone());
             }
         }
-        let temporal_facts = if let Some(previous) = previous {
-            let IndexStore {
-                records: previous_records,
-                temporal_facts: previous_facts,
-                ..
-            } = previous;
-            TemporalFactStore::carry_forward(
-                previous_facts,
-                &previous_records,
-                &records,
-                &chunk_lifecycle,
-            )
-        } else {
-            Arc::new(TemporalFactStore::from_records(
-                records.values().map(AsRef::as_ref),
-                &chunk_lifecycle,
-            ))
-        };
         let semantic_relations = match reusable_relations {
             Some((relations, added_ids)) => {
                 let mut relations = Arc::unwrap_or_clone(relations);
@@ -930,7 +906,7 @@ impl IndexStore {
             semantic_aggregate,
             chunk_lifecycle: Arc::new(chunk_lifecycle),
             chunk_latest_by_lineage,
-            temporal_facts,
+            temporal_facts: Arc::default(),
             semantic_relations: Arc::new(semantic_relations),
             dirty_docs: HashSet::new(),
             pending_snapshot_changes: HashSet::new(),
@@ -1085,10 +1061,6 @@ impl IndexStore {
         let mut semantic_docs = HashMap::new();
         let mut semantic_aggregate = SemanticAggregate::default();
         let mut chunk_latest_by_lineage = HashMap::new();
-        let temporal_load_started = Instant::now();
-        let temporal_facts =
-            TemporalFactStore::from_records(records.values().map(AsRef::as_ref), &chunk_lifecycle);
-        let temporal_load_ms = temporal_load_started.elapsed().as_millis() as u64;
         let relations_load_started = Instant::now();
         let mut loaded_relations_cache = true;
         let semantic_relations =
@@ -1143,7 +1115,6 @@ impl IndexStore {
             semantic_relations_cache = if loaded_relations_cache { "loaded" } else { "rebuilt" },
             state_load_ms,
             snapshot_load_ms,
-            temporal_load_ms,
             relations_load_ms,
             total_load_ms = load_started.elapsed().as_millis() as u64,
             "memory store loaded"
@@ -1157,7 +1128,7 @@ impl IndexStore {
             semantic_aggregate,
             chunk_lifecycle: Arc::new(chunk_lifecycle),
             chunk_latest_by_lineage,
-            temporal_facts: Arc::new(temporal_facts),
+            temporal_facts: Arc::default(),
             semantic_relations: Arc::new(semantic_relations),
             dirty_docs: HashSet::new(),
             pending_snapshot_changes: HashSet::new(),
@@ -1347,8 +1318,6 @@ impl IndexStore {
             .filter(|m| m.is_latest)
             .map(|m| (m.lineage_key.clone(), m.chunk_id.clone()))
             .collect();
-        let temporal_facts =
-            TemporalFactStore::from_records(records.values().map(AsRef::as_ref), &chunk_lifecycle);
         let semantic_relations = SemanticRelationStore::try_from_documents(
             source_docs.values().map(AsRef::as_ref),
             options.supersession,
@@ -1379,7 +1348,7 @@ impl IndexStore {
             semantic_aggregate,
             chunk_lifecycle: Arc::new(chunk_lifecycle),
             chunk_latest_by_lineage,
-            temporal_facts: Arc::new(temporal_facts),
+            temporal_facts: Arc::default(),
             semantic_relations: Arc::new(semantic_relations),
             dirty_docs: HashSet::new(),
             pending_snapshot_changes: HashSet::new(),
@@ -1470,6 +1439,7 @@ impl IndexStore {
         let removed = Arc::make_mut(&mut self.source_docs).remove(doc_id);
         if removed.is_some() {
             Arc::make_mut(&mut self.records).remove(doc_id);
+            self.temporal_facts = Arc::default();
             self.semantic_docs.remove(doc_id);
             self.semantic_aggregate.remove_doc(doc_id);
             self.dirty_docs.remove(doc_id);
@@ -1495,6 +1465,7 @@ impl IndexStore {
             }
         }
         if !removed.is_empty() {
+            self.temporal_facts = Arc::default();
             self.semantic_aggregate.remove_docs(removed.iter().copied());
             self.store_revision = self.store_revision.saturating_add(1);
             self.dirty = true;
@@ -1625,12 +1596,28 @@ impl IndexStore {
         entries
     }
 
+    fn temporal_fact_store(&self) -> &TemporalFactStore {
+        self.temporal_facts.get_or_init(|| {
+            TemporalFactStore::from_records(
+                self.records.values().map(AsRef::as_ref),
+                &self.chunk_lifecycle,
+            )
+        })
+    }
+
     pub fn temporal_facts(&self) -> Vec<&crate::temporal_fact::TemporalFact> {
-        self.temporal_facts.facts().iter().collect::<Vec<_>>()
+        self.temporal_fact_store().facts().iter().collect()
     }
 
     pub fn semantic_claims(&self) -> &[crate::semantic_relations::SemanticClaim] {
         self.semantic_relations.claims()
+    }
+
+    pub(crate) fn indexed_claims_for(
+        &self,
+        doc_id: &str,
+    ) -> impl Iterator<Item = &crate::semantic_relations::SemanticClaim> {
+        self.semantic_relations.indexed_claims_for(doc_id)
     }
 
     pub fn semantic_claim_states(
@@ -1652,7 +1639,7 @@ impl IndexStore {
     }
 
     pub fn temporal_facts_as_of(&self, date: &str) -> Vec<&crate::temporal_fact::TemporalFact> {
-        self.temporal_facts.as_of(date)
+        self.temporal_fact_store().as_of(date)
     }
 
     pub fn temporal_facts_as_known_at(
@@ -1660,11 +1647,12 @@ impl IndexStore {
         valid_date: &str,
         recorded_at: &str,
     ) -> Vec<crate::temporal_fact::TemporalFact> {
-        self.temporal_facts.as_known_at(valid_date, recorded_at)
+        self.temporal_fact_store()
+            .as_known_at(valid_date, recorded_at)
     }
 
     pub fn temporal_timeline(&self, subject: &str) -> Vec<&crate::temporal_fact::TemporalFact> {
-        self.temporal_facts.timeline(subject)
+        self.temporal_fact_store().timeline(subject)
     }
 
     pub fn temporal_timeline_window_around(
@@ -1673,7 +1661,7 @@ impl IndexStore {
         before: usize,
         after: usize,
     ) -> Vec<crate::temporal_fact::TimelineEvent<'_>> {
-        self.temporal_facts
+        self.temporal_fact_store()
             .timeline_window_around(anchor, before, after)
     }
 
@@ -1682,7 +1670,8 @@ impl IndexStore {
         start: &str,
         end: &str,
     ) -> Vec<crate::temporal_fact::TimelineEvent<'_>> {
-        self.temporal_facts.timeline_events_between(start, end)
+        self.temporal_fact_store()
+            .timeline_events_between(start, end)
     }
 
     pub fn temporal_adjacent_pairs_between(
@@ -1691,7 +1680,7 @@ impl IndexStore {
         end: &str,
         max_gap_days: Option<i64>,
     ) -> Vec<crate::temporal_fact::TimelinePair<'_>> {
-        self.temporal_facts
+        self.temporal_fact_store()
             .adjacent_pairs_between(start, end, max_gap_days)
     }
 
@@ -2056,7 +2045,6 @@ impl IndexStore {
         attach_bekind_evidence_claims(&mut rebuilt_records);
 
         let mut reprocessed_doc_ids = HashSet::new();
-        let mut temporal_requires_rebuild = !self.tombstones.is_empty();
         for (doc_id, record) in rebuild_ids.iter().zip(rebuilt_records) {
             if matches!(self.options.memory_index_layout, MemoryIndexLayout::Single) {
                 self.semantic_aggregate.remove_doc(doc_id);
@@ -2066,7 +2054,6 @@ impl IndexStore {
                 self.semantic_docs.insert(doc_id.clone(), semantic_state);
             }
             let previous = self.records.get(doc_id).cloned();
-            temporal_requires_rebuild |= previous.is_some();
             Arc::make_mut(&mut self.records).insert(doc_id.clone(), Arc::new(record));
             if let Some(current) = self.records.get(doc_id).cloned() {
                 self.update_chunk_lifecycle_for_doc(doc_id, previous.as_deref(), &current);
@@ -2080,22 +2067,7 @@ impl IndexStore {
             self.remove_chunk_lifecycle_for_doc(&doc_id);
         }
         if !reprocessed_doc_ids.is_empty() || !self.tombstones.is_empty() {
-            let appended = if temporal_requires_rebuild {
-                false
-            } else {
-                let added_records = reprocessed_doc_ids
-                    .iter()
-                    .filter_map(|doc_id| self.records.get(doc_id).map(AsRef::as_ref))
-                    .collect::<Vec<_>>();
-                Arc::make_mut(&mut self.temporal_facts)
-                    .append_records_if_ordered(added_records, &self.chunk_lifecycle)
-            };
-            if !appended {
-                self.temporal_facts = Arc::new(TemporalFactStore::from_records(
-                    self.records.values().map(AsRef::as_ref),
-                    &self.chunk_lifecycle,
-                ));
-            }
+            self.temporal_facts = Arc::default();
         }
         // Incremental semantic update: only reprocessed documents get fresh
         // claims and only their canonical-claim neighborhoods get rebuilt
@@ -2314,6 +2286,42 @@ mod tests {
         assert!(retired.upgrade().is_none(), "retired view remains retained");
     }
 
+    /// Facts are built only when read, and a published view never sees facts
+    /// from records the owner changed after publishing it.
+    #[test]
+    fn temporal_facts_are_built_on_first_read_and_follow_their_generation() {
+        let mut owner = IndexStore::in_memory(PipelineOptions::default());
+        for doc in correction_docs() {
+            owner.upsert(doc);
+        }
+        owner.refresh().unwrap();
+        assert!(owner.temporal_facts.get().is_none());
+        let view = owner.published_read_view();
+        let sources = |store: &IndexStore| {
+            store
+                .temporal_facts()
+                .iter()
+                .map(|fact| fact.source_doc_id.clone())
+                .collect::<HashSet<_>>()
+        };
+        owner.remove("new");
+        // The owner reads first, while the view's facts are still unbuilt.
+        assert!(!sources(&owner).contains("new"));
+        assert_eq!(
+            sources(&view),
+            TemporalFactStore::from_records(
+                view.records.values().map(AsRef::as_ref),
+                &view.chunk_lifecycle
+            )
+            .facts()
+            .iter()
+            .map(|fact| fact.source_doc_id.clone())
+            .collect::<HashSet<_>>()
+        );
+        owner.refresh().unwrap();
+        assert!(owner.temporal_facts.get().is_none());
+    }
+
     /// Allocation regression: publishing must share immutable fact/claim storage.
     /// The mutation assertions also exercise snapshot isolation behavior.
     #[test]
@@ -2324,13 +2332,14 @@ mod tests {
         }
         owner.refresh().unwrap();
         assert!(!owner.semantic_claims().is_empty());
-        owner.temporal_facts = serde_json::from_value::<TemporalFactStore>(serde_json::json!({
-            "facts": [{"fact_id":"fact", "subject":"database", "predicate":"uses",
-                "source_doc_id":"new", "source_chunk_id":"chunk", "source_chunk_version":1,
-                "confidence":1.0, "is_latest":true}]
-        }))
-        .unwrap()
-        .into();
+        owner.temporal_facts = Arc::new(OnceLock::from(
+            serde_json::from_value::<TemporalFactStore>(serde_json::json!({
+                "facts": [{"fact_id":"fact", "subject":"database", "predicate":"uses",
+                    "source_doc_id":"new", "source_chunk_id":"chunk", "source_chunk_version":1,
+                    "confidence":1.0, "is_latest":true}]
+            }))
+            .unwrap(),
+        ));
         let view = owner.published_read_view();
         assert_eq!(
             owner.semantic_claims().as_ptr(),

@@ -23,8 +23,17 @@ Persistent `MemoryService` instances append content-free mutation records to
 `mutations.jsonl` beside `receipts.json`. Entries contain the timestamp,
 operation, owner, request ID when available, and affected memory IDs; they do
 not contain memory text. The journal covers API add, batch add, update, delete,
-supersede, expiry, and provider-hook capture publication. Capture events use an
-action such as `capture:codex`; their request ID field contains the session ID.
+supersede, expiry, pack imports, `enrich_doc` changes, and provider-hook capture
+publication.
+Capture events use an action such as `capture:codex`; their request ID field
+contains the session ID. An `enrich_doc` call is recorded as `supersede` when it
+retires a document, with both document IDs, and as `enrich` otherwise.
+
+Queued adds, pack imports and `enrich_doc` changes are recorded before they are accepted. If
+the record cannot be written, the change is rejected and can be retried.
+`receipts.jsonl` is only a cache of adjudication receipts: a failed append is
+retried with the next receipt, and a missing receipt is rebuilt from the stored
+documents, so it never fails a write.
 it does not require Claude Code, Codex, Gemini CLI, or Antigravity.
 
 ## Run locally
@@ -89,10 +98,14 @@ Use `--single-index` for the non-segmented layout or `--global-index` to query
 every segmented shard. These modes are intended primarily for controlled
 comparisons instead of the default routed segmented layout.
 
-By default, each multi-segment query runs the routed arm only, using the
-coverage-local router. Pass `--fuse-global` to also run the corpus-wide
-all-segments arm and fuse it with the routed arm via reciprocal rank fusion.
-See `docs/benchmark-results.md` for the measured trade-off.
+By default, each multi-segment query runs two arms: the routed arm, using the
+coverage-local router, and a corpus-wide arm that searches every segment. The
+two rankings are merged with reciprocal rank fusion, so a result the router
+missed can still be returned. Search time grows with the number of segments.
+Pass `--no-fuse-global` to run only the routed arm, which is faster but cannot
+return anything outside the routed segments. `--fuse-global` is still accepted
+and has no additional effect. See `docs/benchmark-results.md` for the measured
+trade-off.
 
 The routing strategy is selectable with `--segment-routing <name>`; names match
 the router comparison in `docs/benchmark-results.md`:
@@ -348,6 +361,25 @@ writes to the primary workspace; its `/provider-memory/search` request can
 include an optional `workspace` field. Configure their HTTP connection in each
 provider's plugin configuration file. For remote agents, use a separately
 secured tunnel or proxy.
+
+## Secrets in memories
+
+Membrick removes credentials from a memory before writing it to the journal,
+the store or the index, whichever way it arrives: hooks, MCP tools, HTTP, the
+SDKs or a memory pack. It recognizes:
+
+- private key blocks, JWTs, and keys with a known prefix, such as `ghp_` or
+  `AKIA`
+- `Bearer` and `Basic` authorization values
+- passwords in URLs
+- values assigned to names such as `password`, `token`, `secret` or `api_key`,
+  in text, metadata and filters
+
+Only the value is replaced, with `[REDACTED]`. This is a safety net and not a
+guarantee: a password written without a label cannot be recognized. Project
+files are indexed as they are on disk, so keep secrets out of indexed files or
+exclude those files with `ignore_paths`. Memories stored before version 0.12.0
+are not rewritten; delete any that contain a secret, and replace that secret.
 
 ## Run remotely
 

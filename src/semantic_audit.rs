@@ -9,6 +9,8 @@
 //! (it may be Current or Conflicted — conflict is the conservative correct
 //! outcome, not over-suppression) and every expected-superseded write's
 //! document *is* Superseded (true-positive controls keep the harness honest).
+//! Each case also applies the filter hooks use for automatic context, because
+//! that path leaves out conflicted facts that explicit search still returns.
 
 use crate::memory_api::{memory_document_id, AddRequest, MemoryService, Message, SearchRequest};
 use crate::semantic_relations::SemanticStatus;
@@ -47,6 +49,22 @@ pub struct AuditResult {
 
 const T1: i64 = 1_699_939_200_000; // 2023-11-14
 const T2: i64 = 1_700_025_600_000; // 2023-11-15
+
+/// Writes that search returns but hooks must not inject: two facts disagree and
+/// nothing says which one is current, so the agent has to look them up.
+#[cfg(any(
+    feature = "claude-code",
+    feature = "codex",
+    feature = "gemini-cli",
+    feature = "agy",
+    feature = "muse-code",
+    feature = "openclaw",
+    feature = "roo-runtime"
+))]
+const WITHHELD_FROM_CONTEXT: &[(&str, usize)] = &[
+    ("dateless_conflict_preserved", 0),
+    ("dateless_conflict_preserved", 1),
+];
 
 /// All over-suppression audit cases.
 pub fn all_cases() -> Vec<AuditCase> {
@@ -312,6 +330,49 @@ pub fn run_case(case: &AuditCase, case_idx: usize, batched: bool) -> AuditResult
             failures.push(format!(
                 "write {idx} ('{needle}') should be hidden from search results but appears",
             ));
+        }
+    }
+    // Hooks inject less than search returns. A visible fact may be missing from
+    // automatic context only when this module says so.
+    // Builds without an agent integration have no hooks to check.
+    #[cfg(any(
+        feature = "claude-code",
+        feature = "codex",
+        feature = "gemini-cli",
+        feature = "agy",
+        feature = "muse-code",
+        feature = "openclaw",
+        feature = "roo-runtime"
+    ))]
+    {
+        let hits = service
+            .search_with_filters(
+                case.query,
+                "audit-user",
+                None,
+                10,
+                &Default::default(),
+                None,
+            )
+            .expect("audit context search failed");
+        let context =
+            crate::integrations::mcp_tools::automatic_context_for_hits(&service, case.query, hits);
+        for (idx, write) in case.writes.iter().enumerate() {
+            let injected = context.iter().any(|text| text.contains(write.content));
+            let expected = case.must_be_visible.contains(&idx)
+                && !WITHHELD_FROM_CONTEXT.contains(&(case.name, idx));
+            if (expected && !injected) || (case.must_be_hidden.contains(&idx) && injected) {
+                failures.push(format!(
+                    "write {idx} ('{}') should be {} automatic context",
+                    write.content,
+                    if expected { "in" } else { "left out of" },
+                ));
+            }
+            if WITHHELD_FROM_CONTEXT.contains(&(case.name, idx)) && injected {
+                failures.push(format!(
+                    "write {idx} is injected; remove it from WITHHELD_FROM_CONTEXT"
+                ));
+            }
         }
     }
     AuditResult {

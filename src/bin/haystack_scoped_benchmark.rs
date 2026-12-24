@@ -103,6 +103,11 @@ struct Args {
     #[arg(long, default_value_t = 3)]
     segment_top_n: usize,
 
+    /// Fuse the all-segments arm with the routed arm, as the server does by
+    /// default. Has no effect with `--index-mode single`.
+    #[arg(long, action = ArgAction::SetTrue)]
+    fuse_global: bool,
+
     /// Segment routing strategy to use for segmented comparison modes.
     #[arg(long, value_enum, default_value_t = SegmentRouterArg::TypedEvidenceMultiplicative)]
     segment_router: SegmentRouterArg,
@@ -157,6 +162,8 @@ enum SegmentRouterArg {
     Sparse,
     Kl,
     Local,
+    /// The server's default router.
+    CoverageLocal,
     TypedEvidenceMultiplicative,
 }
 
@@ -166,6 +173,7 @@ impl From<SegmentRouterArg> for SegmentRoutingStrategy {
             SegmentRouterArg::Sparse => SegmentRoutingStrategy::SparseOverlap,
             SegmentRouterArg::Kl => SegmentRoutingStrategy::KlDivergence,
             SegmentRouterArg::Local => SegmentRoutingStrategy::LocalDistinctiveness,
+            SegmentRouterArg::CoverageLocal => SegmentRoutingStrategy::CoverageLocalDistinctiveness,
             SegmentRouterArg::TypedEvidenceMultiplicative => {
                 SegmentRoutingStrategy::TypedEvidenceMultiplicative
             }
@@ -303,6 +311,8 @@ struct TypeMetrics {
 struct BenchmarkReport {
     ner_provider: Tier1NerProvider,
     index_mode: IndexModeArg,
+    segment_top_n: usize,
+    fuse_global: bool,
     freshness_mode: FreshnessModeArg,
     freshness_weight: f32,
     structured_fact_retrieval: bool,
@@ -742,6 +752,7 @@ pub(crate) fn main() -> Result<()> {
         args.text_rerank_lcs,
         args.segment_compare,
         args.segment_top_n,
+        args.fuse_global,
         args.segment_router.into(),
         args.ner_provider.clone(),
         args.index_mode,
@@ -778,6 +789,7 @@ fn run_scoped_benchmark(
     text_rerank_lcs: bool,
     _segment_compare: bool,
     segment_top_n: usize,
+    fuse_global: bool,
     segment_router: SegmentRoutingStrategy,
     ner_provider: Tier1NerProvider,
     index_mode: IndexModeArg,
@@ -865,6 +877,7 @@ fn run_scoped_benchmark(
                 ..FreshnessPolicy::default()
             },
             memory_index_layout,
+            fuse_global_arm: fuse_global,
             ..PipelineOptions::default()
         };
         let mut service = MemoryService::in_memory(options);
@@ -1064,6 +1077,8 @@ fn run_scoped_benchmark(
     Ok(BenchmarkReport {
         ner_provider,
         index_mode,
+        segment_top_n,
+        fuse_global,
         freshness_mode,
         freshness_weight,
         structured_fact_retrieval,

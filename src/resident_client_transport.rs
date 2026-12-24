@@ -187,9 +187,17 @@ pub(crate) fn request_with_transport_safe(
             // call that races its startup. Only a resident that finished
             // starting and still cannot be reached by socket is queue-only.
             if resident_serves_a_queue(&root) && !resident_may_be_starting(&root) {
-                return Err(ClientTransportError::ResidentUnavailable(format!(
-                    "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
-                )));
+                // The resident may have finished starting after the attempt
+                // above. It publishes its endpoint before it announces its
+                // queue, so one more attempt settles it.
+                return match call() {
+                    Err(ClientTransportError::BeforeDispatch(_)) => {
+                        Err(ClientTransportError::ResidentUnavailable(format!(
+                            "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
+                        )))
+                    }
+                    result => result,
+                };
             }
             let marker = starting_path(&root).map_err(|error| {
                 ClientTransportError::BeforeDispatch(format!(
@@ -357,15 +365,31 @@ pub(crate) async fn request_with_transport_async(
             .await
             .unwrap_or(false)
             {
-                // The resident finished starting and still cannot be reached
-                // by socket, so it is queue-only. Not BeforeDispatch: that
-                // would send a POST to the general queue fallback, which may
-                // pick a folder nobody serves. A resident still starting
+                // The resident finished starting. A resident still starting
                 // falls through to the wait below instead of failing the
                 // first call that races its startup.
-                return Err(ClientTransportError::ResidentUnavailable(format!(
-                    "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
-                )));
+                //
+                // The resident may have finished starting after the attempt
+                // above. It publishes its endpoint before it announces its
+                // queue, so one more attempt settles it.
+                return match request_for_memory_client(
+                    &root,
+                    &path,
+                    body.clone(),
+                    method.clone(),
+                    may_mutate,
+                )
+                .await
+                {
+                    // Not BeforeDispatch: that would send a POST to the general
+                    // queue fallback, which may pick a folder nobody serves.
+                    Err(ClientTransportError::BeforeDispatch(_)) => {
+                        Err(ClientTransportError::ResidentUnavailable(format!(
+                            "{SERVED_ONLY_BY_QUEUE}; initial transport error: {first_error}"
+                        )))
+                    }
+                    result => result,
+                };
             }
             let startup_root = root.clone();
             let startup_executable = executable.clone();

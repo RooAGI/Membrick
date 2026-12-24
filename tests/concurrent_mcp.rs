@@ -57,7 +57,7 @@ fn session_end_stops_only_ended_codex_adapter_without_stdin_eof() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = short_temp_root().join(format!("mb-end-{}", nonce % 1_000_000_000));
+    let root = short_temp_root().join(format!("mb-end-{}-{}", std::process::id(), nonce % 1_000_000));
     fs::create_dir_all(&root).unwrap();
     install_test_project(&root);
     let executable = env!("CARGO_BIN_EXE_membrick");
@@ -163,7 +163,7 @@ fn concurrent_codex_mcp_clients_initialize_and_open_shared_index() {
     let root = std::env::current_dir()
         .expect("test directory should be available")
         .join("target")
-        .join(format!("concurrent-mcp-{nonce}"));
+        .join(format!("concurrent-mcp-{}-{nonce}", std::process::id()));
     fs::create_dir_all(&root).expect("temporary project should be created");
     install_test_project(&root);
     fs::write(root.join("README.md"), "shared MCP startup test\n")
@@ -271,7 +271,7 @@ fn concurrent_codex_mcp_clients_share_one_resident_workspace_owner() {
         .duration_since(UNIX_EPOCH)
         .expect("clock should be valid")
         .as_nanos();
-    let temp = short_temp_root().join(format!("mbr-{}", nonce % 1_000_000_000));
+    let temp = short_temp_root().join(format!("mbr-{}-{}", std::process::id(), nonce % 1_000_000));
     let root = temp.join("project");
     fs::create_dir_all(&root).expect("temporary project should be created");
     install_test_project(&root);
@@ -394,7 +394,7 @@ fn concurrent_codex_lifecycle_hooks_record_all_events() {
     let root = std::env::current_dir()
         .expect("test directory should be available")
         .join("target")
-        .join(format!("concurrent-hook-recording-{nonce}"));
+        .join(format!("concurrent-hook-recording-{}-{nonce}", std::process::id()));
     fs::create_dir_all(&root).expect("temporary project should be created");
     install_test_project(&root);
     let session_root = root.join(".membrick").join("codex-sessions");

@@ -201,8 +201,8 @@ Codex app keeps that daemon, and its adapters, running by design. See the
 [Codex hook lifecycle](https://learn.chatgpt.com/docs/hooks#sessionend) for when
 Codex emits this event.
 
-Published read views share immutable temporal facts and semantic relationships
-with the writer through copy-on-write ownership. Segmented stores keep search
+Published read views share immutable semantic relationships with the writer
+through copy-on-write ownership. Segmented stores keep search
 postings in their segments instead of retaining a second corpus-wide posting
 aggregate. Compatibility exports build the global aggregate only on demand.
 Prepared checkpoints stream records through a compressed buffer, then stream

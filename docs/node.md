@@ -13,7 +13,7 @@ npm install membrick
 ```
 
 The package supports Node.js 18 and newer. Prebuilt packages are provided for
-macOS arm64/x64, Linux arm64/x64 with glibc, and Windows x64.
+macOS arm64/x64, Linux arm64/x64 with glibc 2.35 or newer, and Windows x64.
 
 The package also installs the `membrick` CLI for the supported platform. For
 example, install it globally and connect a project to Codex:

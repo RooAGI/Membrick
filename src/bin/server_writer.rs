@@ -169,13 +169,7 @@ fn publish_owner(
     schedules: &mut [StoreSchedule; 2],
     targets: &[MemoryStore],
 ) -> anyhow::Result<()> {
-    let previous = {
-        let current = published
-            .read()
-            .map_err(|_| anyhow::anyhow!("published view poisoned"))?;
-        Arc::clone(&current)
-    };
-    let mut view = owner.published_read_view_with_previous(Some(&previous))?;
+    let mut view = owner.published_read_view()?;
     *generation = generation.saturating_add(1);
     view.set_published_generation(*generation);
     publish_view(published, view)?;
@@ -884,9 +878,13 @@ impl StagedWriter {
     /// become searchable on the next background publication.
     pub(super) async fn upsert_documents(
         &self,
-        documents: Vec<crate::SourceDocument>,
+        mut documents: Vec<crate::SourceDocument>,
         audit: Option<CaptureAudit>,
     ) -> Result<(), StatusCode> {
+        // Callers supply these; scanned project files use ReplaceWorkspace.
+        documents
+            .iter_mut()
+            .for_each(crate::secret_redaction::redact_document);
         let (reply, receive) = oneshot::channel();
         self.send(Command::Upsert(documents, audit, reply))?;
         receive
@@ -899,8 +897,11 @@ impl StagedWriter {
         &self,
         key: String,
         value: String,
-        documents: Vec<crate::SourceDocument>,
+        mut documents: Vec<crate::SourceDocument>,
     ) -> Result<(), StatusCode> {
+        documents
+            .iter_mut()
+            .for_each(crate::secret_redaction::redact_document);
         let (reply, receive) = oneshot::channel();
         self.send(Command::ReplaceGroup(key, value, documents, reply))?;
         receive
@@ -917,9 +918,12 @@ impl StagedWriter {
     }
     pub(super) fn upsert_documents_blocking_with_audit(
         &self,
-        documents: Vec<crate::SourceDocument>,
+        mut documents: Vec<crate::SourceDocument>,
         audit: Option<CaptureAudit>,
     ) -> anyhow::Result<()> {
+        documents
+            .iter_mut()
+            .for_each(crate::secret_redaction::redact_document);
         let (reply, receive) = oneshot::channel();
         self.sender
             .try_send(Command::Upsert(documents, audit, reply))

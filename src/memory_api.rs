@@ -80,6 +80,16 @@ fn is_workspace_source_document(document: &SourceDocument) -> bool {
         && crate::adapters::is_indexed_source_path(Path::new(&document.source))
 }
 
+/// Remove credentials from a memory document. Project files are indexed as
+/// they are on disk, and extension records are state their owner reads back.
+fn redact_memory_document(document: &mut SourceDocument) {
+    let extension_record =
+        document.filters.get("doc_kind").map(String::as_str) == Some("extension_document");
+    if !extension_record && !is_workspace_source_document(document) {
+        crate::secret_redaction::redact_document(document);
+    }
+}
+
 fn workspace_documents_equal(left: &SourceDocument, right: &SourceDocument) -> bool {
     left.doc_id == right.doc_id
         && left.source == right.source
@@ -144,6 +154,21 @@ impl AddRequestWithMetadata {
             links: Vec::new(),
             filters: BTreeMap::new(),
         }
+    }
+
+    /// Remove credentials before the request is fingerprinted, journaled or
+    /// stored. The result is stable, so replaying a journaled request gives
+    /// the same fingerprint.
+    pub(crate) fn redact_secrets(&mut self) {
+        use crate::secret_redaction as redaction;
+        for message in &mut self.request.messages {
+            redaction::redact_in_place(&mut message.content);
+        }
+        for (name, value) in &mut self.metadata {
+            redaction::redact_json(name, value);
+        }
+        self.links.iter_mut().for_each(redaction::redact_in_place);
+        redaction::redact_named_strings(&mut self.filters);
     }
 }
 
@@ -805,7 +830,7 @@ impl MemoryService {
 
     /// Append a content-free durable event for a memory API mutation. This
     /// journal records identifiers and operation metadata, never memory text.
-    fn append_mutation_audit(
+    pub(crate) fn append_mutation_audit(
         &self,
         action: &str,
         user_id: &str,
@@ -1076,6 +1101,13 @@ impl MemoryService {
         doc_id: &str,
     ) -> crate::semantic_relations::DocumentSemanticState {
         self.store.semantic_document_state(doc_id)
+    }
+
+    pub(crate) fn indexed_claims_for(
+        &self,
+        doc_id: &str,
+    ) -> impl Iterator<Item = &crate::semantic_relations::SemanticClaim> {
+        self.store.indexed_claims_for(doc_id)
     }
 
     /// Claim states preserve independently current and superseded facts within
@@ -1475,8 +1507,9 @@ impl MemoryService {
 
     fn add_unpublished_with_context(
         &mut self,
-        context: AddRequestContext,
+        mut context: AddRequestContext,
     ) -> anyhow::Result<(AddResponse, Vec<String>)> {
+        context.request.redact_secrets();
         let omitted_session = context.session_id_was_omitted;
         let AddRequestWithMetadata {
             mut request,
@@ -1699,22 +1732,6 @@ impl MemoryService {
         workspace: Self,
         provider_memory: Option<Self>,
     ) -> anyhow::Result<Self> {
-        Self::compose_segmented_inner(workspace, provider_memory, None)
-    }
-
-    pub(crate) fn compose_segmented_read_view_with_previous(
-        workspace: Self,
-        provider_memory: Option<Self>,
-        previous: crate::IndexStore,
-    ) -> anyhow::Result<Self> {
-        Self::compose_segmented_inner(workspace, provider_memory, Some(previous))
-    }
-
-    fn compose_segmented_inner(
-        workspace: Self,
-        provider_memory: Option<Self>,
-        previous: Option<crate::IndexStore>,
-    ) -> anyhow::Result<Self> {
         let provider_generation = provider_memory
             .as_ref()
             .map(|service| service.store.inspection().snapshot_revision)
@@ -1757,17 +1774,10 @@ impl MemoryService {
                     .map(|(k, v)| (k.clone(), v.clone())),
             );
         }
-        let composed = match previous {
-            Some(previous) => crate::IndexStore::compose_segmented_read_view_with_previous(
-                workspace.store,
-                provider_memory.map(|service| service.store),
-                previous,
-            )?,
-            None => crate::IndexStore::compose_segmented_read_view(
-                workspace.store,
-                provider_memory.map(|service| service.store),
-            )?,
-        };
+        let composed = crate::IndexStore::compose_segmented_read_view(
+            workspace.store,
+            provider_memory.map(|service| service.store),
+        )?;
         let mut composed = composed;
         composed.set_published_generation(provider_generation);
         crate::preload_lexical_store();
@@ -1872,7 +1882,10 @@ impl MemoryService {
     /// publish the changed search view with [`MemoryService::refresh_index`];
     /// durable resident mutations use the service's staged writer path. Agent
     /// adapters must not mutate `IndexStore` directly.
-    pub fn upsert(&mut self, document: crate::SourceDocument) {
+    ///
+    /// Credentials are removed from memory documents; see
+    /// `crate::secret_redaction`.
+    pub fn upsert(&mut self, mut document: crate::SourceDocument) {
         // Raw transcript observations duplicate the bounded turn document
         // produced by the same capture. They remain available in the provider
         // transcript, but must never consume semantic, lexical, or segment
@@ -1880,6 +1893,7 @@ impl MemoryService {
         if is_session_observation(&document) {
             return;
         }
+        redact_memory_document(&mut document);
         self.has_expiring_documents |= document.filters.contains_key("expires_at_ms");
         self.queue_key_phrase_enrichment(std::slice::from_ref(&document));
         self.store.upsert(document)

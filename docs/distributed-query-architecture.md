@@ -66,6 +66,11 @@ The following are correctness requirements, not implementation preferences:
                   session/group aggregation -> top K
 ```
 
+By default the coordinator runs this path twice: once over the routed segments
+and once over every segment. It merges the two rankings with reciprocal rank
+fusion, so a segment the router missed can still contribute. The server's
+`--no-fuse-global` flag keeps only the routed pass.
+
 `SegmentedMemoryIndex` owns the segment collection, `SegmentCorpusStats`, and
 the cached BM25 provider for one generation. Its generation is the publishing
 `IndexStore` revision, exposed in query diagnostics so callers can correlate
@@ -169,8 +174,8 @@ negotiation belong to the transport layer.
 The resident publishes either a single-index or segmented snapshot. Segmented
 queries route to a configured set of segments, execute in bounded local batches,
 and merge candidates using the same snapshot's global BM25 statistics. The
-default production pipeline starts with five routed segments; adaptive
-expansion and the global comparison arm are configurable. Diagnostics expose
+default production pipeline merges five routed segments with a search of every
+segment; adaptive expansion and that merge are configurable. Diagnostics expose
 selected and executed segments, generation, coverage, and completeness.
 
 For retrieval quality and latency numbers, use the dated tables in the

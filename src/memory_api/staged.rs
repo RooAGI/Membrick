@@ -50,23 +50,9 @@ pub struct StagedAddResponse {
 
 impl MemoryService {
     pub(crate) fn published_read_view(&self) -> anyhow::Result<Self> {
-        self.published_read_view_with_previous(None)
-    }
-
-    pub(crate) fn published_read_view_with_previous(
-        &self,
-        previous: Option<&Self>,
-    ) -> anyhow::Result<Self> {
         let provider_view = self.read_view_with_store(self.store.published_read_view());
         if let Some(workspace) = &self.workspace_store {
             let workspace_view = workspace.published_read_view()?;
-            if let Some(previous) = previous {
-                return Self::compose_segmented_read_view_with_previous(
-                    workspace_view,
-                    Some(provider_view),
-                    previous.store.published_read_view(),
-                );
-            }
             return Self::compose_segmented(workspace_view, Some(provider_view));
         }
         Ok(provider_view)
@@ -404,7 +390,10 @@ impl MemoryService {
         anyhow::ensure!(!requests.is_empty(), "requests must not be empty");
         let mut fingerprints = HashMap::new();
         let mut new_requests = Vec::new();
+        let mut new_memory_ids = Vec::new();
         for wrapped in &mut requests {
+            // Before the journal, so a credential never reaches the disk.
+            wrapped.request.redact_secrets();
             let extras = AddExtras {
                 seq: wrapped.request.seq,
                 links: &wrapped.request.links,
@@ -424,7 +413,25 @@ impl MemoryService {
                 }
             } else if !documents.is_empty() {
                 new_requests.push(wrapped.request.clone());
+                new_memory_ids.push(
+                    documents
+                        .into_iter()
+                        .map(|document| document.doc_id)
+                        .collect::<Vec<_>>(),
+                );
             }
+        }
+        // Record the mutation first: a failed audit append then rejects the
+        // write before anything is accepted, and a retry starts clean. If the
+        // journal append below fails instead, the log lists an add that was
+        // reported as failed, which is safer than a missing record.
+        for (request, memory_ids) in new_requests.iter().zip(&new_memory_ids) {
+            self.append_mutation_audit(
+                "add",
+                &request.request.user_id,
+                Some(&request.request.request_id),
+                memory_ids,
+            )?;
         }
         if !new_requests.is_empty() {
             self.append_journal_entry(&serde_json::to_vec(&JournalAddWithMetadata {
@@ -460,11 +467,14 @@ impl MemoryService {
     /// service without a journal (in-memory or workspace-derived stores).
     pub(crate) fn stage_upsert_batch(
         &mut self,
-        documents: Vec<crate::SourceDocument>,
+        mut documents: Vec<crate::SourceDocument>,
     ) -> anyhow::Result<bool> {
         if documents.is_empty() {
             return Ok(self.staged_journal_path().is_some());
         }
+        documents
+            .iter_mut()
+            .for_each(super::redact_memory_document);
         let durable = self.staged_journal_path().is_some();
         if durable {
             self.append_journal_entry(&serde_json::to_vec(&JournalUpsert { upsert: &documents })?)?;
@@ -755,6 +765,40 @@ mod tests {
     }
 
     #[test]
+    fn staged_adds_are_audited_once_and_rejected_when_the_audit_log_fails() {
+        let path = root();
+        let mut service = MemoryService::at_path(&path, options()).unwrap();
+        let log = path.join("mutations.jsonl");
+        std::fs::create_dir(&log).unwrap();
+        assert!(service.stage_add(request("r1")).is_err());
+        assert_eq!(service.pending_document_count(), 0);
+        assert!(!path.join("pending-adds.jsonl").exists());
+
+        std::fs::remove_dir(&log).unwrap();
+        service.stage_add(request("r1")).unwrap();
+        service.stage_add(request("r1")).unwrap();
+        // Replaying the journal after a crash must not log the add again.
+        drop(service);
+        drop(MemoryService::at_path(&path, options()).unwrap());
+
+        let text = std::fs::read_to_string(&log).unwrap();
+        let records = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(records.len(), 1, "{text}");
+        assert_eq!(records[0]["action"], "add");
+        assert_eq!(records[0]["user_id"], "alice");
+        assert_eq!(records[0]["request_id"], "r1");
+        assert_eq!(
+            records[0]["memory_ids"][0],
+            super::super::memory_document_id("alice", "r1", 0)
+        );
+        assert!(!text.contains("quartz"));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn checkpoint_keeps_journal_suffix_for_writes_accepted_during_build() {
         let path = root();
         let mut service = MemoryService::at_path(&path, options()).unwrap();
@@ -900,6 +944,77 @@ mod tests {
             key_phrase_extraction_hash: String::new(),
         }
     }
+    fn files_containing(root: &std::path::Path, needle: &[u8]) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files_containing(&path, needle));
+            } else if std::fs::read(&path)
+                .unwrap()
+                .windows(needle.len())
+                .any(|window| window == needle)
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn credentials_never_reach_the_journal_or_the_store() {
+        let path = root();
+        let secret = "hunter2hunter2";
+        let mut add = request("deploy");
+        add.messages[0].content = format!("quartz deploy uses password={secret} on db.test");
+        let add = AddRequestWithMetadata::new(
+            add,
+            [("api_key".to_string(), serde_json::json!(secret))].into(),
+        );
+        let mut document = capture("c1");
+        document.content = format!("quartz login password={secret}").into();
+        let mut project_file = capture("docs/setup.md");
+        project_file.source = project_file.doc_id.clone();
+        project_file.content = "quartz sample password=example99".into();
+
+        let mut service = MemoryService::at_path(&path, options()).unwrap();
+        service.stage_add_with_metadata(add.clone()).unwrap();
+        service.stage_upsert_batch(vec![document]).unwrap();
+        assert_eq!(
+            files_containing(&path, secret.as_bytes()),
+            Vec::<std::path::PathBuf>::new(),
+            "before publication"
+        );
+        // Replays the journal, then writes the index.
+        drop(service);
+        let mut service = MemoryService::at_path(&path, options()).unwrap();
+        service.flush().unwrap();
+        assert_eq!(
+            files_containing(&path, secret.as_bytes()),
+            Vec::<std::path::PathBuf>::new(),
+            "after publication"
+        );
+        // A retry of the original request is still the same request.
+        service.stage_add_with_metadata(add).unwrap();
+        let contents = service
+            .source_documents()
+            .iter()
+            .map(|document| document.content.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(contents.len(), 2, "{contents:?}");
+        assert!(contents
+            .iter()
+            .any(|text| text.contains("password=[REDACTED] on db.test")));
+        // Project files are indexed exactly as they are on disk.
+        service.upsert(project_file);
+        assert!(service
+            .source_documents()
+            .iter()
+            .any(|document| &*document.content == "quartz sample password=example99"));
+        drop(service);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
     #[test]
     fn staged_upsert_is_durable_before_publication_and_survives_restart() {
         let path = root();

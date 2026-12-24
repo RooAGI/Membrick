@@ -111,16 +111,12 @@ any-hit Recall@5 / @10 / @20 **96.6% / 98.8% / 100.0%**, MRR **88.85%**,
 NDCG@10 **87.91%**, mean search **3.48 ms**.
 [Details](docs/benchmark-results.md)
 
-LoCoMo agentic evaluation, 1,540 questions, reader and judge both Muse, up to
-5 search rounds: **78.5%** overall (single-hop 86.4%, multi-hop 60.6%,
-temporal 80.7%, open-domain 54.2%). Not directly comparable to Letta's 74.0%
-or Mem0's 92.5%, which use different readers, judges, and protocols. BEAM has
-not been run. [Details](docs/benchmark-results.md)
-
-Retrieval cost, same 1,540 questions, k=3: about **1,196 tokens per search**
-(chars/4 estimate; median 1,198, p95 1,647), about 6,948 per question at ~5.8
-searches each. Mem0 reports ~6,956 tokens per query on LoCoMo, so per search
-we run ~6x lighter; per question it comes out about even.
+LoCoMo session retrieval, 1,536 questions, 2026-12-23, server default search:
+any-hit Recall@5 / @10 / @20 **84.0% / 94.3% / 99.0%**. This measures whether
+search finds the right session, not whether an agent answers correctly, so it is
+not comparable to the answer scores other projects publish. BEAM has not been
+run. [Details](docs/benchmark-results.md#query-modes-fused-by-default) ·
+[Per-question results](comparison/results/session-recall-locomo-longmemeval-2026-12-23.json)
 
 Token savings, same `routing-decision-supersession` scenario, diagnostics not
 guarantees: Claude, 3 runs per setup, fresh input tokens 128 → 32 (-75.0%),
@@ -173,7 +169,7 @@ See the [HTTP server guide](docs/server.md) and
 
 ## Project status
 
-Current release: **v0.10.1**, published on
+Current release: **v0.12.0**, published on
 [crates.io](https://crates.io/crates/membrick),
 [npm](https://www.npmjs.com/package/membrick), and
 [PyPI](https://pypi.org/project/membrick/). Apache-2.0.

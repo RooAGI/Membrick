@@ -71,6 +71,16 @@ listed in the [Search API reference](api/search.md).
 - `scope` separates conversation state from the owner ID. It does not grant
   access to another owner's memories.
 
+## How results are found
+
+Membrick groups memories into segments, usually one per session. A search
+ranks the five most promising segments, ranks every segment as well, and
+merges the two rankings. A memory can be found even when its session did not
+look like the best match. On a project with many segments, start the server
+with `--no-fuse-global` to search only the five chosen segments: it is faster
+but can miss memories. See the [server guide](server.md) for the trade-off and
+[benchmark results](benchmark-results.md) for the measurements.
+
 ## Read the results
 
 Each hit includes its content, a relative relevance score, and available source

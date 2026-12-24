@@ -404,22 +404,47 @@ any@5, routed-only → fused:
 | gated coverage-local | .9280 | .9340 | +3 |
 | gated coverage-team | .9360 | .9380 | +1 |
 
-With a strong router, the global arm rescues almost nothing while costing most
-of the query latency. This motivated making fusion configurable (see below).
+With a strong router, the global arm rescues almost nothing within the top 5
+while costing most of the query latency. This motivated making fusion
+configurable. The comparison above stops at the top 5, so it does not show the
+loss beyond that point (see below).
 
-## Query modes: routed-only by default
+## Query modes: fused by default
 
-`PipelineOptions.fuse_global_arm` (default `false`) controls whether the
-corpus-wide arm runs. The server exposes it as `--fuse-global`:
+`fuse_global_arm` controls whether the corpus-wide arm runs. It is on in
+`default_production_pipeline_options()` and in the server:
 
-- **Routed-only mode** (default): routed arm alone, using the gated
-  coverage-local router. Measures .9280 any@5 at ~9ms per query on the full
-  500-question set.
-- **Fused mode** (`--fuse-global`): routed arm + all-segments arm via RRF.
-  Best recall with weak routers; ~70ms per query. With gated coverage-local
-  the lift is only +3 questions out of 500, so fusion is opt-in.
+- **Fused mode** (default): routed arm + all-segments arm via RRF.
+- **Routed-only mode** (`--no-fuse-global`): routed arm alone. Faster, but a
+  search returns results from at most five segments, so asking for 10 or 20
+  sessions finds no more than asking for five.
+
+Any-hit session recall measured on 2026-12-23 with the server's default
+coverage-local router, five routed segments, and the heuristic backend:
+
+| Dataset | Mode | @5 | @10 | @20 | MRR |
+|---|---|---:|---:|---:|---:|
+| LoCoMo, conversations 1, 3, 5, 7, 9 (786 questions) | Routed-only | 82.8% | 82.8% | 82.8% | 67.4% |
+| | Fused | 84.1% | **94.7%** | **99.5%** | 69.8% |
+| LoCoMo, conversations 2, 4, 6, 8, 10 (750 questions) | Routed-only | 83.5% | 83.5% | 83.5% | 67.0% |
+| | Fused | 83.9% | **94.0%** | **98.4%** | 68.7% |
+| LongMemEval-S (500 questions) | Routed-only | 94.6% | 94.6% | 94.6% | 88.2% |
+| | Fused | 95.4% | **99.0%** | **99.8%** | 89.3% |
+
+LoCoMo was converted to the LongMemEval input format so both datasets run
+through `haystack_scoped_benchmark` and `MemoryService`. Adversarial questions
+and four questions without usable evidence pointers are excluded. The fused
+arm's cost grows with the number of segments: on a real project store with 627
+segments, 40 searches over HTTP had a median of 119 ms fused and 35 ms
+routed-only.
+
+Per-question results are in
+[`session-recall-locomo-longmemeval-2026-12-23.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-23.json).
 
 ## LoCoMo agentic evaluation
+
+The per-question output of this run was not published, so these numbers cannot
+be checked independently.
 
 A 150-question agentic-reader evaluation on the LoCoMo dataset, replicating
 Letta's published methodology: the reader (`gpt-5.6-luna`) must start with

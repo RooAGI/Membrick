@@ -90,10 +90,13 @@ struct Args {
     /// Query every segmented shard (global segmented comparison mode).
     #[arg(long)]
     global_index: bool,
-    /// Fuse the corpus-wide global arm with the routed arm
-    /// (higher recall, higher latency; off by default).
-    #[arg(long)]
+    /// Fuse the corpus-wide global arm with the routed arm. This is the
+    /// default; the flag is accepted so existing launch commands keep working.
+    #[arg(long, conflicts_with = "no_fuse_global")]
     fuse_global: bool,
+    /// Search only the routed segments (lower latency, lower recall).
+    #[arg(long)]
+    no_fuse_global: bool,
     /// Disable the two-stage conversational rerank for session follow-ups.
     #[arg(long)]
     no_conversational_rerank: bool,
@@ -865,7 +868,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
         args.adaptive_segment_max_n,
         args.single_index,
         args.global_index,
-        args.fuse_global,
+        !args.no_fuse_global,
         !args.no_conversational_rerank,
         args.segment_routing.strategy(),
     );
@@ -1610,7 +1613,9 @@ fn memory_pipeline_options(
     };
     PipelineOptions {
         memory_index_layout: layout,
-        fuse_global_arm: fuse_global,
+        // `--global-index` already queries every segment, so a second
+        // all-segments pass would only add latency.
+        fuse_global_arm: fuse_global && !global_index,
         conversational_rerank,
 
         ..default_production_pipeline_options()
@@ -1755,10 +1760,9 @@ async fn authorize(
                     .into_response()
             }
         };
-        // JWT currently establishes a user identity only. Until the server
-        // defines and validates an administrative role, JWT identities must
-        // not read workspace-wide operational telemetry.
-        if is_workspace_operation_path(path) {
+        // This JWT establishes a user identity only, with no role, so it opens
+        // nothing beyond the routes that act as that user.
+        if !is_user_memory_path(path) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({"detail":"workspace operations require server-token authentication"})),
@@ -1785,6 +1789,25 @@ async fn authorize(
         }
     }
     next.run(request).await
+}
+
+/// Memory routes that act only as the signed-in user. Everything that is not
+/// listed here is closed to users, so a new route starts closed.
+fn is_user_memory_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/add"
+            | "/add/batch"
+            | "/flush"
+            | "/search"
+            | "/search/review"
+            | "/delete"
+            | "/supersede"
+            | "/expire"
+            | "/v1/memories"
+            | "/provider-memory/add/batch"
+            | "/provider-memory/search"
+    ) || path.starts_with("/v1/memories/")
 }
 
 fn is_workspace_operation_path(path: &str) -> bool {
@@ -1823,6 +1846,7 @@ fn is_workspace_telemetry_path(path: &str) -> bool {
         "/api/events"
             | "/api/captures"
             | "/api/integrations"
+            | "/api/mcp-search-response"
             | "/api/sessions"
             | "/api/status"
             | "/api/timeseries"
@@ -3603,6 +3627,8 @@ mod tests {
                 "/api/events",
                 "/api/sessions/victim/events",
                 "/api/integrations",
+                "/api/mcp-search-response?search_id=victim",
+                "/api/not-a-route",
                 "/api/sessions",
                 "/api/status",
                 "/api/timeseries",
@@ -4569,6 +4595,31 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn global_fusion_is_on_unless_disabled_or_already_global() {
+        let fused = |flags: &[&str]| {
+            let args =
+                Args::try_parse_from(std::iter::once("membrick-server").chain(flags.to_vec()))
+                    .unwrap();
+            memory_pipeline_options(
+                args.adaptive_segment_max_n,
+                args.single_index,
+                args.global_index,
+                !args.no_fuse_global,
+                !args.no_conversational_rerank,
+                args.segment_routing.strategy(),
+            )
+            .fuse_global_arm
+        };
+        assert!(fused(&[]));
+        assert!(fused(&["--fuse-global"]));
+        assert!(!fused(&["--no-fuse-global"]));
+        assert!(!fused(&["--global-index"]));
+        assert!(
+            Args::try_parse_from(["membrick-server", "--fuse-global", "--no-fuse-global"]).is_err()
+        );
     }
 
     #[test]

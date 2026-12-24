@@ -9,7 +9,7 @@ on:
       release_tag:
         description: Release tag to publish
         required: true
-        default: v0.11.0
+        default: v0.12.0
         type: string
 
 permissions:
@@ -35,14 +35,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Linux programs need at least the glibc they were built with, so
+          # build on the oldest runner. 22.04 has glibc 2.35.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
           # Native ARM runner: cross-compiling this leg in maturin-action's
           # Docker image fails in ring's build (the cross assembler is
           # invoked without -march=armv8-a, so __ARM_ARCH is undefined and
           # ring's pregenerated ARM assembly does not compile). Building
           # natively on ARM avoids the cross toolchain entirely.
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
           - os: macos-15-intel
             target: x86_64-apple-darwin

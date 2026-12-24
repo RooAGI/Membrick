@@ -418,6 +418,9 @@ impl LexiconTrie {
         self.nodes.get(cur)?.value
     }
 
+    /// Up to `limit` entries that start with `prefix`, shortest first and
+    /// alphabetical within a length. Child maps are hashed, so walking them
+    /// directly would pick a different completion in every process.
     pub(crate) fn prefix_ids(&self, prefix: &str, limit: usize) -> Vec<u32> {
         let mut cur = 0usize;
         for ch in prefix.chars() {
@@ -432,17 +435,21 @@ impl LexiconTrie {
             cur = next;
         }
         let mut out = Vec::new();
-        let mut stack = vec![cur];
-        while let Some(idx) = stack.pop() {
+        let mut queue = std::collections::VecDeque::from([cur]);
+        while let Some(idx) = queue.pop_front() {
             if let Some(v) = self.nodes[idx].value {
                 out.push(v);
                 if out.len() >= limit {
                     break;
                 }
             }
-            for next in self.nodes[idx].children.values() {
-                stack.push(*next);
-            }
+            let mut children = self.nodes[idx]
+                .children
+                .iter()
+                .map(|(ch, next)| (*ch, *next))
+                .collect::<Vec<_>>();
+            children.sort_unstable();
+            queue.extend(children.into_iter().map(|(_, next)| next));
         }
         out
     }

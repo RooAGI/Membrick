@@ -105,17 +105,6 @@ impl MemoryService {
                 request.reference_date.as_deref(),
                 &allowed,
             )?
-        } else if self.requires_visibility_allow_list() {
-            let allowed_doc_ids = self.visible_doc_ids_matching(&filters);
-            self.search_with_filters_restricted(
-                &request.query,
-                &scope,
-                request.session_id.as_deref(),
-                request.top_k,
-                &filters,
-                request.reference_date.as_deref(),
-                &allowed_doc_ids,
-            )?
         } else {
             self.search_with_filters(
                 &request.query,
@@ -170,17 +159,6 @@ impl MemoryService {
                 request.reference_date.as_deref(),
                 Some(&allowed),
             )?
-        } else if self.requires_visibility_allow_list() {
-            let allowed_doc_ids = self.visible_doc_ids_matching(&filters);
-            self.search_with_filters_cached_and_allowed_doc_ids(
-                &request.query,
-                &scope,
-                request.session_id.as_deref(),
-                request.top_k,
-                &filters,
-                request.reference_date.as_deref(),
-                Some(&allowed_doc_ids),
-            )?
         } else {
             self.search_with_filters_cached(
                 &request.query,
@@ -214,7 +192,7 @@ impl MemoryService {
             .collect()
     }
 
-    pub(super) fn is_visible(&self, doc: &SourceDocument) -> bool {
+    pub(crate) fn is_visible(&self, doc: &SourceDocument) -> bool {
         let not_superseded = doc
             .filters
             .get(USER_FILTER)
@@ -305,27 +283,14 @@ impl MemoryService {
         // usually a no-op once every document carries its extraction stamp.
         self.backfill_key_phrases();
         self.flush()?;
-        if self.requires_visibility_allow_list() {
-            let allowed_doc_ids = self.visible_doc_ids_matching(filters);
-            self.search_with_filters_cached_and_allowed_doc_ids_and_comparison_operands(
-                query,
-                scope,
-                session_id,
-                top_k,
-                filters,
-                reference_date,
-                Some(&allowed_doc_ids),
-            )
-        } else {
-            self.search_with_filters_cached_and_comparison_operands(
-                query,
-                scope,
-                session_id,
-                top_k,
-                filters,
-                reference_date,
-            )
-        }
+        self.search_with_filters_cached_and_comparison_operands(
+            query,
+            scope,
+            session_id,
+            top_k,
+            filters,
+            reference_date,
+        )
     }
 
     fn search_with_filters_restricted(
@@ -602,6 +567,12 @@ impl MemoryService {
         reference_date: Option<&str>,
         additional_allowed_doc_ids: Option<&HashSet<String>>,
     ) -> anyhow::Result<(Vec<crate::SearchResult>, Vec<String>)> {
+        // A caller's own list already leaves out hidden memories. Every other
+        // search gets that here, whichever wrapper it came through.
+        let visible = (additional_allowed_doc_ids.is_none()
+            && self.requires_visibility_allow_list())
+        .then(|| self.visible_doc_ids_matching(filters));
+        let additional_allowed_doc_ids = additional_allowed_doc_ids.or(visible.as_ref());
         // Prepare the question once. Session follow-ups must be resolved from
         // the raw question before PreparedQuery derives its analysis and
         // augmented lexical search text.

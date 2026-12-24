@@ -373,7 +373,12 @@ pub fn export_pack(
     output: &Path,
 ) -> Result<PackExportReport> {
     validate_pack_name(&options.name)?;
-    let documents = select_pack_documents(service, &options.scope);
+    let mut documents = select_pack_documents(service, &options.scope);
+    // Packs are made to be shared, and the store can hold memories written
+    // before credentials were removed on every write.
+    documents
+        .iter_mut()
+        .for_each(crate::secret_redaction::redact_document);
     anyhow::ensure!(
         !documents.is_empty(),
         "no documents match pack scope {}; nothing to export",
@@ -686,6 +691,7 @@ pub fn import_pack(service: &mut MemoryService, path: &Path) -> Result<PackImpor
 
     let mut imported = Vec::with_capacity(documents.len());
     for mut document in documents {
+        crate::secret_redaction::redact_document(&mut document);
         let original_id = document.doc_id.clone();
         document.doc_id = imported_doc_id(&manifest.name, &original_id);
         // Links and supersession that point inside the pack follow the
@@ -757,7 +763,22 @@ pub fn import_pack(service: &mut MemoryService, path: &Path) -> Result<PackImpor
 
     let added = pack_ids.difference(&previous_ids).count();
     let updated = pack_ids.intersection(&previous_ids).count();
-    let removed = previous_ids.difference(&pack_ids).count();
+    let removed_ids = previous_ids
+        .difference(&pack_ids)
+        .cloned()
+        .collect::<Vec<_>>();
+    let removed = removed_ids.len();
+    // Recorded before the write, like other mutations: an import that cannot
+    // be logged is not applied.
+    let imported_ids = imported
+        .iter()
+        .map(|document| document.doc_id.clone())
+        .collect::<Vec<_>>();
+    let action = format!("import_pack:{}", manifest.name);
+    service.append_mutation_audit(&action, crate::MCP_MEMORY_USER_ID, None, &imported_ids)?;
+    if !removed_ids.is_empty() {
+        service.append_mutation_audit("delete", crate::MCP_MEMORY_USER_ID, None, &removed_ids)?;
+    }
     // Replace the whole pack group atomically: documents the new pack
     // dropped are removed, the rest upsert under stable namespaced ids.
     service.replace_source_group("pack_name", &manifest.name, imported)?;
@@ -1249,6 +1270,29 @@ mod tests {
     }
 
     #[test]
+    fn packs_neither_carry_nor_import_credentials() {
+        let dir = temp_dir("secrets");
+        let pack_dir = dir.join("pack");
+        let mut source = service();
+        add(&mut source, "req-1", "s1", "Deploy notes PLACEHOLDER end.");
+        let options = PackExportOptions::new("deploy", PackScope::All);
+        export_pack(&source, &options, &pack_dir).unwrap();
+        // A pack from someone else, with a credential in it.
+        let documents = pack_dir.join(PACK_DOCUMENTS_FILE);
+        let text = fs::read_to_string(&documents)
+            .unwrap()
+            .replace("PLACEHOLDER", "password=hunter2hunter2");
+        fs::write(&documents, text).unwrap();
+
+        let mut target = service();
+        import_pack(&mut target, &pack_dir).unwrap();
+        let stored = target.source_documents()[0].content.to_string();
+        assert!(!stored.contains("hunter2"), "{stored}");
+        assert!(stored.contains("Deploy notes password=[REDACTED] end."));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn reimport_updates_in_place_without_duplicates() {
         let dir = temp_dir("reimport");
         let pack_dir = dir.join("pack");
@@ -1262,7 +1306,16 @@ mod tests {
         let options = PackExportOptions::new("tree", PackScope::All);
         export_pack(&source, &options, &pack_dir).unwrap();
 
-        let mut target = service();
+        let store = dir.join("store");
+        fs::create_dir(&store).unwrap();
+        let store = store.canonicalize().unwrap();
+        let log = store.join("mutations.jsonl");
+        let mut target = MemoryService::at_path(&store, PipelineOptions::default()).unwrap();
+        // An import that cannot be logged changes nothing.
+        fs::create_dir(&log).unwrap();
+        assert!(import_pack(&mut target, &pack_dir).is_err());
+        assert!(target.source_documents().is_empty());
+        fs::remove_dir(&log).unwrap();
         import_pack(&mut target, &pack_dir).unwrap();
         let second = import_pack(&mut target, &pack_dir).unwrap();
         assert_eq!(second.added, 0);
@@ -1295,6 +1348,24 @@ mod tests {
         assert!(
             !hits.iter().any(|hit| hit.contains("star goes on top")),
             "dropped document is removed: {hits:?}"
+        );
+        let actions = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(record["memory_ids"].as_array().unwrap().len(), 1);
+                record["action"].as_str().unwrap().to_string()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [
+                "import_pack:tree",
+                "import_pack:tree",
+                "import_pack:tree",
+                "delete"
+            ]
         );
         let _ = fs::remove_dir_all(dir);
     }

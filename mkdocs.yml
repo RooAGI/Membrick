@@ -142,6 +142,7 @@ nav:
       - Blender Christmas tree: case-studies/blender-christmas-tree/blender-christmas-tree-case-study.md
   - Releases:
       - Unreleased: releases/unreleased.md
+      - 0.12.0: releases/0.12.0.md
       - 0.11.0: releases/0.11.0.md
       - 0.10.5: releases/0.10.5.md
       - 0.10.4: releases/0.10.4.md

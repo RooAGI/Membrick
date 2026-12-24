@@ -87,6 +87,7 @@ mod provider_sources;
 mod query_plan;
 #[cfg(feature = "experimental")]
 mod remote_query;
+mod secret_redaction;
 mod segments;
 pub mod semantic_audit;
 mod semantic_relations;
@@ -114,8 +115,6 @@ mod graph;
 mod ownership;
 mod query_expansion;
 pub(crate) use query_expansion::preload_lexical_store;
-#[cfg(feature = "experimental")]
-mod bart_tokenizer;
 mod porter_stemmer;
 mod query_semantics;
 mod question_focus;

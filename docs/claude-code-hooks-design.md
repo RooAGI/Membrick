@@ -116,8 +116,8 @@ transcript remains the authoritative raw record. `MemoryService` also rejects
 this document type at its write boundary, and opening an existing persistent
 store removes legacy observation documents before publishing the index. Session
 documents participate in normal hook retrieval. Hooks
-inject only query-matched excerpts, and the shared policy excludes conflicted
-results. Explicit search remains available for inspecting conflicts and full
+inject only query-matched excerpts, and the shared policy leaves out replaced
+and disputed statements. Explicit search remains available for inspecting conflicts and full
 source documents.
 
 ## Ownership Boundary

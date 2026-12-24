@@ -74,7 +74,8 @@ segments, and segmented queries use shared corpus BM25 statistics when merging
 their candidates.
 
 The resident's production pipeline defaults to a segmented layout with a
-five-segment starting breadth. Adaptive expansion, global-arm fusion, and
+five-segment starting breadth, and merges that ranking with a search of every
+segment. Adaptive expansion, this merge (`--no-fuse-global` turns it off), and
 other query settings are configurable. See [distributed query architecture](distributed-query-architecture.md)
 for the local segment query and reduction model. The word “distributed” there
 describes fan-out across local segments; it does not mean that the resident is

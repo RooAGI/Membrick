@@ -609,14 +609,21 @@ impl SemanticRelationStore {
             .unwrap_or_default()
     }
 
-    /// Claim state is independent of document state so one retired fact in a
-    /// note does not retire unrelated facts from that same note.
-    pub fn claim_states_for_document(&self, doc_id: &str) -> Vec<SemanticClaimState> {
+    pub(crate) fn indexed_claims_for(
+        &self,
+        doc_id: &str,
+    ) -> impl Iterator<Item = &crate::semantic_relations::SemanticClaim> {
         self.claims_by_doc
             .get(doc_id)
             .into_iter()
             .flatten()
-            .filter_map(|claim_id| self.claim_by_id.get(claim_id))
+            .filter_map(|id| self.claim_by_id.get(id))
+    }
+
+    /// Claim state is independent of document state so one retired fact in a
+    /// note does not retire unrelated facts from that same note.
+    pub fn claim_states_for_document(&self, doc_id: &str) -> Vec<SemanticClaimState> {
+        self.indexed_claims_for(doc_id)
             .map(|claim| {
                 let superseding = self.relations.iter().find(|relation| {
                     relation.kind == SemanticRelationKind::Supersedes
@@ -1367,6 +1374,16 @@ fn configuration_claim(sentence: &str) -> Option<(String, &'static str, String)>
 }
 
 fn sentences(content: &str) -> Vec<&str> {
+    sentence_segments(content)
+        .into_iter()
+        .map(|segment| segment.trim_end_matches(['\n', '.', '!', '?']).trim())
+        .filter(|sentence| !sentence.is_empty())
+        .collect()
+}
+
+/// Consecutive slices of `content`, one per sentence with its terminator and
+/// surrounding whitespace, so joining them gives `content` back.
+pub(crate) fn sentence_segments(content: &str) -> Vec<&str> {
     // Split on sentence terminators, but not on '.' inside a decimal number:
     // "version: 2.0" must stay one sentence so the claim evidence matches the
     // document content (otherwise the evidence fragment "version: 2" never
@@ -1388,16 +1405,13 @@ fn sentences(content: &str) -> Vec<&str> {
             _ => false,
         };
         if is_boundary {
-            let piece = content[start..idx].trim();
-            if !piece.is_empty() {
-                result.push(piece);
-            }
-            start = idx + ch.len_utf8();
+            let end = idx + ch.len_utf8();
+            result.push(&content[start..end]);
+            start = end;
         }
     }
-    let tail = content[start..].trim();
-    if !tail.is_empty() {
-        result.push(tail);
+    if start < content.len() {
+        result.push(&content[start..]);
     }
     result
 }

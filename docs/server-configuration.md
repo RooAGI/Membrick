@@ -146,7 +146,7 @@ for the proxy and OAuth/OIDC requirements.
 | Setting | Meaning | Default or behavior |
 |---|---|---|
 | `ignore_paths` | Path fragments, relative to the project root, excluded from project scanning. | Defaults to `node_modules`, `target`, `dist`, `build`, `vendor`, `coverage`, `.git`, `venv`, `.tox`, and `site-packages`. Setting the list replaces the defaults; `[]` skips no paths. |
-| `adaptive_segment_max_n` | Maximum candidate segments for adaptive routing. | Fixed top-five routing is the default. Set a value greater than `5` to let routing expand when the first five candidates lack enough query evidence. |
+| `adaptive_segment_max_n` | Maximum candidate segments for adaptive routing. | Fixed top-five routing is the default, merged with a search of every segment unless the server runs with `--no-fuse-global`. Set a value greater than `5` to let routing expand when the first five candidates lack enough query evidence. |
 | `[freshness].mode` | Recency policy: `relative`, `legacy`, or `disabled`. | `relative`; the default affects `CurrentState` queries only. |
 | `[freshness].half_life_days` | Relative-freshness half-life, in days. | `30.0`. Must be finite and greater than zero. |
 | `[freshness].weight` | Maximum relative-freshness boost. | `0.25`. Must be between `0.0` and `1.0`. |

@@ -4177,6 +4177,66 @@ fn enrichment_batch_validates_before_staging_any_document() {
 }
 
 #[test]
+fn enrich_doc_records_retirements_and_metadata_changes_in_the_audit_log() {
+    let dir = canonical_temp_dir("memory-enrich-audit");
+    let mut service = MemoryService::at_path(&dir, PipelineOptions::default()).unwrap();
+    let old = direct_doc("audit-old", "The cache holds ten entries.");
+    let new = direct_doc("audit-new", "The cache holds fifty entries.");
+    service.upsert(old.clone());
+    service.upsert(new.clone());
+    service.flush().unwrap();
+    let hash = |service: &MemoryService, id: &str| {
+        crate::source::source_document_hash(service.source_document_by_id(id).unwrap()).unwrap()
+    };
+    let retire = serde_json::json!({
+        "doc_id": new.doc_id,
+        "expected_source_hash": hash(&service, &new.doc_id),
+        "supersedes_document_id": old.doc_id,
+        "evidence": [{"doc_id": old.doc_id, "expected_source_hash": hash(&service, &old.doc_id)}]
+    });
+    // Nothing is retired when the change cannot be recorded.
+    let log = dir.join("mutations.jsonl");
+    std::fs::create_dir(&log).unwrap();
+    assert!(service.enrich_doc_mcp(&retire).is_err());
+    assert_eq!(
+        service
+            .source_document_by_id(&new.doc_id)
+            .unwrap()
+            .filters
+            .get("supersedes_id"),
+        None
+    );
+    std::fs::remove_dir(&log).unwrap();
+    service.enrich_doc_mcp(&retire).unwrap();
+    let describe = serde_json::json!({
+        "doc_id": new.doc_id,
+        "expected_source_hash": hash(&service, &new.doc_id),
+        "key_phrases": [{"text": "cache capacity", "kind": "thing"}],
+        "evidence": [{"doc_id": old.doc_id, "expected_source_hash": hash(&service, &old.doc_id)}]
+    });
+    service.enrich_doc_mcp(&describe).unwrap();
+
+    let records = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["action"], "supersede");
+    assert_eq!(
+        records[0]["memory_ids"],
+        serde_json::json!([new.doc_id, old.doc_id])
+    );
+    assert!(records[0]["request_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("enrich_doc:"));
+    assert_eq!(records[1]["action"], "enrich");
+    assert_eq!(records[1]["memory_ids"], serde_json::json!([new.doc_id]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn enrich_doc_targets_one_document_and_checks_exact_evidence_revision() {
     let mut service = MemoryService::in_memory(PipelineOptions::default());
     let target = direct_doc(
@@ -6116,4 +6176,66 @@ fn memory_service_hides_superseded_markdown_guidance_from_default_search() {
 
     drop(service);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn agent_search_hides_expired_and_replaced_memories() {
+    let mut service = service();
+    let message = |content: &str, expires_at_ms, supersedes_id| Message {
+        role: "user".into(),
+        timestamp: None,
+        content: content.into(),
+        expires_at_ms,
+        supersedes_id,
+    };
+    for (request_id, message) in [
+        ("expired", message("quartz door code 1234", Some(1), None)),
+        ("old", message("quartz alarm in the hall", None, None)),
+        (
+            "new",
+            message(
+                "quartz alarm in the kitchen",
+                None,
+                Some(memory_document_id("user-a", "old", 0)),
+            ),
+        ),
+    ] {
+        service
+            .add(AddRequest {
+                request_id: request_id.into(),
+                messages: vec![message],
+                user_id: "user-a".into(),
+                session_id: "session-a".into(),
+            })
+            .unwrap();
+    }
+    let payload = service
+        .search_agent_cached(
+            "quartz",
+            "claude-code",
+            None,
+            10,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    let doc_ids: Vec<&str> = payload["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|result| result["doc_id"].as_str())
+        .collect();
+    assert_eq!(doc_ids, [memory_document_id("user-a", "new", 0)], "{payload}");
+
+    // The list tool shows what was captured from agent sessions.
+    for (id, expires_at_ms) in [("captured-live", u64::MAX), ("captured-expired", 1)] {
+        let mut document = direct_doc(id, id);
+        document.source = format!("codex://project/{id}/outcome");
+        document
+            .filters
+            .insert("expires_at_ms".into(), expires_at_ms.to_string());
+        service.upsert(document);
+    }
+    let listed = service.list_memories_payload(10);
+    assert_eq!(listed["count"], 1, "{listed}");
+    assert_eq!(listed["memories"][0]["content"], "captured-live");
 }
