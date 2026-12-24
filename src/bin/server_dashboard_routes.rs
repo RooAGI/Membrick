@@ -18,6 +18,12 @@ pub(super) fn router() -> Router<AppState> {
             "/dashboard/provider-turns.mjs",
             get(dashboard_provider_turns),
         )
+        .route(
+            "/dashboard/memory-review.mjs",
+            get(dashboard_memory_review),
+        )
+        .route("/api/memories", get(api_memories))
+        .route("/api/memories/review", post(api_review_memory))
         .route("/dashboard/styles.css", get(dashboard_styles))
         .route("/dashboard/rooagi-logo.png", get(dashboard_logo))
         .route("/api/status", get(api_status))
@@ -29,6 +35,70 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/sessions/:session_key/events", get(api_session_events))
         .route("/api/events", get(api_events))
         .route("/api/metrics", get(api_metrics))
+}
+
+pub(super) async fn dashboard_memory_review() -> (
+    [(axum::http::header::HeaderName, &'static str); 1],
+    &'static str,
+) {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        include_str!("../../dashboard/memory-review.mjs"),
+    )
+}
+
+/// Recorded memories of the whole workspace, for a person to review.
+pub(super) async fn api_memories(
+    State(state): State<AppState>,
+    Query(query): Query<crate::memory_api::ReviewQueueRequest>,
+) -> impl IntoResponse {
+    let Some(writer) = state.staged_writer.clone() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    // Text search reads every memory, so keep it off the request threads.
+    let page = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        Ok(writer.read_view()?.review_queue(&query))
+    })
+    .await
+    .unwrap_or_else(|error| Err(anyhow::anyhow!("memory list task failed: {error}")));
+    match page {
+        Ok(page) => Json(page).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"detail": format!("memories unavailable: {error}")})),
+        )
+            .into_response(),
+    }
+}
+
+/// Record a person's decision. There is no MCP tool for this on purpose: an
+/// agent must not approve what it wrote.
+pub(super) async fn api_review_memory(
+    State(state): State<AppState>,
+    Json(request): Json<crate::memory_api::ReviewMemoryRequest>,
+) -> impl IntoResponse {
+    let Some(writer) = state.staged_writer.clone() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let result = writer
+        .mutate(move |service| Ok(serde_json::to_value(service.review_memory(request)?)?))
+        .await;
+    match result {
+        Ok(Value::Null) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"detail":"memory not found"})),
+        )
+            .into_response(),
+        Ok(response) => Json(response).into_response(),
+        Err(error) => (
+            server_writer::mutation_status(&error, StatusCode::INTERNAL_SERVER_ERROR),
+            Json(json!({"detail":"memory review failed"})),
+        )
+            .into_response(),
+    }
 }
 
 pub(super) async fn dashboard() -> Html<&'static str> {

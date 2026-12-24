@@ -16,6 +16,17 @@ const TIMESTAMP_KIND_FILTER: &str = "timestamp_kind";
 /// `mem0-json:`-prefixed metadata encoding.
 pub const SEQ_FILTER: &str = "seq";
 
+/// A person's decision about a memory: `approved`, `rejected` or `pending`.
+/// Absent means pending. The `membrick_` prefix keeps callers from setting it.
+pub(crate) const REVIEW_FILTER: &str = "membrick_review";
+pub(crate) const REVIEWED_AT_FILTER: &str = "membrick_reviewed_at";
+
+/// Whether a person rejected the memory with these filters. A rejected memory
+/// is evidence for nothing: no search result, claim, fact, or replacement.
+pub(crate) fn is_rejected(filters: &std::collections::BTreeMap<String, String>) -> bool {
+    filters.get(REVIEW_FILTER).is_some_and(|state| state == "rejected")
+}
+
 /// Describes what a source document's timestamp means. The serialized value
 /// lives in the existing document filters so persisted records remain
 /// backward-compatible and provider adapters keep using `SourceDocument`.

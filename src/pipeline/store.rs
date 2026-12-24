@@ -19,6 +19,7 @@ use crate::segments::{
 use crate::semantic_relations::SemanticRelationStore;
 use crate::source::KeyPhrase;
 use crate::source::SourceDocument;
+use crate::source::{REVIEWED_AT_FILTER, REVIEW_FILTER};
 use crate::temporal_fact::TemporalFactStore;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -1396,6 +1397,21 @@ impl IndexStore {
             }
             _ => None,
         };
+        // A capture replays documents without the review a person gave them.
+        // Keep it while the text is the one they reviewed.
+        if !doc.filters.contains_key(REVIEW_FILTER) {
+            if let Some(previous) = self
+                .source_docs
+                .get(&doc_id)
+                .filter(|previous| previous.content == doc.content)
+            {
+                for key in [REVIEW_FILTER, REVIEWED_AT_FILTER] {
+                    if let Some(value) = previous.filters.get(key) {
+                        doc.filters.insert(key.to_string(), value.clone());
+                    }
+                }
+            }
+        }
         doc.filters
             .insert(RECORDED_AT_FILTER.to_string(), recorded_at);
         doc.filters.remove(SUPERSEDES_RECORDED_AT_FILTER);

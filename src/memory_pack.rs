@@ -76,6 +76,9 @@ const STRIPPED_EXPORT_FILTERS: &[&str] = &[
     "request_id",
     "request_fingerprint",
     "expires_at_ms",
+    // An approval holds only where the person gave it.
+    crate::source::REVIEW_FILTER,
+    crate::source::REVIEWED_AT_FILTER,
 ];
 
 /// Which documents an export includes.
@@ -302,6 +305,7 @@ pub fn select_pack_documents(service: &MemoryService, scope: &PackScope) -> Vec<
         .source_documents()
         .into_iter()
         .filter(|document| !is_session_observation(document))
+        .filter(|document| !crate::source::is_rejected(&document.filters))
         .filter(|document| match scope {
             PackScope::All => true,
             PackScope::Group(group) => document.group_id.as_deref() == Some(group.as_str()),

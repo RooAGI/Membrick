@@ -143,6 +143,7 @@ impl TemporalFactStore {
         // the date work O(n log n) times for the same records.
         let mut ordered = records
             .into_iter()
+            .filter(|record| !crate::source::is_rejected(&record.filters))
             .map(|record| (record_order_key(record), record))
             .collect::<Vec<_>>();
         ordered.sort_by(|(left, _), (right, _)| left.cmp(right));

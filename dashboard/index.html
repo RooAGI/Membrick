@@ -30,6 +30,10 @@
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3.2" r="2.1"/><circle cx="3.2" cy="12.4" r="2.1"/><circle cx="12.8" cy="12.4" r="2.1"/><path d="M8 5.3v2.4M8 7.7 4.4 10.9M8 7.7l3.6 3.2"/></svg>
             <span>Providers</span>
           </button>
+          <button class="navitem" type="button" data-view="memories">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="1.5" width="11" height="13" rx="1.5"/><path d="M5 5h6M5 7.5h6M5 11l1.3 1.3L9 9.8"/></svg>
+            <span>Memories</span>
+          </button>
           <button class="navitem" type="button" data-view="reviews">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2.5h12v8H7l-3.5 3v-3H2z"/><path d="m5 6.5 1.8 1.8L11 4.2"/></svg>
             <span>Search reviews</span>
@@ -129,6 +133,32 @@
 
           <section class="view" id="view-providers" aria-label="Providers" hidden>
             <div id="provider-view"></div>
+          </section>
+
+          <section class="view" id="view-memories" aria-label="Memories" hidden>
+            <section class="panel">
+              <div class="panel__head">
+                <div><p class="eyebrow">Human review</p><h2>Recorded memories</h2></div>
+                <span id="memories-count" class="panel__note"></span>
+              </div>
+              <p class="reviews-intro">Rejecting hides a memory from every search and keeps the same text from coming back. Approving marks it as confirmed for agents.</p>
+              <form id="memories-filter" class="memories-filter">
+                <select id="memories-state" aria-label="Review state">
+                  <option value="">All</option>
+                  <option value="pending">Pending</option>
+                  <option value="approved">Approved</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+                <input id="memories-query" type="search" placeholder="Text in the memory" aria-label="Text in the memory">
+                <button class="btn" type="submit">Find</button>
+              </form>
+              <div id="memories" class="search-reviews"></div>
+              <div class="reviews-pagination">
+                <button id="memories-previous" class="btn btn--quiet" type="button" disabled>Previous</button>
+                <span id="memories-page" class="panel__note"></span>
+                <button id="memories-next" class="btn btn--quiet" type="button" disabled>Next</button>
+              </div>
+            </section>
           </section>
 
           <section class="view" id="view-reviews" aria-label="Search reviews" hidden>

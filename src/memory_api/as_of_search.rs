@@ -158,6 +158,8 @@ impl MemoryService {
             .source_documents()
             .into_iter()
             .filter(|document| !is_session_observation(document))
+            // Rejected means it was never right, so no date brings it back.
+            .filter(|document| !crate::source::is_rejected(&document.filters))
             .filter(|document| {
                 known_at.is_none_or(|cutoff| {
                     recorded_at(document).is_some_and(|recorded| recorded <= cutoff)

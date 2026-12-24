@@ -1,6 +1,6 @@
 use crate::index::SearchResult;
 use crate::integrations::mcp_transport::{JsonRpcError, JsonRpcResponse, ToolDefinition};
-use crate::memory_api::MemoryService;
+use crate::memory_api::{MemoryService, ReviewState};
 use crate::source::SourceDocument;
 use membrick_extension_api::{
     CapabilityId, DocumentQuery, ExtensionContext, ExtensionDocument, ExtensionError,
@@ -1151,6 +1151,9 @@ fn format_search_results_with_comparison_operands(
                 hit["valid_from"] = json!(valid_from);
                 hit["recorded_at"] = json!(recorded_at);
             }
+            if ReviewState::of(document) == ReviewState::Approved {
+                hit["review"] = json!(ReviewState::Approved);
+            }
             Some(hit)
         })
         .collect::<Vec<_>>();
@@ -1382,7 +1385,7 @@ pub(crate) fn list_memories(service: &MemoryService, limit: usize) -> Value {
     let memories = service
         .source_documents()
         .into_iter()
-        .filter(|document| is_recorded_memory(document))
+        .filter(|document| is_recorded_memory(document) && service.is_visible(document))
         .take(limit.clamp(1, 100))
         .map(|document| {
             json!({

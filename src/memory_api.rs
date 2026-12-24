@@ -46,6 +46,7 @@ mod search;
 mod staged;
 #[cfg(test)]
 mod tests;
+mod trust_review;
 
 pub use as_of_search::SearchAsOf;
 pub(crate) use as_of_search::{document_times, valid_from_millis, AsOfView};
@@ -54,6 +55,10 @@ pub use mem0_filter::{Mem0FilterExpr, Mem0FilterOperator};
 use review::{SearchHistoryIndex, SearchReviewStateIndex};
 use search::RelationsCache;
 pub use staged::StagedAddResponse;
+pub use trust_review::{
+    ReviewMemoryRequest, ReviewMemoryResponse, ReviewQueueItem, ReviewQueuePage,
+    ReviewQueueRequest, ReviewState,
+};
 
 const USER_FILTER: &str = "memory_user_id";
 const SESSION_OBSERVATION_DOCUMENT_TYPE: &str = "session-observation";
@@ -262,6 +267,10 @@ pub struct WriteAdjudicationReceipt {
     /// state is Superseded with superseded_by pointing at this write's
     /// document). Documents from the same request are never listed here.
     pub retired_doc_ids: Vec<String>,
+    /// Documents from this write that stay hidden because a person already
+    /// rejected the same text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_doc_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -493,6 +502,9 @@ pub struct MemoryRecord {
     pub expires_at_ms: Option<u64>,
     pub supersedes_id: Option<String>,
     pub metadata: BTreeMap<String, String>,
+    /// A person's decision, absent while nobody has decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -527,6 +539,9 @@ pub struct SearchMemory {
     /// When this store learned the memory. Set only by as-of searches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_at: Option<String>,
+    /// `approved` when a person confirmed this memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewState>,
 }
 
 /// Backing corpus selected by the resident workspace owner. Callers enqueue
@@ -561,6 +576,8 @@ pub struct MemoryService {
     /// need to reopen or recompose either backing store.
     published_search_view: Option<Arc<std::sync::RwLock<Arc<MemoryService>>>>,
     superseded_ids: HashSet<(String, String)>,
+    /// Text a person rejected, so writing it again does not bring it back.
+    rejected_values: HashSet<String>,
     has_expiring_documents: bool,
     /// Transcript observations are retained as source evidence, but are
     /// excluded from all MemoryService retrieval candidates.
@@ -913,16 +930,8 @@ impl MemoryService {
         let has_session_observations = source_documents
             .iter()
             .any(|doc| is_session_observation(doc));
-        let superseded_ids = source_documents
-            .iter()
-            .into_iter()
-            .filter_map(|doc| {
-                Some((
-                    doc.filters.get(USER_FILTER)?.clone(),
-                    doc.filters.get("supersedes_id")?.clone(),
-                ))
-            })
-            .collect();
+        let superseded_ids = trust_review::superseded_ids(source_documents.iter().copied());
+        let rejected_values = trust_review::rejected_values(source_documents.iter().copied());
         let request_fingerprints = source_documents
             .into_iter()
             .filter_map(|doc| {
@@ -949,6 +958,7 @@ impl MemoryService {
             workspace_store: None,
             published_search_view: None,
             superseded_ids,
+            rejected_values,
             has_expiring_documents,
             has_session_observations,
             request_fingerprints,
@@ -1330,6 +1340,15 @@ impl MemoryService {
             claims,
             decisions,
             retired_doc_ids,
+            rejected_doc_ids: doc_ids
+                .iter()
+                .filter(|id| {
+                    store
+                        .source_document_by_id(id)
+                        .is_some_and(|doc| crate::source::is_rejected(&doc.filters))
+                })
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1542,11 +1561,13 @@ impl MemoryService {
         // `upsert` queues each document for background enrichment.
         let doc_ids: Vec<String> = new_docs.iter().map(|d| d.doc_id.clone()).collect();
         for doc in new_docs {
-            if let Some(old_id) = doc.filters.get("supersedes_id") {
-                self.superseded_ids
-                    .insert((request.user_id.clone(), old_id.clone()));
-            }
+            let doc_id = doc.doc_id.clone();
+            let replaces = doc.filters.get("supersedes_id").cloned();
             self.upsert(doc);
+            if let Some(old_id) = replaces.filter(|_| !self.is_stored_as_rejected(&doc_id)) {
+                self.superseded_ids
+                    .insert((request.user_id.clone(), old_id));
+            }
         }
 
         self.request_fingerprints.insert(request_key, fingerprint);
@@ -1670,6 +1691,9 @@ impl MemoryService {
         if role != "user" && role != "assistant" {
             anyhow::bail!("role must be user or assistant");
         }
+        // A review covers the text the person saw. The store keeps it when the
+        // text turns out to be the same.
+        trust_review::strip_review(&mut document);
         document.content = format!("{role}: {}", request.content).into();
         document.author_agent = Some(role);
         document.timestamp = request
@@ -1768,6 +1792,7 @@ impl MemoryService {
             .map(|service| Arc::clone(&service.search_review_state))
             .unwrap_or_else(|| Arc::clone(&workspace.search_review_state));
         let mut superseded_ids = workspace.superseded_ids.clone();
+        let mut rejected_values = workspace.rejected_values.clone();
         let mut request_fingerprints = workspace.request_fingerprints.clone();
         let has_expiring_documents = workspace.has_expiring_documents
             || provider_memory
@@ -1779,6 +1804,7 @@ impl MemoryService {
                 .is_some_and(|service| service.has_session_observations);
         if let Some(provider) = &provider_memory {
             superseded_ids.extend(provider.superseded_ids.iter().cloned());
+            rejected_values.extend(provider.rejected_values.iter().cloned());
             request_fingerprints.extend(
                 provider
                     .request_fingerprints
@@ -1799,6 +1825,7 @@ impl MemoryService {
             workspace_store: None,
             published_search_view: None,
             superseded_ids,
+            rejected_values,
             has_expiring_documents,
             has_session_observations,
             request_fingerprints,
@@ -1907,8 +1934,14 @@ impl MemoryService {
         }
         redact_memory_document(&mut document);
         self.has_expiring_documents |= document.filters.contains_key("expires_at_ms");
+        self.apply_known_rejection(&mut document);
         self.queue_key_phrase_enrichment(std::slice::from_ref(&document));
-        self.store.upsert(document)
+        let doc_id = document.doc_id.clone();
+        let was_rejected = self.is_stored_as_rejected(&doc_id);
+        self.store.upsert(document);
+        if was_rejected != self.is_stored_as_rejected(&doc_id) {
+            self.rebuild_lifecycle_state();
+        }
     }
 
     /// Replace a host-owned capture group, removing obsolete chunks on replay.
@@ -2325,6 +2358,7 @@ impl MemoryService {
                             },
                             valid_from,
                             recorded_at,
+                            review: record.review,
                         }
                     })
             })
@@ -2346,27 +2380,10 @@ impl MemoryService {
         self.drain_enrichment_inbox();
         self.drop_enrichment_for_doc(doc_id);
         self.store.remove(doc_id);
-        self.rebuild_superseded_ids();
+        self.rebuild_lifecycle_state();
         self.flush()?;
         self.append_mutation_audit("delete", user_id, None, &[doc_id.to_string()])?;
         Ok(true)
-    }
-
-    /// Rebuild API supersession state from surviving replacement records.
-    /// This keeps deletion and expiration behavior consistent with reopening
-    /// the store, where this same state is reconstructed from persisted rows.
-    fn rebuild_superseded_ids(&mut self) {
-        self.superseded_ids = self
-            .store
-            .source_documents()
-            .into_iter()
-            .filter_map(|document| {
-                Some((
-                    document.filters.get(USER_FILTER)?.clone(),
-                    document.filters.get("supersedes_id")?.clone(),
-                ))
-            })
-            .collect();
     }
 
     /// Mark an existing memory as replacing another memory in the same user scope.
@@ -2426,7 +2443,7 @@ impl MemoryService {
             self.store.remove(id);
         }
         if !ids.is_empty() {
-            self.rebuild_superseded_ids();
+            self.rebuild_lifecycle_state();
             self.flush()?;
             self.append_mutation_audit("expire", user_id, None, &ids)?;
         }
@@ -2475,6 +2492,7 @@ fn memory_record(doc: &SourceDocument) -> MemoryRecord {
             .and_then(|value| value.parse().ok()),
         supersedes_id: doc.filters.get("supersedes_id").cloned(),
         metadata,
+        review: Some(ReviewState::of(doc)).filter(|state| *state != ReviewState::Pending),
     }
 }
 

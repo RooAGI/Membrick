@@ -6185,3 +6185,53 @@ fn memory_service_hides_superseded_markdown_guidance_from_default_search() {
     drop(service);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn agent_search_hides_expired_and_replaced_memories() {
+    let mut service = service();
+    let message = |content: &str, expires_at_ms, supersedes_id| Message {
+        role: "user".into(),
+        timestamp: None,
+        content: content.into(),
+        expires_at_ms,
+        supersedes_id,
+    };
+    for (request_id, message) in [
+        ("expired", message("quartz door code 1234", Some(1), None)),
+        ("old", message("quartz alarm in the hall", None, None)),
+        (
+            "new",
+            message(
+                "quartz alarm in the kitchen",
+                None,
+                Some(memory_document_id("user-a", "old", 0)),
+            ),
+        ),
+    ] {
+        service
+            .add(AddRequest {
+                request_id: request_id.into(),
+                messages: vec![message],
+                user_id: "user-a".into(),
+                session_id: "session-a".into(),
+            })
+            .unwrap();
+    }
+    let payload = service
+        .search_agent_cached(
+            "quartz",
+            "claude-code",
+            None,
+            10,
+            &BTreeMap::new(),
+            &SearchAsOf::default(),
+        )
+        .unwrap();
+    let doc_ids: Vec<&str> = payload["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|result| result["doc_id"].as_str())
+        .collect();
+    assert_eq!(doc_ids, [memory_document_id("user-a", "new", 0)], "{payload}");
+}

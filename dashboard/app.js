@@ -1,6 +1,7 @@
 import { highlightMatchedText, injectedMemoriesFromEvent, memoryMatchDetailsForToolCall, memoryMatchesForSources, renderEventDetail, renderMcpSearchResponse, renderToolCall, searchResultMemories, toolDetail, toolGroup } from './event-detail.js';
 import { renderCaptureProgressHtml } from './capture-progress.mjs';
 import { buildProviderTurns, mergeProviderEvents } from './provider-turns.mjs';
+import { renderMemoryHtml, reviewNote } from './memory-review.mjs';
 import { renderSearchEvaluationHtml } from './search-evaluation.mjs';
 import { flowEventSummary, flowPostLabel, flowStageSteps, flowTrackedWork, mergeBoardPosts as mergeFlowBoardPosts, parseBoardLinkTarget as parseFlowLinkTarget, rollupTasks as rollupFlowBoardTasks } from './board-ui.mjs';
 import { attributeSubagentUsage, escapeHtml as esc, inferSubagentEnds, mergeBoardPosts, pairSubagentRuns, parseBoardLinkTarget, SUBAGENT_IDLE_MS, rollupTasks, tasksByRecentActivity } from './board-ui.mjs';
@@ -9,6 +10,7 @@ const VIEWS = {
   overview: { title: 'Overview', sub: 'How the memory index is serving agents right now.' },
   index: { title: 'Index', sub: 'Segment topology and document distribution of the primary query index.' },
   providers: { title: 'Providers', sub: 'Per-integration sessions, tool use, and private memory stores.' },
+  memories: { title: 'Memories', sub: 'Read what was recorded, and approve or reject it.' },
   reviews: { title: 'Search reviews', sub: 'Submitted feedback and offline ranking evaluation.' }
 };
 
@@ -28,9 +30,12 @@ tokenInput.value = storageGet('membrick-dashboard-token') || '';
 tokenInput.addEventListener('change', () => storageSet('membrick-dashboard-token', tokenInput.value));
 document.querySelector('#refresh').addEventListener('click', refresh);
 
-async function api(path) {
+/* Reads `path`, or posts `body` to it as JSON when one is given. */
+async function api(path, body) {
   const token = tokenInput.value.trim().replace(/^Bearer\s+/i, '');
-  const response = await fetch(path, { cache: 'no-store', headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, { cache: 'no-store', headers, ...(body && { method: 'POST', body: JSON.stringify(body) }) });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
   return response.json();
 }
@@ -218,6 +223,7 @@ function showView(route, loadData = true) {
   if (location.hash.slice(1).split('/')[0] !== view) history.replaceState(null, '', `#${view}`);
   document.querySelector('.viewport').scrollTop = 0;
   if (view === 'overview') drawSparks();
+  if (view === 'memories') loadMemories(state.memoriesOffset || 0);
   if (view === 'reviews') loadSearchReviews(state.reviewOffset);
   if (loadData && view === 'boards') loadBoards(itemId || state.selectedBoardId);
   if (loadData && view === 'flows') loadFlows(itemId || state.selectedFlowId);
@@ -234,6 +240,63 @@ function showView(route, loadData = true) {
 document.querySelectorAll('.navitem').forEach(item => item.addEventListener('click', () => showView(item.dataset.view)));
 document.querySelectorAll('[data-goto]').forEach(item => item.addEventListener('click', () => showView(item.dataset.goto)));
 window.addEventListener('hashchange', () => showView(location.hash.slice(1)));
+
+/* ── recorded memories and their review ───────────────────────── */
+
+async function loadMemories(offset = 0) {
+  const container = document.querySelector('#memories');
+  const params = new URLSearchParams({ offset, page_size: 25 });
+  const wanted = document.querySelector('#memories-state').value;
+  const query = document.querySelector('#memories-query').value.trim();
+  if (wanted) params.set('state', wanted);
+  if (query) params.set('query', query);
+  const request = state.memoriesRequest = (state.memoriesRequest || 0) + 1;
+  try {
+    const page = await api(`/api/memories?${params}`);
+    if (request !== state.memoriesRequest) return; // a newer filter won
+    state.memories = page.memories;
+    state.memoriesOffset = page.offset;
+    const last = page.offset + page.memories.length;
+    document.querySelector('#memories-count').textContent = `${fmt(page.total)} memories`;
+    document.querySelector('#memories-page').textContent = page.memories.length ? `${fmt(page.offset + 1)}–${fmt(last)} of ${fmt(page.total)}` : '';
+    document.querySelector('#memories-previous').disabled = page.offset === 0;
+    document.querySelector('#memories-next').disabled = last >= page.total;
+    container.innerHTML = page.memories.length
+      ? page.memories.map(memory => renderMemoryHtml(memory)).join('')
+      : '<div class="empty-state">No memories match.</div>';
+  } catch (error) {
+    if (request !== state.memoriesRequest) return;
+    container.innerHTML = `<div class="empty-state">Could not load memories: ${esc(error.message)}</div>`;
+  }
+}
+
+/* The decided card stays in place, so the reader keeps their spot and can undo. */
+async function reviewMemory(button) {
+  const card = button.closest('[data-memory-id]');
+  const id = card.dataset.memoryId;
+  const memory = state.memories.find(item => item.id === id);
+  card.querySelectorAll('button').forEach(item => { item.disabled = true; });
+  card.querySelector('[role="status"]').textContent = 'Saving…';
+  let note;
+  try {
+    const response = await api('/api/memories/review', { memory_id: id, state: button.dataset.review });
+    memory.state = response.state;
+    memory.reviewed_at = new Date().toISOString();
+    note = reviewNote(response);
+  } catch (error) {
+    note = `Not saved: ${error.message}`;
+  }
+  card.outerHTML = renderMemoryHtml(memory, note);
+}
+
+document.querySelector('#memories').addEventListener('click', event => {
+  const button = event.target.closest('[data-review]');
+  if (button) reviewMemory(button);
+});
+document.querySelector('#memories-filter').addEventListener('submit', event => { event.preventDefault(); loadMemories(); });
+document.querySelector('#memories-state').addEventListener('change', () => loadMemories());
+document.querySelector('#memories-previous').addEventListener('click', () => loadMemories(Math.max(0, state.memoriesOffset - 25)));
+document.querySelector('#memories-next').addEventListener('click', () => loadMemories(state.memoriesOffset + 25));
 
 /* ── submitted search feedback ────────────────────────────────── */
 

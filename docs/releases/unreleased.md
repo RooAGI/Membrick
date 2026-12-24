@@ -13,6 +13,22 @@
   of the link is recorded. Links added this way by earlier versions count from
   the time their document was recorded.
 
+## Review memories
+
+- The dashboard has a **Memories** page to read what was recorded, and approve
+  or reject it. The same actions are available over HTTP. See
+  [Review memories](../api/dashboard/memories.md).
+- A rejected memory is hidden from search, lists, facts and exported packs. The
+  same text stays hidden if it is written again, and a memory it had replaced
+  is current again.
+- Search results show which memories a person approved.
+
+## Fixes
+
+- The MCP `search` and `list_memories` tools no longer return expired
+  memories. HTTP search already hid them. On a store with 48,000 memories the
+  check adds about 26 ms to an MCP search.
+
 ## Restarts reuse the search index
 
 - Memories added while Membrick is running no longer make the next start
@@ -27,5 +43,6 @@
 
 - Searches without the new options return the same results as before.
 - In Rust, `SearchOptions` and `SearchRequestWithFilterAst` have a new field,
-  `as_of`, and `SearchMemory` has `valid_from` and `recorded_at`. Code that
-  builds them as struct literals must set them.
+  `as_of`. `SearchMemory` has `valid_from`, `recorded_at` and `review`,
+  `MemoryRecord` has `review`, and `WriteAdjudicationReceipt` has
+  `rejected_doc_ids`. Code that builds them as struct literals must set them.

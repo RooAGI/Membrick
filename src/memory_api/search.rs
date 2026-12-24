@@ -132,17 +132,6 @@ impl MemoryService {
                 request.reference_date.as_deref(),
                 &allowed,
             )?
-        } else if self.requires_visibility_allow_list() {
-            let allowed_doc_ids = self.visible_doc_ids_matching(&filters);
-            self.search_with_filters_restricted(
-                &request.query,
-                &scope,
-                request.session_id.as_deref(),
-                request.top_k,
-                &filters,
-                request.reference_date.as_deref(),
-                &allowed_doc_ids,
-            )?
         } else {
             self.search_with_filters(
                 &request.query,
@@ -213,17 +202,6 @@ impl MemoryService {
                 request.reference_date.as_deref(),
                 Some(&allowed),
             )?
-        } else if self.requires_visibility_allow_list() {
-            let allowed_doc_ids = self.visible_doc_ids_matching(&filters);
-            self.search_with_filters_cached_and_allowed_doc_ids(
-                &request.query,
-                &scope,
-                request.session_id.as_deref(),
-                request.top_k,
-                &filters,
-                request.reference_date.as_deref(),
-                Some(&allowed_doc_ids),
-            )?
         } else {
             self.search_with_filters_cached(
                 &request.query,
@@ -257,7 +235,7 @@ impl MemoryService {
             .collect()
     }
 
-    pub(super) fn is_visible(&self, doc: &SourceDocument) -> bool {
+    pub(crate) fn is_visible(&self, doc: &SourceDocument) -> bool {
         let not_superseded = doc
             .filters
             .get(USER_FILTER)
@@ -268,7 +246,7 @@ impl MemoryService {
             .get("expires_at_ms")
             .and_then(|value| value.parse::<u64>().ok())
             .is_none_or(|expires_at| expires_at > unix_time_ms());
-        not_superseded && not_expired
+        not_superseded && not_expired && !crate::source::is_rejected(&doc.filters)
     }
 
     pub(super) fn requires_visibility_allow_list(&self) -> bool {
@@ -278,6 +256,7 @@ impl MemoryService {
         self.has_expiring_documents
             || self.has_session_observations
             || !self.superseded_ids.is_empty()
+            || !self.rejected_values.is_empty()
     }
 
     fn visible_doc_ids_matching(&self, filters: &BTreeMap<String, String>) -> HashSet<String> {
@@ -348,28 +327,14 @@ impl MemoryService {
         // usually a no-op once every document carries its extraction stamp.
         self.backfill_key_phrases();
         self.flush()?;
-        if self.requires_visibility_allow_list() {
-            let allowed_doc_ids = self.visible_doc_ids_matching(filters);
-            self.search_with_filters_cached_and_allowed_doc_ids_and_comparison_operands(
-                query,
-                scope,
-                session_id,
-                top_k,
-                filters,
-                reference_date,
-                Some(&allowed_doc_ids),
-                None,
-            )
-        } else {
-            self.search_with_filters_cached_and_comparison_operands(
-                query,
-                scope,
-                session_id,
-                top_k,
-                filters,
-                reference_date,
-            )
-        }
+        self.search_with_filters_cached_and_comparison_operands(
+            query,
+            scope,
+            session_id,
+            top_k,
+            filters,
+            reference_date,
+        )
     }
 
     fn search_with_filters_restricted(
@@ -698,10 +663,15 @@ impl MemoryService {
         additional_allowed_doc_ids: Option<&HashSet<String>>,
         as_of: Option<&AsOfView>,
     ) -> anyhow::Result<(Vec<crate::SearchResult>, Vec<String>)> {
-        // An as-of view already applies the filters and its own visibility.
-        let additional_allowed_doc_ids = as_of
+        // An as-of view already applies the filters and its own visibility, and
+        // so does a caller's own list. Every other search gets today's
+        // visibility here, whichever wrapper it came through.
+        let given = as_of
             .map(|view| &view.allowed)
             .or(additional_allowed_doc_ids);
+        let visible = (given.is_none() && self.requires_visibility_allow_list())
+            .then(|| self.visible_doc_ids_matching(filters));
+        let additional_allowed_doc_ids = given.or(visible.as_ref());
         let reference_date =
             reference_date.or_else(|| as_of.map(|view| view.reference_date.as_str()));
         // Prepare the question once. Session follow-ups must be resolved from

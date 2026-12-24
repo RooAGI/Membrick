@@ -1830,6 +1830,8 @@ fn is_workspace_telemetry_path(path: &str) -> bool {
         "/api/events"
             | "/api/captures"
             | "/api/integrations"
+            | "/api/memories"
+            | "/api/memories/review"
             | "/api/sessions"
             | "/api/status"
             | "/api/timeseries"
@@ -3622,6 +3624,8 @@ mod tests {
                 "/api/events",
                 "/api/sessions/victim/events",
                 "/api/integrations",
+                "/api/memories",
+                "/api/memories/review",
                 "/api/sessions",
                 "/api/status",
                 "/api/timeseries",

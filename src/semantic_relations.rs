@@ -733,14 +733,17 @@ fn first_claim<'a>(
 }
 
 /// The (source claim, target claim) backing a doc's explicit `supersedes_id`
-/// link, or `None` when the link yields no relation (missing target or scope
-/// mismatch). Mirrors the explicit-link pass of the full rebuild.
+/// link, or `None` when the link yields no relation (missing target, scope
+/// mismatch, or a person rejected the replacement). Mirrors the explicit-link pass of the full rebuild.
 fn explicit_relation_claims(
     doc: &SourceDocument,
     docs_by_id: &HashMap<&str, &SourceDocument>,
     claims_by_doc: &HashMap<String, Vec<String>>,
     claim_by_id: &HashMap<String, SemanticClaim>,
 ) -> Option<(SemanticClaim, SemanticClaim)> {
+    if crate::source::is_rejected(&doc.filters) {
+        return None;
+    }
     let target_id = doc.filters.get("supersedes_id")?;
     let target = docs_by_id.get(target_id.as_str())?;
     if semantic_scope(doc) != semantic_scope(target) {
@@ -1205,6 +1208,10 @@ fn push_relation(
 
 fn extract_claims(doc: &SourceDocument) -> Vec<SemanticClaim> {
     let mut claims = Vec::new();
+    // Without claims a rejected memory cannot replace or conflict with others.
+    if crate::source::is_rejected(&doc.filters) {
+        return claims;
+    }
     for span in crate::claim_extractor::extract_personal_claim_spans(&doc.content) {
         let claim_index = claims.len();
         let mut claim = make_claim(

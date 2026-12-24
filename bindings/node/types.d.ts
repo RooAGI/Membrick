@@ -29,6 +29,8 @@ export interface MemoryRecord {
   expires_at_ms: number | null
   supersedes_id: string | null
   metadata: Record<string, string>
+  /** A person's decision about this memory. Absent while nobody has decided. */
+  review?: 'approved' | 'rejected'
 }
 
 export interface SearchMemory {
@@ -46,6 +48,8 @@ export interface SearchMemory {
   valid_from?: string
   /** When Membrick stored the memory. Set by searches with validAt or knownAt. */
   recorded_at?: string
+  /** Set when a person approved this memory. */
+  review?: 'approved'
 }
 
 export interface MemorySearchResponse {
