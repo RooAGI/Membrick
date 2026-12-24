@@ -1,6 +1,7 @@
 use crate::index::{
     DocRecord, GlobalBm25Statistics, QueryTimings, SearchResult, TemporalQueryContext,
 };
+use rayon::prelude::*;
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,21 @@ impl SegmentedMemoryIndex {
     /// The catalog cache for this snapshot, for a store checkpoint to write.
     pub(crate) fn encode_catalog_cache(&self) -> anyhow::Result<Vec<u8>> {
         self.catalog.encode_cache(&self.segments)
+    }
+
+    /// Bring every segment's folder up to date for a store checkpoint. Only
+    /// segments changed since the last one are written. A folder left behind
+    /// only costs the next start a rebuild, so failures are reported, not
+    /// returned.
+    pub(crate) fn save_lexical_dirs_best_effort(&self) {
+        for segment in &self.segments {
+            let Some(dir) = segment.lexical_dir.as_deref() else {
+                continue;
+            };
+            if let Err(error) = segment.index.save_lexical_index(dir.path()) {
+                tracing::warn!("could not save a segment's lexical index: {error:#}");
+            }
+        }
     }
 
     pub fn segment_count(&self) -> usize {
@@ -248,7 +264,7 @@ impl SegmentedMemoryIndex {
             .collect::<HashMap<_, _>>();
         let mut seen_segment_ids = HashSet::new();
         let mut seen_doc_ids = HashSet::new();
-        let mut segments = Vec::with_capacity(manifest.segments.len());
+        let mut grouped = Vec::with_capacity(manifest.segments.len());
 
         for entry in &manifest.segments {
             if !seen_segment_ids.insert(entry.segment_id.as_str()) {
@@ -270,16 +286,20 @@ impl SegmentedMemoryIndex {
                 };
                 segment_records.push(Arc::clone(record));
             }
-            segments.push(build_memory_index_segment_with_shared_records(
-                entry.segment_id.clone(),
-                segment_records,
-                lexical_root,
-            ));
+            grouped.push((entry.segment_id.clone(), segment_records));
         }
 
         if seen_doc_ids.len() != records.len() {
             return Err("manifest does not assign every document".to_string());
         }
+        // Segments are independent, and each has its own folder. Collecting
+        // keeps the manifest's order.
+        let segments = grouped
+            .into_par_iter()
+            .map(|(segment_id, records)| {
+                build_memory_index_segment_with_shared_records(segment_id, records, lexical_root)
+            })
+            .collect();
         Self::from_segments_with_generation_and_lexical_root(segments, generation, lexical_root)
     }
 

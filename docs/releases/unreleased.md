@@ -13,6 +13,16 @@
   of the link is recorded. Links added this way by earlier versions count from
   the time their document was recorded.
 
+## Restarts reuse the search index
+
+- Memories added while Membrick is running no longer make the next start
+  rebuild their part of the search index. Each checkpoint now saves the parts
+  that changed.
+- Saved parts load in parallel.
+- The first start after upgrading from v0.10 or earlier still rebuilds the
+  index once, because those versions did not mark it as reusable. This can take
+  a minute or more for a large store.
+
 ## Compatibility
 
 - Searches without the new options return the same results as before.

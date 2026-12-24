@@ -507,6 +507,7 @@ impl IndexStore {
         let (single, manifest, catalog) = match snapshot {
             MemoryIndexSnapshot::Single(index) => (Some(index), None, None),
             MemoryIndexSnapshot::Segmented(index) => {
+                index.save_lexical_dirs_best_effort();
                 let catalog = index.encode_catalog_cache().unwrap_or_else(|error| {
                     tracing::warn!("could not prepare segment catalog cache: {error:#}");
                     Vec::new()
@@ -1201,6 +1202,7 @@ impl IndexStore {
                 persisted,
             )?,
             MemoryIndexSnapshot::Segmented(segmented) => {
+                segmented.save_lexical_dirs_best_effort();
                 persist_semantic_state(
                     paths,
                     None,
@@ -2611,6 +2613,70 @@ mod tests {
             .unwrap()
             .is_empty());
         drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reopening_uses_the_segment_indexes_saved_at_checkpoint() {
+        let root = relation_test_root("lexical-reopen");
+        let options = PipelineOptions {
+            memory_index_layout: MemoryIndexLayout::Segmented {
+                query_top_n: 4,
+                routing_strategy: crate::segments::SegmentRoutingStrategy::SparseOverlap,
+            },
+            ..PipelineOptions::default()
+        };
+        // A rebuild replaces `meta.json`; opening a folder leaves it alone.
+        let commits = || {
+            std::fs::read_dir(root.join("segment-lexical"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path().join("meta.json"))
+                .filter(|path| path.exists())
+                .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut store = IndexStore::at_path(&root, options.clone()).unwrap();
+        for doc in correction_docs() {
+            store.upsert(doc);
+        }
+        store.refresh().unwrap();
+
+        // One addition to a stored segment and one new segment, saved by each
+        // of the two ways a checkpoint is written.
+        for (doc_id, content, background) in [
+            ("nomad", "We deploy with Nomad.", false),
+            ("grafana", "We chart latency in Grafana.", true),
+        ] {
+            for group in ["session", doc_id] {
+                let mut doc = test_doc(&format!("{doc_id}-{group}"), Some(group), &[]);
+                doc.content = content.into();
+                doc.doc_length = doc.content.len();
+                store.upsert(doc);
+            }
+            store.refresh_without_checkpoint().unwrap();
+            if background {
+                let prepared = store.prepare_checkpoint().unwrap();
+                let view = store.published_read_view();
+                store
+                    .checkpoint_publication_view(&view, Some(&prepared))
+                    .unwrap();
+            } else {
+                store.refresh().unwrap();
+            }
+            let saved = commits();
+            let reopened = IndexStore::at_path(&root, options.clone()).unwrap();
+            assert_eq!(saved, commits(), "{doc_id}: a start rebuilt a segment");
+            let hits = reopened
+                .query_prepared_cached(
+                    &crate::query_plan::PreparedQuery::new(content),
+                    5,
+                    &BTreeMap::new(),
+                )
+                .unwrap();
+            assert!(hits.iter().any(|hit| hit.doc_id == format!("{doc_id}-session")));
+        }
+        assert_eq!(commits().len(), 3);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 

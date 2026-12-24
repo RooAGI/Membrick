@@ -1141,7 +1141,23 @@ impl MemoryIndex {
             is_synthetic_f: previous.is_synthetic_f,
             tag_links_f: previous.tag_links_f,
             ram_only: true,
+            saved: false.into(),
         })
+    }
+
+    /// Write this index to `lexical_dir` unless it is already there, so the
+    /// next start opens the folder instead of rebuilding it. An interrupted
+    /// write leaves the previous commit, which its fingerprint rejects.
+    pub(crate) fn save_lexical_index(&self, lexical_dir: &Path) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        let Some(lexical) = &self.lexical else {
+            return Ok(());
+        };
+        if !lexical.saved.load(Ordering::Acquire) {
+            Self::build_lexical_index(&self.docs, Some(lexical_dir))?;
+            lexical.saved.store(true, Ordering::Release);
+        }
+        Ok(())
     }
 
     fn build_lexical_index(
@@ -1300,6 +1316,7 @@ impl MemoryIndex {
             index,
             reader,
             ram_only: lexical_dir.is_none(),
+            saved: lexical_dir.is_some().into(),
             doc_id_f,
             content_f,
             headings_f,

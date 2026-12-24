@@ -616,9 +616,12 @@ pub(crate) struct LexicalIndex {
     /// A RAM index is carried forward across publications with a delta and an
     /// in-RAM commit, so publishing never opens, garbage-collects, or fsyncs
     /// a disk index. A disk-backed index (built at load) migrates to RAM on
-    /// its first refresh; the on-disk folder is only a load-time rebuild
-    /// target, never a per-publish write.
+    /// its first refresh; the on-disk folder is written at a checkpoint or by
+    /// a load-time rebuild, never per publish.
     pub(crate) ram_only: bool,
+    /// Whether the segment's folder on disk holds this index. Snapshots share
+    /// the index, so a checkpoint writes each changed segment once.
+    pub(crate) saved: std::sync::atomic::AtomicBool,
     pub(crate) doc_id_f: Field,
     pub(crate) content_f: Field,
     pub(crate) headings_f: Field,

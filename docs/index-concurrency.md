@@ -49,6 +49,10 @@ Startup replays complete transaction lines idempotently and discards an
 interrupted final line. Corruption in a committed transaction fails startup
 rather than silently losing accepted data.
 
+A checkpoint also saves the search index of each segment that changed. Startup
+opens a saved index when it matches the stored records, and rebuilds only the
+ones that do not, such as those written by an older Membrick version.
+
 `POST /flush` and `POST /v1/memories/refresh` wait for the captured target
 revision to publish and checkpoint. `wait_for_visibility=true` on an add waits
 for the accepted write to reach that published state and returns its final
