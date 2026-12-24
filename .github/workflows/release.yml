@@ -16,7 +16,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
+          # Linux programs need at least the glibc they were built with, so
+          # build on the oldest runner. 22.04 has glibc 2.35.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset_name: membrick-linux-x86_64
           - os: macos-latest
