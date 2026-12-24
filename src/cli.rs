@@ -580,7 +580,38 @@ pub struct Args {
 
 /// Parse CLI arguments from the environment.
 pub fn parse() -> Args {
-    Args::parse_from(normalize_provider_command(std::env::args()))
+    let args = normalize_provider_command(std::env::args());
+    if let Some(event) = unknown_hook_event(&args) {
+        // Agents keep hook commands in their own settings, so an entry written
+        // by another version can name an event this one does not have. An
+        // argument error exits with 2, which agents take as "block this".
+        eprintln!("membrick: ignoring unknown hook event '{event}'");
+        // Let the agent finish writing its input.
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        println!("{{}}");
+        std::process::exit(0);
+    }
+    Args::parse_from(args)
+}
+
+/// The event given to a `--<agent>-hook` option, when that option does not
+/// have it.
+fn unknown_hook_event(args: &[String]) -> Option<&str> {
+    let (at, option) = args.iter().enumerate().skip(1).find_map(|(at, arg)| {
+        let option = arg.strip_prefix("--")?;
+        let name = option.split('=').next()?;
+        name.ends_with("-hook").then_some((at, option))
+    })?;
+    let (name, event) = match option.split_once('=') {
+        Some((name, event)) => (name, event),
+        None => (option, args.get(at + 1)?.as_str()),
+    };
+    let command = Args::command();
+    let known = command
+        .get_arguments()
+        .find(|argument| argument.get_long() == Some(name))?
+        .get_possible_values();
+    (!known.iter().any(|value| value.matches(event, false))).then_some(event)
 }
 
 fn normalize_provider_command(args: impl IntoIterator<Item = String>) -> Vec<String> {

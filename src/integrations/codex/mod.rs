@@ -535,6 +535,9 @@ pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Resul
         .to_string_lossy()
         .into_owned();
     let mut settings = read_json_object(&settings_path)?;
+    // Every event, not only today's: an entry for an event we stopped using
+    // would otherwise stay behind and call a hook that no longer exists.
+    remove_codex_hooks(&mut settings);
     let hooks = settings
         .entry("hooks".to_string())
         .or_insert_with(|| json!({}));
@@ -556,22 +559,7 @@ pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Resul
         let entries = entries
             .as_array_mut()
             .with_context(|| format!("Codex hook event '{event_name}' must be an array"))?;
-        entries.retain_mut(|entry| {
-            let removed_managed_hook = entry
-                .get_mut("hooks")
-                .and_then(Value::as_array_mut)
-                .is_some_and(|hooks| {
-                    let before = hooks.len();
-                    hooks.retain(|hook| !is_membrick_hook(hook));
-                    hooks.len() != before
-                });
-            let hooks_are_empty = entry
-                .get("hooks")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty);
-            !(removed_managed_hook && hooks_are_empty)
-                && !entry.as_object().is_some_and(Map::is_empty)
-        });
+        entries.retain(|entry| !entry.as_object().is_some_and(Map::is_empty));
         entries.push(json!({
             "hooks": [{
                 "type": "command",
@@ -1699,6 +1687,38 @@ args = ["old"]
 
         fs::remove_dir_all(first_root).ok();
         fs::remove_dir_all(second_root).ok();
+    }
+
+    /// Versions before 0.3.0 installed a `PermissionRequest` hook.
+    #[test]
+    fn install_removes_our_hooks_from_events_we_no_longer_use() {
+        let settings_path = temp_path("codex-stale-hooks");
+        let ours = json!({"type":"command", "command":"'/old/lint-ai' --codex-hook permission-request"});
+        let other = json!({"type":"command", "command":"other-tool --ask"});
+        fs::write(
+            &settings_path,
+            json!({"hooks":{
+                "PermissionRequest":[{"hooks":[ours]}, {"matcher":"Bash", "hooks":[ours, other]}],
+                "RetiredEvent":[{"hooks":[ours]}],
+                "UserEvent":[{"hooks":[other]}],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+
+        install_hook_settings(&env::current_dir().unwrap(), Some(&settings_path)).unwrap();
+
+        let settings: Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        let hooks = &settings["hooks"];
+        assert_eq!(
+            hooks["PermissionRequest"],
+            json!([{"matcher":"Bash", "hooks":[other]}])
+        );
+        assert!(hooks.get("RetiredEvent").is_none());
+        assert_eq!(hooks["UserEvent"], json!([{"hooks":[other]}]));
+        assert_eq!(hooks["Stop"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_file(settings_path);
     }
 
     #[test]
