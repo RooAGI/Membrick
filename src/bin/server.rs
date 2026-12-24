@@ -1760,10 +1760,9 @@ async fn authorize(
                     .into_response()
             }
         };
-        // JWT currently establishes a user identity only. Until the server
-        // defines and validates an administrative role, JWT identities must
-        // not read workspace-wide operational telemetry.
-        if is_workspace_operation_path(path) {
+        // This JWT establishes a user identity only, with no role, so it opens
+        // nothing beyond the routes that act as that user.
+        if !is_user_memory_path(path) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({"detail":"workspace operations require server-token authentication"})),
@@ -1790,6 +1789,25 @@ async fn authorize(
         }
     }
     next.run(request).await
+}
+
+/// Memory routes that act only as the signed-in user. Everything that is not
+/// listed here is closed to users, so a new route starts closed.
+fn is_user_memory_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/add"
+            | "/add/batch"
+            | "/flush"
+            | "/search"
+            | "/search/review"
+            | "/delete"
+            | "/supersede"
+            | "/expire"
+            | "/v1/memories"
+            | "/provider-memory/add/batch"
+            | "/provider-memory/search"
+    ) || path.starts_with("/v1/memories/")
 }
 
 fn is_workspace_operation_path(path: &str) -> bool {
@@ -1828,6 +1846,7 @@ fn is_workspace_telemetry_path(path: &str) -> bool {
         "/api/events"
             | "/api/captures"
             | "/api/integrations"
+            | "/api/mcp-search-response"
             | "/api/sessions"
             | "/api/status"
             | "/api/timeseries"
@@ -3608,6 +3627,8 @@ mod tests {
                 "/api/events",
                 "/api/sessions/victim/events",
                 "/api/integrations",
+                "/api/mcp-search-response?search_id=victim",
+                "/api/not-a-route",
                 "/api/sessions",
                 "/api/status",
                 "/api/timeseries",
