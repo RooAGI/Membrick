@@ -1380,12 +1380,25 @@ pub(crate) fn automatic_context_for_hits(
         .collect()
 }
 
-/// Return a bounded, provider-neutral view of the indexed memories.
-pub(crate) fn list_memories(service: &MemoryService, limit: usize) -> Value {
+/// Return a bounded, provider-neutral view of the indexed memories, of one
+/// user when `only_user` is given.
+pub(crate) fn list_memories(
+    service: &MemoryService,
+    limit: usize,
+    only_user: Option<&str>,
+) -> Value {
     let memories = service
         .source_documents()
         .into_iter()
         .filter(|document| is_recorded_memory(document) && service.is_visible(document))
+        .filter(|document| {
+            only_user.is_none_or(|user| {
+                document
+                    .filters
+                    .get(crate::memory_api::USER_FILTER)
+                    .is_some_and(|owner| owner == user)
+            })
+        })
         .take(limit.clamp(1, 100))
         .map(|document| {
             json!({
@@ -3707,7 +3720,7 @@ mod tests {
             key_phrase_extraction_hash: String::new(),
         });
         let service = MemoryService::new(store);
-        let payload = list_memories(&service, 20);
+        let payload = list_memories(&service, 20, None);
         assert_eq!(payload["count"], 1);
         assert_eq!(
             payload["memories"][0]["source"],

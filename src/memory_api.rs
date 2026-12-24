@@ -60,7 +60,7 @@ pub use trust_review::{
     ReviewQueueRequest, ReviewState,
 };
 
-const USER_FILTER: &str = "memory_user_id";
+pub(crate) const USER_FILTER: &str = "memory_user_id";
 const SESSION_OBSERVATION_DOCUMENT_TYPE: &str = "session-observation";
 
 /// A durable request ID was reused with a payload that differs from its
@@ -2293,7 +2293,7 @@ impl MemoryService {
         feature = "roo-runtime"
     ))]
     pub(crate) fn list_memories_payload(&self, limit: usize) -> serde_json::Value {
-        crate::integrations::mcp_tools::list_memories(self, limit)
+        crate::integrations::mcp_tools::list_memories(self, limit, None)
     }
 
     /// Look up a source document by id, for tests that verify indexed

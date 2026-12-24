@@ -163,9 +163,12 @@ pub(super) async fn provider_memory_search(
     auth: Option<Extension<AuthContext>>,
     Json(value): Json<Value>,
 ) -> impl IntoResponse {
+    // A team pass already decided the store.
+    let in_team = auth.as_ref().is_some_and(|auth| auth.0.team_role.is_some());
     let requested_workspace = value
         .get("workspace")
         .and_then(Value::as_str)
+        .filter(|_| !in_team)
         .map(str::to_owned);
     if let Err(error) = tenant_check(&state, &value, auth.as_ref().map(|a| &a.0)) {
         return error.into_response();
@@ -442,13 +445,23 @@ pub(super) async fn provider_mcp_tool_call(
     auth: Option<Extension<AuthContext>>,
     Json(value): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(error) = tenant_check(&state, &value, auth.as_ref().map(|a| &a.0)) {
-        return error.into_response();
-    }
-    let workspace = value
-        .get("workspace")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    // A team pass decides both the user and the store, so the request need
+    // not repeat them and cannot change them.
+    let team_member = auth
+        .as_ref()
+        .and_then(|auth| Some((auth.0.user_id.clone(), auth.0.team_role?)));
+    let team_root = state.project_root.to_string_lossy();
+    let workspace = if team_member.is_some() {
+        team_root.as_ref()
+    } else {
+        if let Err(error) = tenant_check(&state, &value, auth.as_ref().map(|a| &a.0)) {
+            return error.into_response();
+        }
+        value
+            .get("workspace")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
     let runtime = match state.workspace_registry.resolve(workspace).await {
         Ok(runtime) => runtime,
         Err(error) => return error.into_response(),
@@ -475,6 +488,16 @@ pub(super) async fn provider_mcp_tool_call(
         )
             .into_response();
     };
+    if team_member
+        .as_ref()
+        .is_some_and(|(_, role)| !server_identity::role_may_call_tool(*role, &tool))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"detail":"this tool is not available to your role"})),
+        )
+            .into_response();
+    }
     let arguments = value.get("arguments").cloned().unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
         if tool == "search" {
@@ -540,8 +563,17 @@ pub(super) async fn provider_mcp_tool_call(
                     .and_then(Value::as_u64)
                     .unwrap_or(5)
                     .clamp(1, 20) as usize;
-                let filters = crate::integrations::mcp_tools::search_argument_filters(&arguments)
-                    .map_err(anyhow::Error::msg)?;
+                let mut filters =
+                    crate::integrations::mcp_tools::search_argument_filters(&arguments)
+                        .map_err(anyhow::Error::msg)?;
+                if team_member.is_some() {
+                    // Agents share the team's memories. What a person stored
+                    // under their own user stays theirs.
+                    filters.insert(
+                        crate::memory_api::USER_FILTER.to_string(),
+                        crate::MCP_MEMORY_USER_ID.to_string(),
+                    );
+                }
                 let as_of = crate::integrations::mcp_tools::search_as_of(&arguments)
                     .map_err(anyhow::Error::msg)?;
                 let view = runtime.staged_writer.read_view()?;
@@ -560,9 +592,14 @@ pub(super) async fn provider_mcp_tool_call(
                 } else {
                     "absent"
                 };
+                // Follow-up questions build on the same person's earlier ones.
+                let scope = match &team_member {
+                    Some((user_id, _)) => format!("{provider}:{user_id}"),
+                    None => provider.to_string(),
+                };
                 let mut payload = view.search_agent_cached(
                     query,
-                    provider,
+                    &scope,
                     session_id.as_deref(),
                     top_k,
                     &filters,
@@ -639,7 +676,7 @@ pub(super) async fn provider_mcp_tool_call(
                         write_arguments["session_id"] = json!(session_id);
                     }
                 }
-                let request = {
+                let mut request = {
                     let owner = runtime
                         .service
                         .read()
@@ -651,6 +688,13 @@ pub(super) async fn provider_mcp_tool_call(
                     )
                     .map_err(anyhow::Error::msg)?
                 };
+                if let Some((user_id, _)) = &team_member {
+                    // Who wrote it comes from the pass, not from the caller.
+                    request.filters.remove("recorded_by");
+                    request
+                        .metadata
+                        .insert("recorded_by".to_string(), json!(user_id));
+                }
                 let writer = &runtime.staged_writer;
                 let value = writer
                     .add_with_metadata(
@@ -733,7 +777,10 @@ pub(super) async fn provider_mcp_tool_call(
                     .unwrap_or(20)
                     .clamp(1, 100) as usize;
                 let view = runtime.staged_writer.read_view()?;
-                Ok(view.list_memories_payload(limit))
+                let only_user = team_member.is_some().then_some(crate::MCP_MEMORY_USER_ID);
+                Ok(crate::integrations::mcp_tools::list_memories(
+                    &view, limit, only_user,
+                ))
             }
             "info" => {
                 anyhow::ensure!(

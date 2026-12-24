@@ -134,8 +134,9 @@ updates this URL along with `resident_http_bind`.
 | `server_token` | Shared API bearer token. | Unset. Prefer `server_token_file` for deployed servers. |
 | `server_token_file` | File containing the shared API token. | Unset. If both token settings are present, the file value is used. An explicit `--server-token` overrides settings-file values. |
 | `jwt_secret` | Secret used to validate per-user HS256 JWTs. | Unset. JWTs require non-empty `sub` and valid `exp` claims. When configured, JWT authentication takes precedence over shared-token authentication. |
+| `[identity]` | `issuer`, `audience` and `jwks_file` for signed passes that name a person and a team. Each team gets its own store. | Unset. All three are required. Cannot be combined with `jwt_secret` or `tenant_id`. See [Teams with signed identity passes](server.md#teams-with-signed-identity-passes). |
 | `tenant_id` | Restricts requests to one configured tenant/user scope. | Unset. Requests with a different `user_id` are rejected. |
-| `allow_non_loopback` | Allows `bind` or `resident_http_bind` to listen beyond loopback. | `false`. Requires `server_token`, `server_token_file`, or `jwt_secret`; cannot be combined with `--allow-unauthenticated`. |
+| `allow_non_loopback` | Allows `bind` or `resident_http_bind` to listen beyond loopback. | `false`. Requires `server_token`, `server_token_file`, `jwt_secret`, or `[identity]`; cannot be combined with `--allow-unauthenticated`. |
 
 For remote access, keep the server on a private interface or network and
 terminate TLS at a trusted proxy. See [Run remotely](server.md#run-remotely)

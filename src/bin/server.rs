@@ -6,6 +6,8 @@ use server_writer::StagedWriter;
 mod server_dashboard_routes;
 #[path = "server_extension_events.rs"]
 mod server_extension_events;
+#[path = "server_identity.rs"]
+mod server_identity;
 #[path = "server_memory_routes.rs"]
 mod server_memory_routes;
 #[path = "server_operations_routes.rs"]
@@ -185,6 +187,7 @@ struct AppState {
     staged_writer: Option<StagedWriter>,
     token: Option<Arc<str>>,
     jwt_secret: Option<Arc<str>>,
+    identity: Option<Arc<server_identity::Identity>>,
     tenant_id: Option<Arc<str>>,
     telemetry: OperationalTelemetry,
     project_root: PathBuf,
@@ -268,13 +271,12 @@ impl WorkspaceRegistry {
         }
     }
 
-    fn register_primary(&self, runtime: WorkspaceRuntime) {
+    fn register_primary(&self, runtime: impl Into<Arc<WorkspaceRuntime>>) {
         // Inserted before the router is served, so this blocking lock is only
         // used during startup.
+        let runtime = runtime.into();
         let mut state = self.state.try_lock().expect("registry is not serving yet");
-        state
-            .entries
-            .insert(runtime.project_root.clone(), Arc::new(runtime));
+        state.entries.insert(runtime.project_root.clone(), runtime);
     }
 
     async fn release_failed_opening(&self, root: &PathBuf, opening: &Arc<tokio::sync::Mutex<()>>) {
@@ -299,6 +301,11 @@ impl WorkspaceRegistry {
         if !self.allowed_roots.contains(&root) {
             return Err(WorkspaceResolveError::NotAllowed);
         }
+        self.open(root).await
+    }
+
+    /// Open a root the caller has already checked, or return its open runtime.
+    async fn open(&self, root: PathBuf) -> Result<Arc<WorkspaceRuntime>, WorkspaceResolveError> {
         let opening = {
             let mut state = self.state.lock().await;
             if let Some(runtime) = state.entries.get(&root) {
@@ -802,10 +809,21 @@ pub(crate) async fn main() -> anyhow::Result<()> {
     crate::behood_query::set_enabled(bekind_enabled);
     args.server_token = normalize_secret(args.server_token);
     let jwt_secret = normalize_secret(settings.jwt_secret);
+    let identity = match settings.identity {
+        Some(identity) => {
+            anyhow::ensure!(
+                jwt_secret.is_none() && args.tenant_id.is_none() && !args.allow_unauthenticated,
+                "[identity] cannot be combined with jwt_secret, tenant_id or --allow-unauthenticated"
+            );
+            Some(Arc::new(server_identity::Identity::load(identity)?))
+        }
+        None => None,
+    };
+    let authenticated = args.server_token.is_some() || jwt_secret.is_some() || identity.is_some();
     ensure_bind_allowed(
         &args.bind,
         args.allow_non_loopback,
-        args.server_token.is_some() || jwt_secret.is_some(),
+        authenticated,
         args.allow_unauthenticated,
     )?;
     let service_registration = if args.resident_server {
@@ -861,7 +879,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
             ensure_bind_allowed(
                 bind,
                 args.allow_non_loopback,
-                args.server_token.is_some() || jwt_secret.is_some(),
+                authenticated,
                 args.allow_unauthenticated,
             )?;
         }
@@ -911,6 +929,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
         freshness = ?options.freshness_policy,
         server_token = if args.server_token.is_some() { "set" } else { "unset" },
         jwt_secret = if jwt_secret.is_some() { "set" } else { "unset" },
+        identity = if identity.is_some() { "set" } else { "unset" },
         "server settings"
     );
     // A resident opens its channels before it asks for the owner lock, and
@@ -1030,6 +1049,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
                 .server_token
                 .map(|s| Arc::<str>::from(s.trim().to_owned())),
             jwt_secret: jwt_secret.map(Arc::<str>::from),
+            identity,
             tenant_id: args
                 .tenant_id
                 .map(|s| Arc::<str>::from(s.trim().to_owned())),
@@ -1289,6 +1309,12 @@ async fn shutdown_signal() {
 }
 
 fn app_router(state: AppState) -> Router {
+    routes(state.clone()).layer(middleware::from_fn_with_state(state, authorize))
+}
+
+/// Every route, without the access check. Serve this only behind
+/// [`authorize`], which also hands signed-in users to their team's own copy.
+fn routes(state: AppState) -> Router {
     let router = Router::new()
         .merge(server_operations_routes::router())
         .merge(server_dashboard_routes::router())
@@ -1311,7 +1337,6 @@ fn app_router(state: AppState) -> Router {
                     MAX_CONCURRENT_REQUESTS,
                 )),
         )
-        .layer(middleware::from_fn_with_state(state.clone(), authorize))
         .with_state(state)
 }
 
@@ -1711,7 +1736,7 @@ async fn authorize(
     }
     if !browser_request_allowed(
         &headers,
-        state.token.is_some() || state.jwt_secret.is_some(),
+        state.token.is_some() || state.jwt_secret.is_some() || state.identity.is_some(),
     ) {
         return (
             StatusCode::FORBIDDEN,
@@ -1728,7 +1753,9 @@ async fn authorize(
         )
             .into_response();
     }
-    if is_workspace_operation_path(path) {
+    // With signed passes, the server token is the operator's key to the
+    // server's own project; everyone else reaches only their team.
+    if state.identity.is_some() || is_workspace_operation_path(path) {
         if let Some(expected) = state.token.as_deref() {
             let supplied = headers
                 .get("authorization")
@@ -1739,6 +1766,9 @@ async fn authorize(
                 return next.run(request).await;
             }
         }
+    }
+    if let Some(identity) = &state.identity {
+        return identity.serve(&state, request).await;
     }
     if let Some(secret) = state.jwt_secret.as_deref() {
         let supplied = headers
@@ -1762,10 +1792,9 @@ async fn authorize(
                     .into_response()
             }
         };
-        // JWT currently establishes a user identity only. Until the server
-        // defines and validates an administrative role, JWT identities must
-        // not read workspace-wide operational telemetry.
-        if is_workspace_operation_path(path) {
+        // This JWT establishes a user identity only, with no role, so it opens
+        // nothing beyond the routes that act as that user.
+        if !server_identity::is_user_memory_path(path) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({"detail":"workspace operations require server-token authentication"})),
@@ -1774,6 +1803,7 @@ async fn authorize(
         }
         request.extensions_mut().insert(AuthContext {
             user_id: claims.sub,
+            team_role: None,
         });
         return next.run(request).await;
     }
@@ -1830,6 +1860,7 @@ fn is_workspace_telemetry_path(path: &str) -> bool {
         "/api/events"
             | "/api/captures"
             | "/api/integrations"
+            | "/api/mcp-search-response"
             | "/api/memories"
             | "/api/memories/review"
             | "/api/sessions"
@@ -1850,6 +1881,8 @@ struct Claims {
 #[derive(Clone, Debug)]
 struct AuthContext {
     user_id: String,
+    /// Set when the request runs inside a team's own store.
+    team_role: Option<server_identity::Role>,
 }
 
 fn now_unix_ms() -> u64 {
@@ -2178,8 +2211,8 @@ fn ensure_bind_allowed(
     if allow_non_loopback {
         anyhow::ensure!(
             authentication_configured && !allow_unauthenticated,
-            "allow_non_loopback requires server_token, server_token_file, or jwt_secret in \
-             .membrick/server.toml (or --server-token), and cannot be combined with \
+            "allow_non_loopback requires server_token, server_token_file, jwt_secret, or \
+             [identity] in .membrick/server.toml (or --server-token), and cannot be combined with \
              --allow-unauthenticated"
         );
     }
@@ -2461,7 +2494,7 @@ mod tests {
         std::fs::canonicalize(path).unwrap()
     }
 
-    fn security_test_state(root: &std::path::Path) -> AppState {
+    pub(super) fn security_test_state(root: &std::path::Path) -> AppState {
         security_test_state_with_allowed_workspaces(root, std::iter::empty::<PathBuf>())
     }
 
@@ -2512,6 +2545,7 @@ mod tests {
             staged_writer: Some(writer),
             token: None,
             jwt_secret: Some("test-secret".into()),
+            identity: None,
             tenant_id: None,
             telemetry: OperationalTelemetry::new(),
             project_root: root.to_path_buf(),
@@ -3624,6 +3658,8 @@ mod tests {
                 "/api/events",
                 "/api/sessions/victim/events",
                 "/api/integrations",
+                "/api/mcp-search-response?search_id=victim",
+                "/api/not-a-route",
                 "/api/memories",
                 "/api/memories/review",
                 "/api/sessions",
@@ -4702,6 +4738,7 @@ mod tests {
             staged_writer: None,
             token: None,
             jwt_secret: None,
+            identity: None,
             tenant_id: None,
             telemetry: OperationalTelemetry::new(),
             project_root: std::env::current_dir().unwrap(),

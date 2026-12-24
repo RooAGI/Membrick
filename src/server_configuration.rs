@@ -35,12 +35,24 @@ pub(crate) struct ServerConfiguration {
     pub(crate) server_token_file: Option<PathBuf>,
     pub(crate) tenant_id: Option<String>,
     pub(crate) jwt_secret: Option<String>,
+    pub(crate) identity: Option<IdentityConfiguration>,
     pub(crate) ignore_paths: Option<Vec<String>>,
     pub(crate) allow_non_loopback: Option<bool>,
     pub(crate) adaptive_segment_max_n: Option<usize>,
     pub(crate) freshness: Option<crate::temporal::FreshnessPolicy>,
     pub(crate) logging: Option<LoggingConfiguration>,
     pub(crate) service_registration: Option<ServiceRegistrationConfiguration>,
+}
+
+/// Who may issue identity passes for this server. Every field is required,
+/// and a misspelled one is an error rather than a weaker check.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct IdentityConfiguration {
+    pub(crate) issuer: String,
+    pub(crate) audience: String,
+    /// JSON Web Key Set with the issuer's public keys.
+    pub(crate) jwks_file: PathBuf,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

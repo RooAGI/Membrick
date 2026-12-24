@@ -199,6 +199,64 @@ with a non-empty `sub` claim and a valid `exp` claim; that subject is treated
 as the authenticated `user_id` and must match the request scope. The JWT secret
 takes precedence over the shared `server_token` mode.
 
+### Teams with signed identity passes
+
+To serve several teams from one server, let your sign-in service issue a short
+signed pass for each person. Membrick checks the pass on every request and
+opens only that team's store. It holds public keys only, so it cannot issue
+passes itself.
+
+```toml
+[identity]
+issuer = "https://login.example.com"
+audience = "membrick"
+jwks_file = "/etc/membrick/identity-keys.json"
+```
+
+`jwks_file` is a JSON Web Key Set with RSA (RS256), EC P-256 (ES256) or Ed25519
+(EdDSA) public keys. Give each key a `kid` when there is more than one. The
+file is read again when it changes, so keys can be rotated without a restart.
+If the new file is broken, the server logs an error and keeps the previous
+keys.
+
+Send the pass as `Authorization: Bearer <pass>`. It is a JWT with these claims:
+
+| Claim | Meaning |
+|---|---|
+| `iss`, `aud` | Must equal the configured `issuer` and `audience`. |
+| `sub` | The person. Used as `user_id`. `mcp` is reserved. |
+| `team` | The team: 1 to 64 lowercase letters, digits or hyphens. |
+| `role` | `member` or `admin`. `member` when left out. |
+| `iat`, `exp` | Issue and expiry time, at most one hour apart. |
+
+A pass cannot be cancelled before it expires, so keep passes short.
+
+| Access | Member | Admin |
+|---|---|---|
+| Own memories: `/v1/memories*` and the older memory routes | Yes | Yes |
+| Agent tools `search`, `get_memory`, `list_memories`, `add_memory` | Yes | Yes |
+| Agent tool `delete_memory` | No | Yes |
+| Review: `/api/memories`, `/api/memories/review` | No | Yes |
+| Everything else, including hooks, transcript capture, boards and telemetry | No | No |
+
+- Memories saved with `add_memory` are shared by the team, and record who saved
+  them as `recorded_by`. Pass a `session_id` with `add_memory`.
+- Memories saved through `/v1/memories` belong to one person. Agent tools do
+  not return them to anyone. A team admin can see them on the review routes.
+- Any `workspace` in the request is ignored. The pass decides the store.
+- Each team is stored in `.membrick/teams/<team>`, created on first use. Open
+  teams count toward `--max-active-workspaces`, 8 by default, and stay open
+  until the server stops. Past the limit, a new team gets `429`.
+- A configured `server_token` is the operator's key. It reaches the server's
+  own project, not the teams.
+- Programs on the same machine that use the project's local socket reach the
+  server's own project without a pass, as before.
+
+`[identity]` cannot be combined with `jwt_secret`, `tenant_id` or
+`--allow-unauthenticated`. Membrick does not sign people in. The installed agent
+integrations and hooks do not send passes yet, so for now a client has to call
+the HTTP routes itself.
+
 The server exposes memory, provider, operations, and telemetry routes. See the
 [HTTP API overview](api/http-overview.md) for the current route inventory,
 authentication requirements, shared limits, and status codes. Endpoint schemas

@@ -23,8 +23,19 @@
   is current again.
 - Search results show which memories a person approved.
 
+## Teams
+
+- One server can hold several teams. With `[identity]` in the server settings,
+  each request carries a short signed pass that names a person, a team and a
+  role, and reaches only that team's own store. See
+  [Teams with signed identity passes](../server.md#teams-with-signed-identity-passes).
+
 ## Fixes
 
+- With `jwt_secret` set, a user's JWT could read a recorded agent search result
+  through `/api/mcp-search-response` by giving its search id. That route now
+  needs the server token, and user JWTs are refused on every route that is not
+  a user memory route.
 - The MCP `search` and `list_memories` tools no longer return expired
   memories. HTTP search already hid them. On a store with 48,000 memories the
   check adds about 26 ms to an MCP search.
