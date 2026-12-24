@@ -170,8 +170,8 @@ pub(super) async fn provider_memory_search(
     if let Err(error) = tenant_check(&state, &value, auth.as_ref().map(|a| &a.0)) {
         return error.into_response();
     }
-    let mut request = match serde_json::from_value::<SearchRequest>(value) {
-        Ok(request) => request,
+    let mut search = match serde_json::from_value::<SearchRequestWithFilterAst>(value) {
+        Ok(search) => search,
         Err(_) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -180,6 +180,14 @@ pub(super) async fn provider_memory_search(
                 .into_response()
         }
     };
+    if let Err(error) = search.as_of.validate() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": error.to_string()})),
+        )
+            .into_response();
+    }
+    let request = &mut search.request;
     if let Some(auth) = auth.as_ref() {
         request.scope = Some(auth.0.user_id.clone());
     } else if let Some(tenant) = state.tenant_id.as_deref() {
@@ -205,7 +213,7 @@ pub(super) async fn provider_memory_search(
         state.provider_published_view()
     };
     let started = Instant::now();
-    let result = published_view.and_then(|view| view.search_cached(request));
+    let result = published_view.and_then(|view| view.search_request_cached(search));
     state.telemetry.record_query(
         started.elapsed().as_millis() as u64,
         result.is_err(),
@@ -516,7 +524,7 @@ pub(super) async fn provider_mcp_tool_call(
             "search" => {
                 if arguments.as_object().is_some_and(|args| {
                     args.keys().any(|key| {
-                        !["query", "top_k", "provider", "session_id", "filters"].contains(&key.as_str())
+                        !crate::integrations::mcp_tools::SEARCH_ARGUMENTS.contains(&key.as_str())
                     })
                 }) {
                     anyhow::bail!("unknown search argument");
@@ -533,6 +541,8 @@ pub(super) async fn provider_mcp_tool_call(
                     .unwrap_or(5)
                     .clamp(1, 20) as usize;
                 let filters = crate::integrations::mcp_tools::search_argument_filters(&arguments)
+                    .map_err(anyhow::Error::msg)?;
+                let as_of = crate::integrations::mcp_tools::search_as_of(&arguments)
                     .map_err(anyhow::Error::msg)?;
                 let view = runtime.staged_writer.read_view()?;
                 let session_id = crate::integrations::mcp_tools::resolve_search_session_id(
@@ -556,6 +566,7 @@ pub(super) async fn provider_mcp_tool_call(
                     session_id.as_deref(),
                     top_k,
                     &filters,
+                    &as_of,
                 )?;
                 if let Some(object) = payload.as_object_mut() {
                     object.insert(

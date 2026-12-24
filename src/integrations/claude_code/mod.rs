@@ -922,7 +922,7 @@ impl ClaudeMcp {
         match tool_name {
             "search" => {
                 if let Some(name) =
-                    unknown_argument(&arguments, &["query", "top_k", "provider", "session_id", "filters"])
+                    unknown_argument(&arguments, mcp_tools::SEARCH_ARGUMENTS)
                 {
                     return Ok(error_response(
                         id,
@@ -947,6 +947,10 @@ impl ClaudeMcp {
                     Ok(filters) => filters,
                     Err(message) => return Ok(error_response(id, -32602, &message)),
                 };
+                let as_of = match mcp_tools::search_as_of(&arguments) {
+                    Ok(as_of) => as_of,
+                    Err(message) => return Ok(error_response(id, -32602, &message)),
+                };
                 let mut service = self.store()?;
                 let service = service.as_mut().expect("MCP store initialized");
                 #[cfg(test)]
@@ -966,13 +970,13 @@ impl ClaudeMcp {
                     Err(message) => return Ok(error_response(id, -32602, &message)),
                 };
                 let started = std::time::Instant::now();
-                let results = service.search_with_filters_and_comparison_operands(
+                let results = service.search_with_filters_as_of(
                     query,
                     crate::integrations::session_recording::RecordingProvider::Claude.as_str(),
                     session_id.as_deref(),
                     top_k,
                     &filters,
-                    None,
+                    &as_of,
                 );
                 let _ = crate::telemetry::record_project_query(
                     &self.root,
@@ -980,13 +984,14 @@ impl ClaudeMcp {
                     results.is_err(),
                     results
                         .as_ref()
-                        .is_ok_and(|(results, _)| results.is_empty()),
+                        .is_ok_and(|(results, _, _)| results.is_empty()),
                 );
-                let (results, comparison_operands) = results?;
+                let (results, comparison_operands, view) = results?;
                 let payload = service.search_results_payload_with_comparison_operands(
                     query,
                     results,
                     &comparison_operands,
+                    view.as_ref(),
                 );
                 Ok(JsonRpcResponse {
                     jsonrpc: "2.0",
@@ -1241,6 +1246,8 @@ impl ClaudeMcp {
                         "top_k": { "type": "integer", "minimum": 1, "maximum": 20, "default": DEFAULT_QUERY_TOP_K },
                         "provider": mcp_tools::provider_argument_schema(),
                         "filters": mcp_tools::filters_argument_schema(),
+                        "valid_at": mcp_tools::valid_at_argument_schema(),
+                        "known_at": mcp_tools::known_at_argument_schema(),
                         "session_id": { "type": "string", "description": "Optional conversation session id. When supplied, the search resolves follow-up phrasing and temporal anchors against the bounded prior state for this session before retrieval. When omitted, the search inherits the session most recently seen active in this workspace (tracked by Membrick hooks); omit entirely only for stateless search." },
                     },
                     "required": ["query"],

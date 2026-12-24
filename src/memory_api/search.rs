@@ -47,7 +47,34 @@ impl MemoryService {
     /// Search the already-published index snapshot. Server callers use this
     /// under a shared service lock after mutations have refreshed the index.
     pub fn search_cached(&self, request: SearchRequest) -> anyhow::Result<SearchResponse> {
-        self.search_impl_cached(request, None)
+        self.search_impl_cached(request, None, &SearchAsOf::default())
+    }
+
+    /// Search as of an earlier date: what was true then, what had been
+    /// recorded by then, or both. See [`SearchAsOf`].
+    pub fn search_as_of(
+        &mut self,
+        request: SearchRequest,
+        as_of: &SearchAsOf,
+    ) -> anyhow::Result<SearchResponse> {
+        self.backfill_key_phrases();
+        self.flush()?;
+        self.search_impl_cached(request, None, as_of)
+    }
+
+    /// Run a full search request against the published index snapshot.
+    pub fn search_request_cached(
+        &self,
+        request: SearchRequestWithFilterAst,
+    ) -> anyhow::Result<SearchResponse> {
+        if let Some(filter_ast) = request.filter_ast.as_ref() {
+            filter_ast.validate_mem0_fields()?;
+        }
+        self.search_impl_cached(
+            request.request,
+            request.filter_ast.as_ref(),
+            &request.as_of,
+        )
     }
 
     pub fn search_cached_with_filter_ast(
@@ -56,7 +83,7 @@ impl MemoryService {
         filter_ast: &Mem0FilterExpr,
     ) -> anyhow::Result<SearchResponse> {
         filter_ast.validate_mem0_fields()?;
-        self.search_impl_cached(request, Some(filter_ast))
+        self.search_impl_cached(request, Some(filter_ast), &SearchAsOf::default())
     }
 
     fn search_impl(
@@ -133,7 +160,9 @@ impl MemoryService {
         &self,
         request: SearchRequest,
         filter_ast: Option<&Mem0FilterExpr>,
+        as_of: &SearchAsOf,
     ) -> anyhow::Result<SearchResponse> {
+        as_of.validate()?;
         if !request.user_id.trim().is_empty() {
             validate_identifier(&request.user_id, "user_id")?;
         }
@@ -158,6 +187,20 @@ impl MemoryService {
                     filters.insert(key.clone(), value.clone());
                 }
             }
+        }
+        if let Some(view) = self.as_of_view(as_of, &filters, filter_ast)? {
+            let (results, _) = self
+                .search_with_filters_cached_and_allowed_doc_ids_and_comparison_operands(
+                    &request.query,
+                    &scope,
+                    request.session_id.as_deref(),
+                    request.top_k,
+                    &filters,
+                    request.reference_date.as_deref(),
+                    None,
+                    Some(&view),
+                )?;
+            return Ok(self.format_as_of_response(results, &view));
         }
         let results = if let Some(filter_ast) = filter_ast {
             let allowed = self.filter_ast_doc_ids(&filters, filter_ast);
@@ -315,6 +358,7 @@ impl MemoryService {
                 filters,
                 reference_date,
                 Some(&allowed_doc_ids),
+                None,
             )
         } else {
             self.search_with_filters_cached_and_comparison_operands(
@@ -567,6 +611,7 @@ impl MemoryService {
             filters,
             reference_date,
             None,
+            None,
         )
     }
 
@@ -588,10 +633,60 @@ impl MemoryService {
             filters,
             reference_date,
             additional_allowed_doc_ids,
+            None,
         )
         .map(|(results, _)| results)
     }
 
+    /// Agent-facing search with an optional as-of date. Refreshes first, like
+    /// every search on a writable service.
+    pub(crate) fn search_with_filters_as_of(
+        &mut self,
+        query: &str,
+        scope: &str,
+        session_id: Option<&str>,
+        top_k: usize,
+        filters: &BTreeMap<String, String>,
+        as_of: &SearchAsOf,
+    ) -> anyhow::Result<(Vec<crate::SearchResult>, Vec<String>, Option<AsOfView>)> {
+        if as_of.is_empty() {
+            return self
+                .search_with_filters_and_comparison_operands(
+                    query, scope, session_id, top_k, filters, None,
+                )
+                .map(|(results, operands)| (results, operands, None));
+        }
+        self.backfill_key_phrases();
+        self.flush()?;
+        self.search_with_filters_cached_as_of(query, scope, session_id, top_k, filters, as_of)
+    }
+
+    /// [`Self::search_with_filters_as_of`] over the published snapshot.
+    pub(crate) fn search_with_filters_cached_as_of(
+        &self,
+        query: &str,
+        scope: &str,
+        session_id: Option<&str>,
+        top_k: usize,
+        filters: &BTreeMap<String, String>,
+        as_of: &SearchAsOf,
+    ) -> anyhow::Result<(Vec<crate::SearchResult>, Vec<String>, Option<AsOfView>)> {
+        let view = self.as_of_view(as_of, filters, None)?;
+        let (results, comparison_operands) = self
+            .search_with_filters_cached_and_allowed_doc_ids_and_comparison_operands(
+                query,
+                scope,
+                session_id,
+                top_k,
+                filters,
+                None,
+                None,
+                view.as_ref(),
+            )?;
+        Ok((results, comparison_operands, view))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn search_with_filters_cached_and_allowed_doc_ids_and_comparison_operands(
         &self,
         query: &str,
@@ -601,7 +696,14 @@ impl MemoryService {
         filters: &BTreeMap<String, String>,
         reference_date: Option<&str>,
         additional_allowed_doc_ids: Option<&HashSet<String>>,
+        as_of: Option<&AsOfView>,
     ) -> anyhow::Result<(Vec<crate::SearchResult>, Vec<String>)> {
+        // An as-of view already applies the filters and its own visibility.
+        let additional_allowed_doc_ids = as_of
+            .map(|view| &view.allowed)
+            .or(additional_allowed_doc_ids);
+        let reference_date =
+            reference_date.or_else(|| as_of.map(|view| view.reference_date.as_str()));
         // Prepare the question once. Session follow-ups must be resolved from
         // the raw question before PreparedQuery derives its analysis and
         // augmented lexical search text.
@@ -691,6 +793,7 @@ impl MemoryService {
                             depth,
                             filters,
                             allowed_doc_ids,
+                            as_of.map(|view| &view.relations),
                         )?
                     }
                     None => self
@@ -714,7 +817,7 @@ impl MemoryService {
                     side_results.truncate(depth);
                 }
                 let user_id = filters.get(USER_FILTER).cloned().unwrap_or_default();
-                let mut structured = if user_id.is_empty() {
+                let mut structured = if user_id.is_empty() || as_of.is_some() {
                     Vec::new()
                 } else {
                     let request = SearchRequest {
@@ -752,6 +855,7 @@ impl MemoryService {
                     depth,
                     filters,
                     allowed_doc_ids,
+                    as_of.map(|view| &view.relations),
                 )?,
                 None => self
                     .store
@@ -782,7 +886,8 @@ impl MemoryService {
         // ahead of the lexical results. The ownership filter comes from the
         // caller's filters when present (benchmark); provider-scoped callers
         // (MCP) get no structured results, which is safe — lexical still works.
-        let mut structured = if is_explicit_comparison {
+        // As-of searches skip it too: its index is built from today's memories.
+        let mut structured = if is_explicit_comparison || as_of.is_some() {
             Vec::new()
         } else {
             let user_id = filters.get(USER_FILTER).cloned().unwrap_or_default();

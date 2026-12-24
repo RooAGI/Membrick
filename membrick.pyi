@@ -153,6 +153,8 @@ class Memory:
         scope: Optional[str] = ...,
         reference_date: Optional[str] = ...,
         options: Optional[Sequence[str]] = ...,
+        valid_at: Optional[str] = ...,
+        known_at: Optional[str] = ...,
     ) -> MemorySearchResponse: ...
 
     def workspace_search(
@@ -247,6 +249,8 @@ class MemorySession:
         scope: Optional[str] = ...,
         reference_date: Optional[str] = ...,
         options: Optional[Sequence[str]] = ...,
+        valid_at: Optional[str] = ...,
+        known_at: Optional[str] = ...,
     ) -> MemorySearchResponse: ...
 
     def review_search(self, search_id: str) -> SearchReviewResponse: ...

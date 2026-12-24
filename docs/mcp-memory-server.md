@@ -32,7 +32,7 @@ operations. Tool availability can vary slightly by provider; Codex also has the
 
 | Tool | What it does |
 | --- | --- |
-| `search` | Search indexed workspace content and return ranked results with source evidence. |
+| `search` | Search indexed workspace content and return ranked results with source evidence. `valid_at` and `known_at` [search as of an earlier date](search.md#search-as-of-an-earlier-date). |
 | `info` | Report workspace and connection information. |
 | `list_memories` | List bounded previews of indexed agent memories. |
 | `add_memory` | Add a memory you choose to save. |

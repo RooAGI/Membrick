@@ -15,9 +15,11 @@ mod server_provider_routes;
 
 use crate::memory_api::{
     AddRequest, AddRequestWithMetadata, DeleteRequest, GetRequest, ListRequest, Mem0FilterExpr,
-    MemoryService, MemoryStore, SearchRequest, SearchRequestWithFilterAst, SupersedeRequest,
+    MemoryService, MemoryStore, SearchRequestWithFilterAst, SupersedeRequest,
     UpdateRequestWithMetadata,
 };
+#[cfg(test)]
+use crate::memory_api::SearchRequest;
 use crate::segments::SegmentRoutingStrategy;
 use crate::telemetry::{
     project_query_snapshot, provider_lifecycle_status, OperationalTelemetry,
@@ -2692,6 +2694,7 @@ mod tests {
                 None,
                 10,
                 &BTreeMap::new(),
+                &crate::memory_api::SearchAsOf::default(),
             )
             .unwrap();
         assert!(
@@ -3236,6 +3239,17 @@ mod tests {
         )
         .await;
         assert!(foreign["data"].as_array().unwrap().is_empty());
+        // Nothing had been recorded in 2020, and a date that cannot be read
+        // is refused instead of quietly answering for today.
+        let as_of = |known_at: &str| json!({"query":"quartz","user_id":"alice","top_k":10,"known_at":known_at});
+        let (status, past) = post(&app, "/search", as_of("2020-01-01")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(past["data"].as_array().unwrap().is_empty());
+        let (_, later) = post(&app, "/search", as_of("2999-01-01")).await;
+        assert!(later["data"][0]["recorded_at"].is_string());
+        let (status, refused) = post(&app, "/search", as_of("last week")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(refused["detail"].as_str().unwrap().contains("known_at"));
         let (_, receipt) = post(&app, "/add?wait_for_visibility=true", payload).await;
         assert!(receipt["adjudication"].is_object());
         assert_eq!(

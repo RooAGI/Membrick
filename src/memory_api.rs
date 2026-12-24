@@ -36,6 +36,7 @@ pub(crate) mod workspace;
 #[cfg(any(feature = "claude-code", feature = "codex"))]
 pub(crate) mod transcript_capture;
 
+mod as_of_search;
 mod enrich;
 mod key_phrases;
 mod mem0_filter;
@@ -46,6 +47,8 @@ mod staged;
 #[cfg(test)]
 mod tests;
 
+pub use as_of_search::SearchAsOf;
+pub(crate) use as_of_search::{document_times, valid_from_millis, AsOfView};
 use key_phrases::KeyPhraseEnrichment;
 pub use mem0_filter::{Mem0FilterExpr, Mem0FilterOperator};
 use review::{SearchHistoryIndex, SearchReviewStateIndex};
@@ -301,6 +304,9 @@ pub struct SearchRequestWithFilterAst {
     pub request: SearchRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter_ast: Option<Mem0FilterExpr>,
+    /// `valid_at` and `known_at`, for searching as of an earlier date.
+    #[serde(flatten)]
+    pub as_of: SearchAsOf,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -515,6 +521,12 @@ pub struct SearchMemory {
     /// Claim level lifecycle and assertion state for the returned source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claim_states: Vec<crate::semantic_relations::SemanticClaimState>,
+    /// When the memory became true. Set only by as-of searches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    /// When this store learned the memory. Set only by as-of searches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_at: Option<String>,
 }
 
 /// Backing corpus selected by the resident workspace owner. Callers enqueue
@@ -2180,12 +2192,14 @@ impl MemoryService {
         query: &str,
         results: Vec<crate::SearchResult>,
         comparison_operands: &[String],
+        as_of: Option<&AsOfView>,
     ) -> serde_json::Value {
         crate::integrations::mcp_tools::search_results_for_query_with_comparison_operands(
             self,
             query,
             results,
             comparison_operands,
+            as_of,
         )
     }
 
@@ -2204,19 +2218,17 @@ impl MemoryService {
         session_id: Option<&str>,
         top_k: usize,
         filters: &BTreeMap<String, String>,
+        as_of: &SearchAsOf,
     ) -> anyhow::Result<serde_json::Value> {
-        let (results, comparison_operands) = self
-            .search_with_filters_cached_and_comparison_operands(
-                query, scope, session_id, top_k, filters, None,
-            )?;
-        Ok(
-            crate::integrations::mcp_tools::search_results_for_query_with_comparison_operands(
-                self,
-                query,
-                results,
-                &comparison_operands,
-            ),
-        )
+        let (results, comparison_operands, view) = self.search_with_filters_cached_as_of(
+            query, scope, session_id, top_k, filters, as_of,
+        )?;
+        Ok(self.search_results_payload_with_comparison_operands(
+            query,
+            results,
+            &comparison_operands,
+            view.as_ref(),
+        ))
     }
 
     #[cfg(any(
@@ -2260,14 +2272,38 @@ impl MemoryService {
     /// and language bindings call this after [`MemoryService::search`];
     /// agent-facing callers use the shared `search_results` formatter instead.
     pub fn format_search_response(&self, results: Vec<crate::SearchResult>) -> SearchResponse {
+        self.shape_search_response(results, None)
+    }
+
+    fn format_as_of_response(
+        &self,
+        results: Vec<crate::SearchResult>,
+        view: &AsOfView,
+    ) -> SearchResponse {
+        self.shape_search_response(results, Some(view))
+    }
+
+    fn shape_search_response(
+        &self,
+        results: Vec<crate::SearchResult>,
+        as_of: Option<&AsOfView>,
+    ) -> SearchResponse {
         let data = results
             .into_iter()
             .filter_map(|result| {
                 self.store
                     .source_document_by_id(&result.doc_id)
-                    .filter(|doc| self.is_visible(doc))
+                    // An as-of view has already applied its own visibility.
+                    .filter(|doc| as_of.is_some() || self.is_visible(doc))
                     .map(|doc| {
-                        let record = memory_record(doc);
+                        let mut record = memory_record(doc);
+                        let (mut valid_from, mut recorded_at) = (None, None);
+                        if let Some(view) = as_of {
+                            (valid_from, recorded_at) = document_times(doc);
+                            if !view.knows_replacement_link(doc) {
+                                record.supersedes_id = None;
+                            }
+                        }
                         SearchMemory {
                             id: result.doc_id.clone(),
                             content: record.content,
@@ -2281,7 +2317,14 @@ impl MemoryService {
                             supersedes_id: record.supersedes_id,
                             relation_evidence: result.relation_evidence.clone(),
                             comparison_operands: result.comparison_operands.clone(),
-                            claim_states: self.store.semantic_claim_states(&result.doc_id),
+                            claim_states: match as_of {
+                                Some(view) => {
+                                    view.relations.claim_states_for_document(&result.doc_id)
+                                }
+                                None => self.store.semantic_claim_states(&result.doc_id),
+                            },
+                            valid_from,
+                            recorded_at,
                         }
                     })
             })

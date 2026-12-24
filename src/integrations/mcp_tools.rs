@@ -634,6 +634,7 @@ pub(crate) fn search_hook_documents_with_backend(
                     query,
                     results,
                     &comparison_operands,
+                    None,
                 ),
                 query,
             ))
@@ -695,6 +696,50 @@ pub(crate) fn search_provider_filters(
         "provider".to_string(),
         provider.to_string(),
     )]))
+}
+
+/// Every argument the `search` tool accepts.
+pub(crate) const SEARCH_ARGUMENTS: &[&str] = &[
+    "query",
+    "top_k",
+    "provider",
+    "session_id",
+    "filters",
+    "valid_at",
+    "known_at",
+];
+
+/// JSON Schema fragment for the optional `valid_at` search argument.
+pub(crate) fn valid_at_argument_schema() -> Value {
+    json!({
+        "type": "string",
+        "description": "Return what was true at this earlier time (RFC 3339 time or YYYY-MM-DD, whole UTC day), including memories that were replaced later. Omit for what is current."
+    })
+}
+
+/// JSON Schema fragment for the optional `known_at` search argument.
+pub(crate) fn known_at_argument_schema() -> Value {
+    json!({
+        "type": "string",
+        "description": "Use only what had been recorded by this earlier time (RFC 3339 time or YYYY-MM-DD, whole UTC day), e.g. to see what a past decision was based on. Combine with valid_at to ask what was then believed about another date."
+    })
+}
+
+/// Read and check the optional `valid_at` and `known_at` search arguments.
+pub(crate) fn search_as_of(
+    arguments: &Value,
+) -> Result<crate::memory_api::SearchAsOf, String> {
+    let date = |name: &str| match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.trim().to_string())),
+        Some(_) => Err(format!("{name} must be a string")),
+    };
+    let as_of = crate::memory_api::SearchAsOf {
+        valid_at: date("valid_at")?,
+        known_at: date("known_at")?,
+    };
+    as_of.validate().map_err(|error| error.to_string())?;
+    Ok(as_of)
 }
 
 /// JSON Schema fragment for the optional `filters` search argument.
@@ -813,12 +858,14 @@ pub(crate) fn search_results_for_query_with_comparison_operands(
     query: &str,
     results: Vec<SearchResult>,
     comparison_operands: &[String],
+    as_of: Option<&crate::memory_api::AsOfView>,
 ) -> Value {
     format_search_results_with_comparison_operands(
         service,
         Some(query),
         results,
         comparison_operands,
+        as_of,
     )
 }
 
@@ -831,7 +878,13 @@ fn format_search_results(
         .map(|query| service.comparison_operands_for_query(query))
         .filter(|operands| operands.len() == 2)
         .unwrap_or_default();
-    format_search_results_with_comparison_operands(service, query, results, &comparison_operands)
+    format_search_results_with_comparison_operands(
+        service,
+        query,
+        results,
+        &comparison_operands,
+        None,
+    )
 }
 
 #[derive(Default)]
@@ -982,6 +1035,7 @@ fn format_search_results_with_comparison_operands(
     query: Option<&str>,
     results: Vec<SearchResult>,
     comparison_operands: &[String],
+    as_of: Option<&crate::memory_api::AsOfView>,
 ) -> Value {
     let comparison_coverage = (!comparison_operands.is_empty()).then(|| {
         let sides = comparison_operands
@@ -1048,9 +1102,15 @@ fn format_search_results_with_comparison_operands(
             )
             .then(|| timestamp.clone())
             .flatten();
-            let claim_states = service.semantic_claim_states(&result.doc_id);
+            let claim_states = match as_of {
+                Some(view) => view.relations.claim_states_for_document(&result.doc_id),
+                None => service.semantic_claim_states(&result.doc_id),
+            };
+            // Source review compares with today's files, which an as-of
+            // search must not look at.
             let review = created_at
                 .as_deref()
+                .filter(|_| as_of.is_none())
                 .map(|date| review_sources(service, document, &content, date, &claim_states))
                 .unwrap_or_default();
             let modified_at = (timestamp_kind == crate::source::TimestampKind::SourceModified)
@@ -1059,7 +1119,7 @@ fn format_search_results_with_comparison_operands(
             let event_at = (timestamp_kind == crate::source::TimestampKind::WorkspaceEvent)
                 .then(|| timestamp.clone())
                 .flatten();
-            Some(json!({
+            let mut hit = json!({
                 "id": result.doc_id,
                 "doc_id": result.doc_id,
                 "rank": rank + 1,
@@ -1085,7 +1145,13 @@ fn format_search_results_with_comparison_operands(
                 "document_type": document.filters.get("document_type"),
                 "branch": document.filters.get("branch"),
                 "revision": document.filters.get("revision"),
-            }))
+            });
+            if as_of.is_some() {
+                let (valid_from, recorded_at) = crate::memory_api::document_times(document);
+                hit["valid_from"] = json!(valid_from);
+                hit["recorded_at"] = json!(recorded_at);
+            }
+            Some(hit)
         })
         .collect::<Vec<_>>();
     if comparison_operands.is_empty()
@@ -1093,10 +1159,14 @@ fn format_search_results_with_comparison_operands(
     {
         prioritize_fresh_results(&mut results);
     }
-    match comparison_coverage {
+    let mut payload = match comparison_coverage {
         Some(comparison) => json!({"results": results, "comparison": comparison}),
         None => json!({"results": results}),
+    };
+    if let Some(view) = as_of {
+        payload["as_of"] = json!(view.requested);
     }
+    payload
 }
 
 fn preserve_matched_excerpt(
@@ -1298,7 +1368,7 @@ pub(crate) fn automatic_context_for_hits(
     query: &str,
     hits: Vec<crate::SearchResult>,
 ) -> Vec<String> {
-    let payload = search_results_for_query_with_comparison_operands(service, query, hits, &[]);
+    let payload = search_results_for_query_with_comparison_operands(service, query, hits, &[], None);
     filter_automatic_context_results(payload, query)["results"]
         .as_array()
         .into_iter()
@@ -1821,6 +1891,7 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                     "session_id": {"type": "string", "description": "Conversation session ID. Defaults to the session most recently seen active in this workspace."},
                     "role": {"type": "string", "description": "Message role: \"user\" or \"assistant\". Defaults to \"assistant\".", "enum": ["user", "assistant"]},
                     "supersedes_id": {"type": "string", "description": "Memory ID this new memory corrects or replaces."},
+                    "valid_from": {"type": "string", "description": "When this became true, if earlier than now (RFC 3339 time or YYYY-MM-DD), e.g. for a decision made last month. Used by searches with valid_at."},
                     "seq": {"type": "integer", "minimum": 0, "description": "Position in an ordered sequence, e.g. tutorial step number. Stored as the queryable seq filter; search with filters {\"seq\": \"1\"} addresses the first step."},
                     "links": {"type": "array", "items": {"type": "string"}, "description": "Document ids this memory links to, e.g. previous and next step ids."},
                     "filters": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Plain structured filters stored as-is, e.g. {\"part\": \"1\", \"executable\": \"mcp\"}. Searchable via the search tool's filters argument."}
@@ -1987,6 +2058,7 @@ pub(crate) fn dispatch_memory_tool(
             "session_id",
             "role",
             "supersedes_id",
+            "valid_from",
             "seq",
             "links",
             "filters",
@@ -2192,6 +2264,7 @@ pub(crate) fn build_add_memory_request(
                 "session_id",
                 "role",
                 "supersedes_id",
+                "valid_from",
                 "seq",
                 "links",
                 "filters",
@@ -2248,12 +2321,23 @@ pub(crate) fn build_add_memory_request(
         Some(_) => return Err("links must be an array of document id strings".to_string()),
     };
     let filters = parse_string_filters(arguments.get("filters"), "filters")?;
+    let valid_from = match arguments.get("valid_from") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .and_then(crate::memory_api::valid_from_millis)
+                .ok_or_else(|| {
+                    "valid_from must be an RFC 3339 time or a YYYY-MM-DD date".to_string()
+                })?,
+        ),
+    };
     Ok(AddRequestWithMetadata {
         request: AddRequest {
             request_id: request_id.to_string(),
             messages: vec![Message {
                 role: role.to_string(),
-                timestamp: None,
+                timestamp: valid_from,
                 content: content.to_string(),
                 expires_at_ms: None,
                 supersedes_id: arguments
@@ -3247,6 +3331,69 @@ mod tests {
             .iter()
             .all(|result| result.doc_id
                 != crate::memory_api::memory_document_id("mcp", "old-limit", 0)));
+    }
+
+    #[test]
+    fn agents_can_record_and_search_an_earlier_date() {
+        let mut service = memory_service();
+        let old_id = crate::memory_api::memory_document_id("mcp", "old-limit", 0);
+        for arguments in [
+            json!({"content": "The API rate limit is 100 requests per minute.",
+                   "request_id": "old-limit", "session_id": "s1", "valid_from": "2026-01-01"}),
+            json!({"content": "The API rate limit is 200 requests per minute.",
+                   "request_id": "new-limit", "session_id": "s1", "valid_from": "2026-03-01",
+                   "supersedes_id": old_id}),
+        ] {
+            dispatch_memory_tool("add_memory", &arguments, &mut service, "claude").unwrap();
+        }
+        let mut search = |arguments: Value| {
+            let as_of = search_as_of(&arguments).unwrap();
+            let (results, operands, view) = service
+                .search_with_filters_as_of(
+                    "API rate limit",
+                    "test",
+                    None,
+                    10,
+                    &BTreeMap::new(),
+                    &as_of,
+                )
+                .unwrap();
+            service.search_results_payload_with_comparison_operands(
+                "API rate limit",
+                results,
+                &operands,
+                view.as_ref(),
+            )
+        };
+        let past = search(json!({"valid_at": "2026-02-01"}));
+        assert_eq!(past["as_of"], json!({"valid_at": "2026-02-01"}));
+        assert_eq!(past["results"].as_array().unwrap().len(), 1, "{past}");
+        assert_eq!(past["results"][0]["id"], json!(old_id));
+        assert_eq!(past["results"][0]["semantic_status"], json!("current"));
+        assert_eq!(past["results"][0]["superseded_by"], Value::Null);
+        assert_eq!(
+            past["results"][0]["valid_from"],
+            json!("2026-01-01T00:00:00Z")
+        );
+
+        // An ordinary search keeps its shape and returns only what is current.
+        let today = search(json!({}));
+        assert!(today.get("as_of").is_none());
+        assert_eq!(today["results"].as_array().unwrap().len(), 1, "{today}");
+        assert_ne!(today["results"][0]["id"], json!(old_id));
+        assert!(today["results"][0].get("valid_from").is_none());
+
+        assert!(search_as_of(&json!({"known_at": "soon"})).is_err());
+        assert!(search_as_of(&json!({"valid_at": 2026})).is_err());
+        let error = dispatch_memory_tool(
+            "add_memory",
+            &json!({"content": "x", "request_id": "bad-date", "session_id": "s1",
+                    "valid_from": "someday"}),
+            &mut service,
+            "claude",
+        )
+        .unwrap_err();
+        assert!(error.contains("valid_from"), "{error}");
     }
 
     #[test]

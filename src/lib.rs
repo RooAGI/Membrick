@@ -147,8 +147,8 @@ pub use crate::memory_api::{
     UpdateRequest,
 };
 pub use crate::memory_api::{
-    AddRequestWithMetadata, AddResponse, ListResponse, MemoryRecord, Message, SearchMemory,
-    ReviewSearchResult, SearchResponse, SearchReviewExactIndexing,
+    AddRequestWithMetadata, AddResponse, ListResponse, MemoryRecord, Message, SearchAsOf,
+    SearchMemory, ReviewSearchResult, SearchResponse, SearchReviewExactIndexing,
     SearchReviewHistoryIncomplete, SearchReviewHistoryStatus, SearchReviewIndexingStatus,
     SearchReviewPage, SearchReviewPageEntry, SearchReviewPageIndexing, SearchReviewResponse,
     StagedAddResponse,
@@ -534,7 +534,8 @@ impl PySdkMemoryClient {
         json_to_python(py, &responses)
     }
 
-    #[pyo3(signature = (query, user_id, top_k=10, session_id=None, filters=None, scope=None, reference_date=None, options=None))]
+    #[pyo3(signature = (query, user_id, top_k=10, session_id=None, filters=None, scope=None, reference_date=None, options=None, valid_at=None, known_at=None))]
+    #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
         py: Python<'_>,
@@ -546,6 +547,8 @@ impl PySdkMemoryClient {
         scope: Option<String>,
         reference_date: Option<String>,
         options: Option<Vec<String>>,
+        valid_at: Option<String>,
+        known_at: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         let client = self.client.clone();
         let result = py
@@ -560,6 +563,7 @@ impl PySdkMemoryClient {
                         scope,
                         reference_date,
                         options,
+                        as_of: SearchAsOf { valid_at, known_at },
                     },
                 )
             })
@@ -1452,7 +1456,8 @@ impl PySdkMemorySession {
         json_to_python(py, &result)
     }
 
-    #[pyo3(signature = (query, top_k=10, filters=None, scope=None, reference_date=None, options=None))]
+    #[pyo3(signature = (query, top_k=10, filters=None, scope=None, reference_date=None, options=None, valid_at=None, known_at=None))]
+    #[allow(clippy::too_many_arguments)]
     fn search(
         &self,
         py: Python<'_>,
@@ -1462,6 +1467,8 @@ impl PySdkMemorySession {
         scope: Option<String>,
         reference_date: Option<String>,
         options: Option<Vec<String>>,
+        valid_at: Option<String>,
+        known_at: Option<String>,
     ) -> PyResult<Py<PyAny>> {
         let client = self.client.clone();
         let user_id = self.user_id.clone();
@@ -1478,6 +1485,7 @@ impl PySdkMemorySession {
                         scope,
                         reference_date,
                         options,
+                        as_of: SearchAsOf { valid_at, known_at },
                     },
                 )
             })

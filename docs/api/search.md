@@ -39,6 +39,12 @@ reviewing the exact query and ranked result snapshot later.
 | `scope` | string | No | none | Conversation-state scope, separate from document ownership |
 | `reference_date` | string | No | today | Date anchor for relative time expressions |
 | `options` | array of strings | No | none | Reserved; accepted by the schema and SDKs but currently has no effect. |
+| `valid_at` | string | No | none | Return what was true at this RFC 3339 time or `YYYY-MM-DD` date |
+| `known_at` | string | No | none | Use only what had been recorded by this RFC 3339 time or `YYYY-MM-DD` date |
+
+See [Search as of an earlier date](../search.md#search-as-of-an-earlier-date)
+for `valid_at` and `known_at`. Node.js names them `validAt` and `knownAt`; Rust
+takes them in `SearchOptions::as_of`. An unreadable date returns `422`.
 
 With `session_id`, Membrick uses recent conversation state to interpret
 follow-up phrasing and time anchors. To list only one session's memories, use
@@ -82,6 +88,7 @@ Each item in `data` has these fields:
 | `relation_evidence` | Evidence for a structured relation hit, when present |
 | `comparison_operands` | Query comparison sides the hit was retrieved for, when present |
 | `claim_states` | Current or superseded claim details, when present |
+| `valid_from`, `recorded_at` | When the memory became true and when it was stored. Only in searches with `valid_at` or `known_at` |
 
 Empty optional fields are omitted. Ordering is the relevance ranking for that
 call and not a stable contract.

@@ -191,6 +191,44 @@ impl SemanticRelationStore {
             .flat_map(|doc| extract_claims(doc))
             .collect::<Vec<_>>();
         claims.sort_by(canonical_claim_cmp);
+        Ok(Self::from_claims(documents, docs_by_id, claims, options))
+    }
+
+    /// Relations as they would stand if `documents` were the whole corpus.
+    /// Reuses the claims this store already extracted, so every document must
+    /// have the content it had when this store was built.
+    pub(crate) fn among_documents<'a>(
+        &self,
+        documents: impl IntoIterator<Item = &'a SourceDocument>,
+        options: SupersessionOptions,
+    ) -> anyhow::Result<Self> {
+        if !options.enabled {
+            return Ok(Self::default());
+        }
+        options.validate()?;
+        let mut documents = documents.into_iter().collect::<Vec<_>>();
+        documents.sort_by(|a, b| a.doc_id.cmp(&b.doc_id));
+        let docs_by_id = documents
+            .iter()
+            .map(|doc| (doc.doc_id.as_str(), *doc))
+            .collect::<HashMap<_, _>>();
+        // `claims` is already in canonical order.
+        let claims = self
+            .claims
+            .iter()
+            .filter(|claim| docs_by_id.contains_key(claim.source_doc_id.as_str()))
+            .cloned()
+            .collect();
+        Ok(Self::from_claims(documents, docs_by_id, claims, options))
+    }
+
+    /// Build every relation and state from claims in canonical order.
+    fn from_claims(
+        documents: Vec<&SourceDocument>,
+        docs_by_id: HashMap<&str, &SourceDocument>,
+        claims: Vec<SemanticClaim>,
+        options: SupersessionOptions,
+    ) -> Self {
         let claim_by_id = claims
             .iter()
             .map(|claim| (claim.claim_id.clone(), claim.clone()))
@@ -254,7 +292,7 @@ impl SemanticRelationStore {
             &claim_by_id,
             options,
         );
-        Ok(Self {
+        Self {
             claims,
             relations,
             document_states,
@@ -265,7 +303,7 @@ impl SemanticRelationStore {
             explicit_relations,
             supersedes_links,
             initialized: true,
-        })
+        }
     }
 
     /// Incrementally refreshes the store after `changed` documents were

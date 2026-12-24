@@ -208,6 +208,7 @@ test('Memory remote calls preserve explicit and restored session identity', asyn
 })
 
 test('Memory remote CRUD returns consistent operation shapes', async (t) => {
+  const searches = []
   const record = {
     id: 'client-memory-1', content: 'user: Alice prefers tea', role: 'user', user_id: 'alice',
     session_id: 'conversation-1', created_at: null, expires_at_ms: null,
@@ -226,6 +227,7 @@ test('Memory remote CRUD returns consistent operation shapes', async (t) => {
     if (request.method === 'POST' && url.pathname === '/v1/memories') {
       send(201, { success: true, request_id: body.request_id, user_id: body.user_id, session_id: resolveServerSession(body) })
     } else if (request.method === 'POST' && url.pathname === '/v1/memories/search') {
+      searches.push(body)
       send(200, { search_id: 'memory:remote-search-1', data: [{ ...record, score: 0.9 }] })
     } else if (request.method === 'POST' && url.pathname === '/v1/memories/search/review') {
       send(200, { search_id: body.search_id, reviewed: false, search: {}, result: {}, documents: [], prior_feedback: null })
@@ -253,6 +255,10 @@ test('Memory remote CRUD returns consistent operation shapes', async (t) => {
   const search = await client.search('Alice preferences', 'alice', { topK: 10 })
   assert.equal(search.data[0].id, record.id)
   assert.equal(search.search_id, 'memory:remote-search-1')
+  await client.search('Alice preferences', 'alice', { validAt: '2026-03-01', knownAt: '2026-04-01' })
+  assert.equal('valid_at' in searches[0], false)
+  assert.equal(searches[1].valid_at, '2026-03-01')
+  assert.equal(searches[1].known_at, '2026-04-01')
   assert.equal((await client.reviewSearch(search.search_id, 'alice')).search_id, search.search_id)
   assert.equal((await client.get(record.id, 'alice')).user_id, 'alice')
   assert.equal((await client.list('alice', { limit: 100 })).data[0].id, record.id)

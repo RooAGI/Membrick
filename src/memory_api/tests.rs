@@ -6103,7 +6103,14 @@ fn memory_service_indexes_and_searches_html_text_and_image_files() {
         ("hand drawn treasure map", "map.jpg"),
     ] {
         let payload = service
-            .search_agent_cached(query, "claude-code", None, 3, &BTreeMap::new())
+            .search_agent_cached(
+                query,
+                "claude-code",
+                None,
+                3,
+                &BTreeMap::new(),
+                &SearchAsOf::default(),
+            )
             .unwrap();
         let doc_ids: Vec<&str> = payload["results"]
             .as_array()
@@ -6160,6 +6167,7 @@ fn memory_service_hides_superseded_markdown_guidance_from_default_search() {
             None,
             5,
             &BTreeMap::new(),
+            &SearchAsOf::default(),
         )
         .unwrap();
     let doc_ids: Vec<&str> = payload["results"]

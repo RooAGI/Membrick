@@ -43,6 +43,12 @@ pub(crate) const SEGMENT_MANIFEST_FILE: &str = "segments.json";
 pub(crate) const CHUNK_LIFECYCLE_FILE: &str = "chunk_lifecycle.json";
 pub(crate) const SEMANTIC_RELATIONS_FILE: &str = "relations.bin";
 
+/// When this store learned a document's current content.
+pub(crate) const RECORDED_AT_FILTER: &str = "membrick_recorded_at";
+/// When a `supersedes_id` link was added to an already stored document.
+pub(crate) const SUPERSEDES_RECORDED_AT_FILTER: &str = "membrick_supersedes_recorded_at";
+const SUPERSEDES_FILTER: &str = "supersedes_id";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkLifecycleMeta {
     pub chunk_id: String,
@@ -1366,21 +1372,35 @@ impl IndexStore {
     pub fn upsert(&mut self, doc: SourceDocument) {
         let mut doc = doc;
         doc.normalize_timestamp_metadata();
-        const RECORDED_AT_FILTER: &str = "membrick_recorded_at";
         let doc_id = doc.doc_id.clone();
-        let recorded_at = self.source_docs.get(&doc_id).and_then(|previous| {
-            let unchanged = previous.content == doc.content
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let unchanged = self.source_docs.get(&doc_id).filter(|previous| {
+            previous.content == doc.content
                 && previous.source == doc.source
-                && previous.timestamp == doc.timestamp;
-            unchanged
-                .then(|| previous.filters.get(RECORDED_AT_FILTER).cloned())
-                .flatten()
+                && previous.timestamp == doc.timestamp
         });
-        let recorded_at = recorded_at.unwrap_or_else(|| {
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        });
+        let recorded_at = unchanged
+            .and_then(|previous| previous.filters.get(RECORDED_AT_FILTER).cloned())
+            .unwrap_or_else(|| now.clone());
+        // A replacement link added to a stored document is newer than the
+        // document, so it gets its own time.
+        let link_recorded_at = match (unchanged, doc.filters.get(SUPERSEDES_FILTER)) {
+            (Some(previous), Some(target)) => {
+                if previous.filters.get(SUPERSEDES_FILTER) == Some(target) {
+                    previous.filters.get(SUPERSEDES_RECORDED_AT_FILTER).cloned()
+                } else {
+                    Some(now)
+                }
+            }
+            _ => None,
+        };
         doc.filters
             .insert(RECORDED_AT_FILTER.to_string(), recorded_at);
+        doc.filters.remove(SUPERSEDES_RECORDED_AT_FILTER);
+        if let Some(link_recorded_at) = link_recorded_at {
+            doc.filters
+                .insert(SUPERSEDES_RECORDED_AT_FILTER.to_string(), link_recorded_at);
+        }
         self.tombstones.remove(&doc_id);
         Arc::make_mut(&mut self.source_docs).insert(doc_id.clone(), Arc::new(doc));
         self.dirty_docs.insert(doc_id);
@@ -1629,6 +1649,16 @@ impl IndexStore {
 
     pub fn semantic_relations(&self) -> &[crate::semantic_relations::SemanticRelation] {
         self.semantic_relations.relations()
+    }
+
+    /// Relations as they would stand if `documents`, all drawn from this
+    /// store, were the whole corpus.
+    pub(crate) fn semantic_relations_among<'a>(
+        &self,
+        documents: impl IntoIterator<Item = &'a SourceDocument>,
+    ) -> Result<crate::semantic_relations::SemanticRelationStore> {
+        self.semantic_relations
+            .among_documents(documents, self.options.supersession)
     }
 
     pub fn semantic_document_state(
@@ -1897,6 +1927,8 @@ impl IndexStore {
         top_k: usize,
         filters: &std::collections::BTreeMap<String, String>,
         allowed_doc_ids: &HashSet<String>,
+        // Relations to judge current state by, when not today's.
+        semantic_relations: Option<&crate::semantic_relations::SemanticRelationStore>,
     ) -> Result<Vec<SearchResult>> {
         if self.snapshot.is_none() {
             return Ok(Vec::new());
@@ -1905,7 +1937,7 @@ impl IndexStore {
             &self.options,
             &self.source_docs,
             &self.records,
-            &self.semantic_relations,
+            semantic_relations.unwrap_or(&self.semantic_relations),
             self.snapshot.as_deref(),
             prepared,
             top_k,

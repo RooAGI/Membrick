@@ -70,6 +70,46 @@ listed in the [Search API reference](api/search.md).
   `session_id` filter.
 - `scope` separates conversation state from the owner ID. It does not grant
   access to another owner's memories.
+- `valid_at` and `known_at` search as of an earlier date.
+
+## Search as of an earlier date
+
+Membrick keeps two times for every memory: when it was true, and when it was
+recorded. They differ when you learn about a change after it happened.
+
+| Question | Option |
+| --- | --- |
+| What was our deploy region on 1 March? | `valid_at: "2026-03-01"` |
+| What did we have on record on 1 March? | `known_at: "2026-03-01"` |
+| On 1 March, what did we believe about 1 February? | both |
+
+```python
+memory.search("deploy region", user_id="alice", valid_at="2026-03-01")
+```
+
+Both options accept an RFC 3339 time or a `YYYY-MM-DD` date, which covers that
+whole UTC day. Any other value is an error. Agents can pass the same options to
+the MCP `search` tool.
+
+The search uses only the memories that existed then, and works out from those
+which had been replaced or had expired. A memory that was corrected later is
+returned as current for the time before the correction. Each result includes
+`valid_from` and `recorded_at`.
+
+A memory is true from its own `timestamp`, or from when it was recorded if it
+has none. Agents can set `valid_from` in `add_memory` for something that became
+true earlier. A project file counts from its modification time.
+
+Some history cannot be recovered:
+
+- Membrick keeps only the latest text of a memory or file. After an edit,
+  `known_at` leaves it out for dates before the edit instead of showing the
+  newer text.
+- Deleted memories are gone from every date.
+- Memories stored without a recorded time are left out of `known_at` searches.
+
+As-of searches do not use the structured relation lookup that answers
+questions such as "which place did both Ana and Ben visit".
 
 ## How results are found
 
