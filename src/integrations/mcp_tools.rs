@@ -1312,7 +1312,7 @@ pub(crate) fn list_memories(service: &MemoryService, limit: usize) -> Value {
     let memories = service
         .source_documents()
         .into_iter()
-        .filter(|document| is_recorded_memory(document))
+        .filter(|document| is_recorded_memory(document) && service.is_visible(document))
         .take(limit.clamp(1, 100))
         .map(|document| {
             json!({
