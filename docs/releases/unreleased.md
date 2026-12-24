@@ -39,6 +39,9 @@
 - The MCP `search` and `list_memories` tools no longer return expired
   memories. HTTP search already hid them. On a store with 48,000 memories the
   check adds about 26 ms to an MCP search.
+- `list_memories` now includes memories saved with `add_memory`. It showed only
+  those captured from agent sessions. It lists the newest first and returns
+  each memory's `id`.
 
 ## Restarts reuse the search index
 

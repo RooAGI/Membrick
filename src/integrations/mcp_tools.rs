@@ -1380,14 +1380,14 @@ pub(crate) fn automatic_context_for_hits(
         .collect()
 }
 
-/// Return a bounded, provider-neutral view of the indexed memories, of one
-/// user when `only_user` is given.
+/// Return a bounded, provider-neutral view of the indexed memories, newest
+/// first, of one user when `only_user` is given.
 pub(crate) fn list_memories(
     service: &MemoryService,
     limit: usize,
     only_user: Option<&str>,
 ) -> Value {
-    let memories = service
+    let mut documents = service
         .source_documents()
         .into_iter()
         .filter(|document| is_recorded_memory(document) && service.is_visible(document))
@@ -1399,9 +1399,17 @@ pub(crate) fn list_memories(
                     .is_some_and(|owner| owner == user)
             })
         })
+        .collect::<Vec<_>>();
+    // The sort is stable, so memories recorded together stay in id order.
+    documents.sort_by_key(|document| {
+        std::cmp::Reverse(document.filters.get("membrick_recorded_at"))
+    });
+    let memories = documents
+        .into_iter()
         .take(limit.clamp(1, 100))
         .map(|document| {
             json!({
+                "id": document.doc_id,
                 "source": document.source,
                 "document_type": document.concept,
                 "group_id": document.group_id,
@@ -1412,8 +1420,14 @@ pub(crate) fn list_memories(
     json!({"count": memories.len(), "memories": memories})
 }
 
+/// Whether an agent saved this with `add_memory` or it was captured from an
+/// agent session. Memories of other HTTP users are not the agents' to list.
 fn is_recorded_memory(document: &SourceDocument) -> bool {
     crate::provider_sources::is_provider_source(&document.source)
+        || document
+            .filters
+            .get(crate::memory_api::USER_FILTER)
+            .is_some_and(|owner| owner == MCP_MEMORY_USER_ID)
         || crate::provider_sources::INTERNAL_MEMORY_SOURCE_PREFIXES
             .iter()
             .any(|prefix| document.source.starts_with(prefix))
@@ -3728,6 +3742,74 @@ mod tests {
         );
         assert_eq!(parse_list_memories_limit(&json!({"limit": 0})).unwrap(), 1);
         assert!(parse_list_memories_limit(&json!({"unexpected": true})).is_err());
+    }
+
+    #[test]
+    fn list_memories_shows_added_memories_newest_first() {
+        let mut service = memory_service();
+        for number in 0..3 {
+            service.upsert(service_document(&format!("a-captured-{number}")));
+        }
+        // Recording times have millisecond precision.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        dispatch_memory_tool(
+            "add_memory",
+            &json!({"content": "Deploys happen on Tuesday.", "request_id": "r1", "session_id": "s1"}),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+        // Another HTTP user's own memory is not the agent's to list.
+        service
+            .add(crate::memory_api::AddRequest {
+                request_id: "p1".into(),
+                messages: vec![crate::memory_api::Message {
+                    role: "user".into(),
+                    timestamp: None,
+                    content: "alice's diary".into(),
+                    expires_at_ms: None,
+                    supersedes_id: None,
+                }],
+                user_id: "alice".into(),
+                session_id: "s1".into(),
+            })
+            .unwrap();
+
+        let newest = list_memories(&service, 1, None);
+        let memory = &newest["memories"][0];
+        assert!(
+            memory["content"].as_str().unwrap().contains("Tuesday"),
+            "{newest}"
+        );
+        // The listed id opens the memory.
+        dispatch_memory_tool(
+            "get_memory",
+            &json!({"memory_id": memory["id"]}),
+            &mut service,
+            "claude",
+        )
+        .unwrap();
+        let all = list_memories(&service, 100, None);
+        assert_eq!(all["count"], 4, "{all}");
+        assert!(!all.to_string().contains("diary"), "{all}");
+    }
+
+    fn service_document(doc_id: &str) -> SourceDocument {
+        SourceDocument {
+            doc_id: doc_id.to_string(),
+            source: format!("codex://project/{doc_id}/outcome"),
+            content: doc_id.into(),
+            concept: "outcome".to_string(),
+            group_id: None,
+            filters: BTreeMap::new(),
+            headings: vec![],
+            links: vec![],
+            timestamp: None,
+            doc_length: 1,
+            author_agent: None,
+            key_phrases: Vec::new(),
+            key_phrase_extraction_hash: String::new(),
+        }
     }
 
     #[test]

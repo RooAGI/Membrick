@@ -788,6 +788,8 @@ mod tests {
         }
         let (_, body) = tool(&app, &carol, "search", json!({"query":"quuxly deploys"})).await;
         assert!(body.contains("Tuesday"), "{body}");
+        let (_, body) = tool(&app, &carol, "list_memories", json!({})).await;
+        assert!(body.contains("Tuesday"), "{body}");
         let (status, _) = send(
             &app,
             &carol,
