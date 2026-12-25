@@ -671,13 +671,13 @@ pub(crate) fn export_ontology_json(
                 entity_aliases
                     .entry(eid.clone())
                     .or_default()
-                    .insert(ent.clone());
+                    .insert(ent.to_string());
                 canonical_in_chunk.push(eid.clone());
                 if node_ids.insert(eid.clone()) {
                     nodes.push(OntologyNode {
                         id: eid.clone(),
                         node_type: "entity".to_string(),
-                        label: ent.clone(),
+                        label: ent.to_string(),
                         metadata: serde_json::json!({}),
                     });
                 }

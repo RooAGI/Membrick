@@ -1,3 +1,4 @@
+use crate::interned_text::InternedText;
 use crate::query_semantics::{QueryEvidenceRequirements, QueryIntent, QueryRoutingIntent};
 use crate::source::KeyPhrase;
 use crate::tier1::{RankedTerm, Tier1Entity};
@@ -246,8 +247,8 @@ pub struct SectionChunk {
     pub end_line: usize,
     #[serde(default)]
     pub timestamp: Option<String>,
-    pub key_entities: Vec<String>,
-    pub important_terms: Vec<String>,
+    pub key_entities: Vec<InternedText>,
+    pub important_terms: Vec<InternedText>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,7 +269,7 @@ pub struct DocRecord {
     #[serde(default)]
     pub doc_links: Vec<String>,
     #[serde(default)]
-    pub temporal_terms: Vec<String>,
+    pub temporal_terms: Vec<InternedText>,
     pub key_entities: Vec<Tier1Entity>,
     pub important_terms: Vec<RankedTerm>,
     pub section_chunks: Vec<SectionChunk>,
@@ -317,13 +318,13 @@ impl DocRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntityPosting {
-    pub doc_id: String,
+    pub doc_id: InternedText,
     pub score: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TermPosting {
-    pub doc_id: String,
+    pub doc_id: InternedText,
     pub score: f32,
 }
 
@@ -335,8 +336,8 @@ pub(crate) struct SemanticChunkState {
     pub heading: String,
     pub start_line: usize,
     pub end_line: usize,
-    pub key_entities: Vec<String>,
-    pub important_terms: Vec<String>,
+    pub key_entities: Vec<InternedText>,
+    pub important_terms: Vec<InternedText>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -579,13 +580,13 @@ pub struct MemoryIndex {
     #[serde(skip_serializing)]
     pub(crate) doc_interval_trees: Vec<IntervalTree>,
     #[serde(skip_serializing)]
-    pub(crate) doc_key_entities: Vec<Vec<String>>,
+    pub(crate) doc_key_entities: Vec<Vec<InternedText>>,
     #[serde(skip_serializing)]
     pub(crate) doc_rerank_texts: Vec<String>,
     #[serde(skip_serializing)]
     pub(crate) doc_rerank_tokens: Vec<Vec<u32>>,
     #[serde(skip_serializing)]
-    pub(crate) rerank_token_lexicon: Vec<String>,
+    pub(crate) rerank_token_lexicon: Vec<InternedText>,
     #[serde(skip_serializing)]
     pub(crate) doc_topic_tokens: Vec<Vec<String>>,
     #[serde(skip_serializing)]

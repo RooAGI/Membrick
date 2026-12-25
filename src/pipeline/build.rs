@@ -520,17 +520,17 @@ fn assemble_doc_record(
         // Luyi 2026-09-28: admit the head noun, not the whole possessive
         // phrase -- possessors and descriptive modifiers are not the thing
         // the phrase denotes ("user's favorite restaurant" -> "restaurant").
-        text: head_noun_phrase(&kp.text),
-        label: kp.kind.clone(),
+        text: head_noun_phrase(&kp.text).into(),
+        label: kp.kind.as_str().into(),
         start: 0,
         end: 0,
         score: Some(2.0),
-        source: BEHOOD_NP_ENTITY_SOURCE.to_string(),
+        source: BEHOOD_NP_ENTITY_SOURCE.into(),
     }));
     let probable_topic = if let Some(first_heading) = doc.headings.first() {
         Some(first_heading.clone())
     } else {
-        important_terms.first().map(|t| t.term.clone())
+        important_terms.first().map(|t| t.term.to_string())
     };
     let base_chunks = match &options.chunk_strategy {
         ChunkStrategy::Heading => chunk_document_sections(&doc.content, &doc.id),
@@ -561,7 +561,10 @@ fn assemble_doc_record(
             .flatten(),
         &doc.content,
         &doc.headings,
-    );
+    )
+    .into_iter()
+    .map(Into::into)
+    .collect();
     // Synthetic semantic tags (Luyi 2026-10-07): bekind's canonical
     // judgments computed once at write time (MemoryService is the single
     // write path). Stored in DocRecord, read by the index builder.

@@ -45,12 +45,12 @@
 
 ## Less memory
 
-- The store of a project with 48,000 memories takes 1.09 GB in memory instead of
-  1.27 GB. Each segment's word lookup is now a sorted list instead of a tree, and
-  segments no longer keep lists that search does not read. Results are the same,
-  and the files on disk do not change.
-- Rust code that reads `MemoryIndex::entity_to_docs` from a segment now finds it
-  empty.
+- The store of a project with 48,000 memories takes 0.93 GB in memory instead of
+  1.27 GB. Results are the same, and the files on disk do not change.
+- Each segment's word lookup is now a sorted list instead of a tree, and segments
+  no longer keep lists that search does not read.
+- Words, entity names and document ids that repeat across memories are kept in
+  memory once.
 
 ## Restarts reuse the search index
 

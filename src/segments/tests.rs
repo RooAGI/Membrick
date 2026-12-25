@@ -86,20 +86,20 @@ fn record(doc_id: &str, group_id: &str, content: &str, terms: &[&str]) -> DocRec
         key_entities: terms
             .iter()
             .map(|term| Tier1Entity {
-                text: (*term).to_string(),
-                label: "KEY".to_string(),
+                text: (*term).into(),
+                label: "KEY".into(),
                 start: 0,
                 end: term.len(),
                 score: Some(1.0),
-                source: "test".to_string(),
+                source: "test".into(),
             })
             .collect(),
         important_terms: terms
             .iter()
             .map(|term| RankedTerm {
-                term: (*term).to_string(),
+                term: (*term).into(),
                 score: 1.0,
-                source: "test".to_string(),
+                source: "test".into(),
             })
             .collect(),
         key_phrases: vec![],
@@ -839,14 +839,14 @@ fn record_with_phrases(
     let mut rec = record(doc_id, group_id, content, terms);
     rec.key_entities
         .extend(phrases.iter().map(|(text, kind)| Tier1Entity {
-            text: (*text).to_string(),
-            label: (*kind).to_string(),
+            text: (*text).into(),
+            label: (*kind).into(),
             start: 0,
             end: 0,
             // Score 2.0 matches assemble_doc_record: grammar-accepted mentions
             // are higher precision than heuristic NER.
             score: Some(2.0),
-            source: BEHOOD_NP_ENTITY_SOURCE.to_string(),
+            source: BEHOOD_NP_ENTITY_SOURCE.into(),
         }));
     rec
 }
@@ -1549,7 +1549,7 @@ fn segment_enriched_query_reports_temporal_local_context() {
         &["appointment", "doctor"],
     );
     older.timestamp = Some("2024-05-01".to_string());
-    older.temporal_terms = vec!["date 2024-05-01".to_string(), "last week".to_string()];
+    older.temporal_terms = vec!["date 2024-05-01".into(), "last week".into()];
     let mut current = record(
         "doc-b",
         "session-b",
@@ -1557,7 +1557,7 @@ fn segment_enriched_query_reports_temporal_local_context() {
         &["appointment", "doctor"],
     );
     current.timestamp = Some("2024-05-10".to_string());
-    current.temporal_terms = vec!["date 2024-05-10".to_string(), "today".to_string()];
+    current.temporal_terms = vec!["date 2024-05-10".into(), "today".into()];
     let segmented = SegmentedMemoryIndex::from_records_by_group_id(&[older, current]);
 
     let (_output, enrichment) = segmented
@@ -1596,7 +1596,7 @@ fn temporal_path_enrichment_expands_to_nearby_before_segment() {
         &["doctor", "appointment", "clinic"],
     );
     anchor.timestamp = Some("2024-05-10".to_string());
-    anchor.temporal_terms = vec!["date 2024-05-10".to_string()];
+    anchor.temporal_terms = vec!["date 2024-05-10".into()];
     let mut before = record(
         "doc-before",
         "session-before",
@@ -1604,7 +1604,7 @@ fn temporal_path_enrichment_expands_to_nearby_before_segment() {
         &["toothpaste", "visit"],
     );
     before.timestamp = Some("2024-05-09".to_string());
-    before.temporal_terms = vec!["date 2024-05-09".to_string(), "before".to_string()];
+    before.temporal_terms = vec!["date 2024-05-09".into(), "before".into()];
     let mut unrelated = record(
         "doc-unrelated",
         "session-unrelated",

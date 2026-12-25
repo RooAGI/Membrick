@@ -106,7 +106,7 @@ pub(crate) struct PersistedDocRecord {
     headings: Vec<String>,
     doc_links: Vec<String>,
     #[serde(default)]
-    temporal_terms: Vec<String>,
+    temporal_terms: Vec<crate::interned_text::InternedText>,
     key_entities: Vec<crate::tier1::Tier1Entity>,
     important_terms: Vec<crate::tier1::RankedTerm>,
     #[serde(default)]

@@ -1,3 +1,4 @@
+use crate::interned_text::InternedText;
 use crate::lang::Lang;
 use crate::query_expansion::normalize_for_index;
 use crate::query_semantics::{
@@ -720,7 +721,7 @@ impl MemoryIndex {
         if require_participation_evidence {
             if let Some(postings) = self.claim_to_docs.get(BEKIND_PARTICIPATION_POSTING) {
                 for posting in postings {
-                    if let Some(&doc_u32) = self.doc_id_to_u32.get(&posting.doc_id) {
+                    if let Some(&doc_u32) = self.doc_id_to_u32.get(posting.doc_id.as_str()) {
                         let delta = 0.7 * posting.score;
                         score_doc(
                             &mut candidates,
@@ -836,7 +837,7 @@ impl MemoryIndex {
             if self.claim_scoring {
                 if let Some(postings) = self.claim_to_docs.get(term) {
                     for posting in postings {
-                        if let Some(&doc_u32) = self.doc_id_to_u32.get(&posting.doc_id) {
+                        if let Some(&doc_u32) = self.doc_id_to_u32.get(posting.doc_id.as_str()) {
                             let delta = 0.7 * posting.score;
                             score_doc(
                                 &mut candidates,
@@ -894,7 +895,7 @@ impl MemoryIndex {
             if self.claim_scoring {
                 if let Some(postings) = self.claim_to_docs.get(term) {
                     for posting in postings {
-                        if let Some(&doc_u32) = self.doc_id_to_u32.get(&posting.doc_id) {
+                        if let Some(&doc_u32) = self.doc_id_to_u32.get(posting.doc_id.as_str()) {
                             let delta = 0.7 * 0.6 * posting.score;
                             score_doc(
                                 &mut candidates,
@@ -1106,7 +1107,7 @@ impl MemoryIndex {
 
             let entity_graph_start = Instant::now();
             // Entity-graph proximity boost: overlap against anchor-entity set.
-            let mut anchor_entities: HashSet<String> = HashSet::new();
+            let mut anchor_entities: HashSet<InternedText> = HashSet::new();
             for (doc_u32, _) in &anchors {
                 if let Some(keys) = self.doc_key_entities.get(*doc_u32) {
                     for key in keys {
@@ -1734,7 +1735,9 @@ impl MemoryIndex {
                 tokens
                     .iter()
                     .filter_map(|token_id| {
-                        self.rerank_token_lexicon.get(*token_id as usize).cloned()
+                        self.rerank_token_lexicon
+                            .get(*token_id as usize)
+                            .map(|token| token.to_string())
                     })
                     .collect()
             })

@@ -1662,7 +1662,7 @@ pub(crate) fn add_local_frequency_candidates(
         };
         let source_document_count = postings.len().max(1) as f32;
         for posting in postings.iter().take(LOCAL_FREQUENCY_MAX_SOURCE_POSTINGS) {
-            let Some(record) = index.docs.get(&posting.doc_id) else {
+            let Some(record) = index.docs.get(posting.doc_id.as_str()) else {
                 continue;
             };
             for target in &record.important_terms {
@@ -1670,11 +1670,11 @@ pub(crate) fn add_local_frequency_candidates(
                 // populated from the normalized index vocabulary. Re-normalizing
                 // every co-occurring term here would turn local enrichment into
                 // a per-query stemming pass over the selected shards.
-                let target_term = &target.term;
+                let target_term = target.term.as_str();
                 if target_term.is_empty() || query_terms.contains(target_term) {
                     continue;
                 }
-                let entry = candidates.entry(target_term.clone()).or_default();
+                let entry = candidates.entry(target_term.to_string()).or_default();
                 entry.0 += target.score.max(0.1) / source_document_count * 0.55;
                 entry.1.insert("local_frequency".to_string());
             }

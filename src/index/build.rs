@@ -1,6 +1,7 @@
 use crate::ids::stable_chunk_id;
 use crate::index::lexical_reuse::{lexical_fingerprint, reuse_refusal, LexicalDocTexts};
 use crate::index::write_lock::with_guarded_index_writer;
+use crate::interned_text::InternedText;
 use crate::query_expansion::normalize_for_index;
 use anyhow::Result;
 use roaring::RoaringBitmap;
@@ -302,7 +303,7 @@ impl MemoryIndex {
         let mut entity_postings_chunk: Vec<Vec<(u32, f32)>> = Vec::new();
         let mut chunk_terms: Vec<Vec<u32>> = Vec::new();
         let mut chunk_entities: Vec<Vec<u32>> = Vec::new();
-        let mut doc_key_entities: Vec<Vec<String>> = Vec::new();
+        let mut doc_key_entities: Vec<Vec<InternedText>> = Vec::new();
         let mut doc_rerank_texts: Vec<String> = Vec::new();
         let mut doc_rerank_tokens: Vec<Vec<u32>> = Vec::new();
         let mut rerank_token_lexicon = Vec::new();
@@ -338,16 +339,19 @@ impl MemoryIndex {
                         .iter()
                         .map(|entity| normalize_for_index(&entity.text))
                         .filter(|value| !value.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                     important_terms: record
                         .important_terms
                         .iter()
                         .map(|term| normalize_for_index(&term.term))
                         .filter(|value| !value.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                 });
             }
             let doc_id = record.doc_id.clone();
+            let posting_doc_id = InternedText::from(&doc_id);
             let doc_u32 = doc_u32_to_id.len() as u32;
             doc_id_to_u32.insert(doc_id.clone(), doc_u32);
             doc_u32_to_id.push(doc_id.clone());
@@ -439,7 +443,7 @@ impl MemoryIndex {
                     }
                     let score = entity.score.unwrap_or(0.5);
                     entity_to_docs.entry(key).or_default().push(EntityPosting {
-                        doc_id: doc_id.clone(),
+                        doc_id: posting_doc_id.clone(),
                         score,
                     });
                 }
@@ -462,14 +466,14 @@ impl MemoryIndex {
                         .entry(BEKIND_PARTICIPATION_POSTING.to_string())
                         .or_default()
                         .push(TermPosting {
-                            doc_id: doc_id.clone(),
+                            doc_id: posting_doc_id.clone(),
                             score: claim.confidence.max(0.1),
                         });
                 }
                 if claim_scoring {
                     for token in claim_tokens(claim) {
                         claim_to_docs.entry(token).or_default().push(TermPosting {
-                            doc_id: doc_id.clone(),
+                            doc_id: posting_doc_id.clone(),
                             score: claim.confidence.max(0.1),
                         });
                     }
@@ -555,11 +559,15 @@ impl MemoryIndex {
             if !claim_scoring {
                 claim_to_docs.retain(|key, _| key == BEKIND_PARTICIPATION_POSTING);
             }
+            let posting_doc_ids = doc_u32_to_id
+                .iter()
+                .map(InternedText::from)
+                .collect::<Vec<_>>();
             for (term_u32, postings) in term_postings_chunk.iter().enumerate() {
                 let key = &term_u32_to_key[term_u32];
                 for (chunk_u32, score) in postings {
                     let doc_u32 = chunks[*chunk_u32 as usize].doc_u32;
-                    let doc_id = &doc_u32_to_id[doc_u32 as usize];
+                    let doc_id = &posting_doc_ids[doc_u32 as usize];
                     term_to_docs
                         .entry(key.clone())
                         .or_default()
@@ -573,7 +581,7 @@ impl MemoryIndex {
                 let key = &entity_u32_to_key[entity_u32];
                 for (chunk_u32, score) in postings {
                     let doc_u32 = chunks[*chunk_u32 as usize].doc_u32;
-                    let doc_id = &doc_u32_to_id[doc_u32 as usize];
+                    let doc_id = &posting_doc_ids[doc_u32 as usize];
                     entity_to_docs
                         .entry(key.clone())
                         .or_default()
@@ -835,12 +843,14 @@ impl MemoryIndex {
                         .iter()
                         .map(|e| normalize_for_index(&e.text))
                         .filter(|v| !v.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                     important_terms: record
                         .important_terms
                         .iter()
                         .map(|t| normalize_for_index(&t.term))
                         .filter(|v| !v.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                 });
             }
@@ -861,7 +871,7 @@ impl MemoryIndex {
                     .entry(BEKIND_PARTICIPATION_POSTING.to_string())
                     .or_default()
                     .push(TermPosting {
-                        doc_id: doc_id.clone(),
+                        doc_id: doc_id.into(),
                         score: confidence,
                     });
             }

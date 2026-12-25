@@ -56,6 +56,7 @@ pub mod extension_policy_store;
 pub mod extension_trust;
 mod ids;
 mod index;
+mod interned_text;
 #[cfg(any(
     feature = "claude-code",
     feature = "codex",
