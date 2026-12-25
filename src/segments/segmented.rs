@@ -941,6 +941,20 @@ impl SegmentedMemoryIndex {
         top_k: usize,
         temporal: TemporalQueryContext<'_>,
     ) -> SegmentQueryOutput {
+        self.query_all_segments_with_temporal_context_at_and_diagnostics(
+            query, top_k, temporal, None,
+        )
+    }
+
+    /// Rank every eligible segment. `reference_date` anchors relative dates in
+    /// the query, such as "yesterday".
+    pub fn query_all_segments_with_temporal_context_at_and_diagnostics(
+        &self,
+        query: &str,
+        top_k: usize,
+        temporal: TemporalQueryContext<'_>,
+        reference_date: Option<&str>,
+    ) -> SegmentQueryOutput {
         query_top_segments_with_corpus_stats_and_strategy(
             query,
             top_k,
@@ -949,7 +963,7 @@ impl SegmentedMemoryIndex {
             true,
             SegmentRoutingStrategy::SparseOverlap,
             temporal,
-            None,
+            reference_date,
             &self.catalog,
             Some(&self.global_statistics),
             self.generation,
@@ -995,10 +1009,9 @@ fn semantic_tags(record: &DocRecord) -> Vec<&str> {
 /// cross-mode score-scale mismatch cannot crowd out any single mode's
 /// ranking. Deterministic: ties broken by `doc_id` ascending.
 ///
-/// This is how the corpus-wide ("global") arm stays part of the query path:
-/// the routed segment arm's ranking is fused with an all-segments ranking,
-/// so a router miss (wrong segments selected) can still surface the
-/// relevant document through the global arm's rank.
+/// Used by the routing comparison benchmark. Production search does not merge
+/// a routed ranking with an all-segments one: the routed segments would score
+/// in both lists, so better matches elsewhere could not overtake them.
 pub fn reciprocal_rank_fusion(mode_results: &[&[SearchResult]], top_k: usize) -> Vec<SearchResult> {
     const RRF_K: f64 = 60.0;
     let mut fused: HashMap<&str, (SearchResult, f64)> = HashMap::new();

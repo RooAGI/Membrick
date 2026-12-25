@@ -268,6 +268,17 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                     results,
                     diagnostics: Default::default(),
                 }
+            } else if options.fuse_global_arm {
+                // Rank every segment once. The routed segments are part of
+                // this ranking, so merging in a second, routed-only ranking
+                // would count them twice and lift them over better matches in
+                // segments the router did not pick.
+                segmented.query_all_segments_with_temporal_context_at_and_diagnostics(
+                    prepared.search_query(),
+                    top_k,
+                    context,
+                    prepared.reference_date(),
+                )
             } else if adaptive {
                 segmented
                     .query_with_adaptive_segment_enrichment_temporal_context_and_strategy(
@@ -290,59 +301,26 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                     prepared.reference_date(),
                 )
             };
-            // The corpus-wide ("global") arm is fused with the routed arm via
-            // reciprocal rank fusion when `fuse_global_arm` is set: a routed
-            // segment arm can miss when the router selects the wrong segments,
-            // so its ranking is fused with an all-segments ranking. Label-free
-            // (ranks only), so the two arms' score scales never crowd each
-            // other out. With a strong router the global arm rescues little
-            // and costs most of the query latency, so it can be disabled.
-            let fuse_global = options.fuse_global_arm && multi_segment;
-            let (results, global_diagnostics) = if fuse_global {
-                let global_output = segmented
-                    .query_all_segments_with_temporal_context_and_diagnostics(
-                        prepared.search_query(),
-                        top_k,
-                        context,
-                    );
-                let fused = crate::segments::reciprocal_rank_fusion(
-                    &[output.results.as_slice(), global_output.results.as_slice()],
-                    top_k,
-                );
-                (fused, Some(global_output.diagnostics))
-            } else {
-                (output.results, None)
-            };
             let timings = QueryTimings {
                 total_ms: started.elapsed().as_secs_f64() * 1000.0,
                 ..QueryTimings::default()
             };
-            // Diagnostics account for both arms: the fused ranking is drawn
-            // from the routed arm's candidates plus the global arm's.
-            let global_merged = global_diagnostics
-                .as_ref()
-                .map(|d| d.merged_result_count)
-                .unwrap_or(0);
-            let global_queried = global_diagnostics
-                .as_ref()
-                .map(|d| d.queried_segment_count)
-                .unwrap_or(0);
             if profile {
                 eprintln!(
                     "query_timing segmented_ms={:.3} total_ms={:.3} segments={}",
                     timings.total_ms,
                     query_started.elapsed().as_secs_f64() * 1000.0,
-                    output.diagnostics.queried_segment_count + global_queried
+                    output.diagnostics.queried_segment_count
                 );
             }
             let diagnostics = QueryDiagnostics {
-                candidates: output.diagnostics.merged_result_count + global_merged,
+                candidates: output.diagnostics.merged_result_count,
                 snapshot_generation: output.diagnostics.snapshot_generation,
                 shard_completeness: output.diagnostics.shard_completeness,
                 ..QueryDiagnostics::default()
             };
             (
-                prepared.annotate_semantic_results(results, semantic_relations, top_k),
+                prepared.annotate_semantic_results(output.results, semantic_relations, top_k),
                 timings,
                 diagnostics,
             )

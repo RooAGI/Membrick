@@ -1,5 +1,18 @@
 # Unreleased
 
+## Better search results
+
+- The best match now ranks first more often, on both benchmarks and in lookups
+  of function, type, file and error names from a real project.
+- A search ranks every segment once. Before, it merged that ranking with one of
+  the five most promising segments, which kept better matches from other
+  sessions out of the top results. `--no-fuse-global` still searches only those
+  five, and `adaptive_segment_max_n` now applies only together with it.
+- The text of a memory counts for more. The terms and names extracted from it
+  no longer outweigh the text itself.
+- A common word such as "the" is no longer taken for a name.
+- See [Query modes](../benchmark-results.md#query-modes) for the measurements.
+
 ## Search as of an earlier date
 
 - Search accepts `valid_at`, for what was true on a date, and `known_at`, for
@@ -45,8 +58,7 @@
 
 ## Less memory
 
-- Large projects take noticeably less memory. Results are the same, and the
-  files on disk do not change.
+- Large projects take noticeably less memory. The files on disk do not change.
 - Each segment's word lookup is now a sorted list instead of a tree, and segments
   no longer keep lists that search does not read.
 - Words, entity names and document ids that repeat across memories are kept in
@@ -69,7 +81,8 @@
 
 ## Compatibility
 
-- Searches without the new options return the same results as before.
+- Searches can return different results, or the same ones in another order. The
+  search index does not need a rebuild.
 - In Rust, `SearchOptions` and `SearchRequestWithFilterAst` have a new field,
   `as_of`. `SearchMemory` has `valid_from`, `recorded_at` and `review`,
   `MemoryRecord` has `review`, and `WriteAdjudicationReceipt` has

@@ -409,37 +409,52 @@ while costing most of the query latency. This motivated making fusion
 configurable. The comparison above stops at the top 5, so it does not show the
 loss beyond that point (see below).
 
-## Query modes: fused by default
+## Query modes
 
-`fuse_global_arm` controls whether the corpus-wide arm runs. It is on in
+`fuse_global_arm` controls how many segments a search ranks. It is on in
 `default_production_pipeline_options()` and in the server:
 
-- **Fused mode** (default): routed arm + all-segments arm via RRF.
-- **Routed-only mode** (`--no-fuse-global`): routed arm alone. Faster, but a
-  search returns results from at most five segments, so asking for 10 or 20
-  sessions finds no more than asking for five.
+- **All segments** (default): one ranking of every segment.
+- **Routed only** (`--no-fuse-global`): ranks the segments the router picked.
+  Faster, but a search returns results from at most five segments, so asking
+  for 10 or 20 sessions finds no more than asking for five.
 
-Any-hit session recall measured on 2026-12-23 with the server's default
-coverage-local router, five routed segments, and the heuristic backend:
+v0.12.0 merged the routed ranking with the all-segments ranking (**Fused** in
+the table). The routed segments then scored in both lists, which kept better
+matches in other segments out of the top 5.
+
+Any-hit session recall with the heuristic backend. Routed-only and fused used
+the server's default coverage-local router and five routed segments, and were
+measured on 2026-12-23. All segments was measured on 2026-12-25, after search
+also stopped matching the question against the extracted terms and names fields:
 
 | Dataset | Mode | @5 | @10 | @20 | MRR |
 |---|---|---:|---:|---:|---:|
-| LoCoMo, conversations 1, 3, 5, 7, 9 (786 questions) | Routed-only | 82.8% | 82.8% | 82.8% | 67.4% |
-| | Fused | 84.1% | **94.7%** | **99.5%** | 69.8% |
-| LoCoMo, conversations 2, 4, 6, 8, 10 (750 questions) | Routed-only | 83.5% | 83.5% | 83.5% | 67.0% |
-| | Fused | 83.9% | **94.0%** | **98.4%** | 68.7% |
-| LongMemEval-S (500 questions) | Routed-only | 94.6% | 94.6% | 94.6% | 88.2% |
-| | Fused | 95.4% | **99.0%** | **99.8%** | 89.3% |
+| LoCoMo, conversations 1, 3, 5, 7, 9 (786 questions) | Routed-only, v0.12.0 | 82.8% | 82.8% | 82.8% | 67.4% |
+| | Fused, v0.12.0 | 84.1% | 94.7% | 99.5% | 69.8% |
+| | All segments | **92.2%** | **96.3%** | 99.5% | **78.5%** |
+| LoCoMo, conversations 2, 4, 6, 8, 10 (750 questions) | Routed-only, v0.12.0 | 83.5% | 83.5% | 83.5% | 67.0% |
+| | Fused, v0.12.0 | 83.9% | 94.0% | 98.4% | 68.7% |
+| | All segments | **88.5%** | **94.5%** | **98.8%** | **75.6%** |
+| LongMemEval-S (500 questions) | Routed-only, v0.12.0 | 94.6% | 94.6% | 94.6% | 88.2% |
+| | Fused, v0.12.0 | 95.4% | 99.0% | 99.8% | 89.3% |
+| | All segments | **97.6%** | 99.0% | **100.0%** | **90.9%** |
+
+The changes were chosen by looking at the first LoCoMo half and LongMemEval-S.
+The second LoCoMo half was not used to choose them, so its gain is the fairer
+estimate.
 
 LoCoMo was converted to the LongMemEval input format so both datasets run
 through `haystack_scoped_benchmark` and `MemoryService`. Adversarial questions
-and four questions without usable evidence pointers are excluded. The fused
-arm's cost grows with the number of segments: on a real project store with 627
-segments, 40 searches over HTTP had a median of 119 ms fused and 35 ms
-routed-only.
+and four questions without usable evidence pointers are excluded. The cost of
+ranking every segment grows with their number: on a real project store with 627
+segments, 40 searches over HTTP on v0.12.0 had a median of 119 ms fused and
+35 ms routed-only.
 
 Per-question results are in
-[`session-recall-locomo-longmemeval-2026-12-23.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-23.json).
+[`session-recall-locomo-longmemeval-2026-12-23.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-23.json)
+and
+[`session-recall-locomo-longmemeval-2026-12-25.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json).
 
 ## LoCoMo agentic evaluation
 

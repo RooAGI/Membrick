@@ -2122,6 +2122,31 @@ fn all_segment_query_only_executes_filter_eligible_segments() {
 }
 
 #[test]
+fn all_segment_query_reads_relative_dates_from_the_reference_date() {
+    let mut old = record("a-old", "session-a", "docker upgrade", &["docker"]);
+    old.timestamp = Some("2025-03-02".to_string());
+    let mut recent = record("b-recent", "session-b", "docker upgrade", &["docker"]);
+    recent.timestamp = Some("2026-06-09".to_string());
+    let segmented = SegmentedMemoryIndex::from_records_by_group_id(&[old, recent]);
+
+    let first = |reference_date| {
+        segmented
+            .query_all_segments_with_temporal_context_at_and_diagnostics(
+                "docker upgrade yesterday",
+                2,
+                TemporalQueryContext::default(),
+                Some(reference_date),
+            )
+            .results[0]
+            .doc_id
+            .clone()
+    };
+
+    assert_eq!(first("2025-03-03"), "a-old");
+    assert_eq!(first("2026-06-10"), "b-recent");
+}
+
+#[test]
 fn sparse_router_marks_empty_query_terms_as_fallback() {
     let records = vec![
         record("doc-a", "session-a", "docker install guide", &["docker"]),

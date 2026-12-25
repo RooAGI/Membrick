@@ -650,8 +650,17 @@ impl MemoryIndex {
         if self.sorted_entities.get(&q).is_some() {
             query_entities.insert(q.clone());
         }
+        // The extractor can take the first word of a sentence, such as "The",
+        // for a name, so common words of the query are not looked up as names.
+        let is_common_word = |term: &str| {
+            crate::tokenizer::is_stopword_for_lang(
+                term,
+                crate::tokenizer::TokenizerMode::Unstemmed,
+                query_lang,
+            )
+        };
         for term in &q_terms {
-            if self.sorted_entities.get(term).is_some() {
+            if !is_common_word(term) && self.sorted_entities.get(term).is_some() {
                 query_entities.insert(term.clone());
             }
         }
@@ -781,7 +790,9 @@ impl MemoryIndex {
 
         for term in &q_terms {
             let mut entity_ids = Vec::new();
-            if let Some(entity_u32) = self.sorted_entities.get(term) {
+            if is_common_word(term) {
+                // Never a name match, exact or as the start of a longer name.
+            } else if let Some(entity_u32) = self.sorted_entities.get(term) {
                 entity_ids.push((entity_u32, 1.0f32));
             } else if term.len() >= 4 {
                 for entity_u32 in self.sorted_entities.prefix_ids(term, 1) {

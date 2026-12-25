@@ -114,11 +114,9 @@ questions such as "which place did both Ana and Ben visit".
 ## How results are found
 
 Membrick groups memories into segments, usually one per session. A search
-ranks the five most promising segments, ranks every segment as well, and
-merges the two rankings. A memory can be found even when its session did not
-look like the best match. On a project with many segments, start the server
-with `--no-fuse-global` to search only the five chosen segments: it is faster
-but can miss memories. See the [server guide](server.md) for the trade-off and
+ranks the memories of every segment together. On a project with many segments,
+start the server with `--no-fuse-global` to search only the five most promising
+segments: it is faster but can miss memories. See the [server guide](server.md) for the trade-off and
 [benchmark results](benchmark-results.md) for the measurements.
 
 ## Read the results

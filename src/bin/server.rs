@@ -85,7 +85,8 @@ struct Args {
     /// Allow binding to non-loopback interfaces. Requires token or JWT authentication.
     #[arg(long)]
     allow_non_loopback: bool,
-    /// Enable adaptive segmented routing up to this many segments.
+    /// Enable adaptive segmented routing up to this many segments. Only used
+    /// with --no-fuse-global; the default search ranks every segment.
     #[arg(long)]
     adaptive_segment_max_n: Option<usize>,
     /// Use the global single-index layout for controlled comparisons.
@@ -94,8 +95,8 @@ struct Args {
     /// Query every segmented shard (global segmented comparison mode).
     #[arg(long)]
     global_index: bool,
-    /// Fuse the corpus-wide global arm with the routed arm. This is the
-    /// default; the flag is accepted so existing launch commands keep working.
+    /// Rank every segment. This is the default; the flag is accepted so
+    /// existing launch commands keep working.
     #[arg(long, conflicts_with = "no_fuse_global")]
     fuse_global: bool,
     /// Search only the routed segments (lower latency, lower recall).

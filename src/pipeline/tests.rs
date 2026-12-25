@@ -409,6 +409,31 @@ fn segmented_routing_applies_filters_before_selecting_segments() {
     );
 }
 
+/// Session A covers every word of the question, one per memory, so the router
+/// picks it. The memory that answers the question is alone in session B.
+#[test]
+fn a_better_match_outside_the_routed_segment_ranks_first() {
+    let first = |fuse_global_arm| {
+        let mut store = IndexStore::new(PipelineOptions {
+            fuse_global_arm,
+            ..segmented_test_options()
+        });
+        for (id, group, content) in [
+            ("a1", "session-a", "docker"),
+            ("a2", "session-a", "compose"),
+            ("b1", "session-b", "docker compose printer"),
+        ] {
+            store.upsert(sample_doc_with_group(id, group, content));
+        }
+        store.query("docker compose", 3).unwrap()[0]
+            .doc_id
+            .clone()
+    };
+
+    assert!(first(false).starts_with('a'), "the router picks session A");
+    assert_eq!(first(true), "b1");
+}
+
 #[test]
 fn index_store_publishes_and_queries_segmented_snapshot() {
     let options = PipelineOptions {

@@ -1472,13 +1472,15 @@ impl MemoryIndex {
             // Note: tags field is included here for index-side synthetic tags
             // (docs tagged at index time). Per-query beKIND tags are handled
             // as a separate clause below, against the tags field only.
+            // The extracted `important_terms` and `entities` fields are not
+            // searched here. They mostly repeat words of the content, and
+            // these short fields outranked the text itself. Extracted terms
+            // and names still score through their own postings.
             let mut query_parser = QueryParser::for_index(
                 &lex.index,
                 vec![
                     lex.content_f,
                     lex.headings_f,
-                    lex.terms_f,
-                    lex.entities_f,
                     lex.temporal_f,
                     // Synthetic document tags (Luyi 2026-10-07): exact match
                     // via QueryParser. Query is Porter-stemmed below so
@@ -1488,8 +1490,6 @@ impl MemoryIndex {
             );
             query_parser.set_field_boost(lex.content_f, LEXICAL_CONTENT_BOOST);
             query_parser.set_field_boost(lex.headings_f, LEXICAL_HEADINGS_BOOST);
-            query_parser.set_field_boost(lex.terms_f, LEXICAL_TERMS_BOOST);
-            query_parser.set_field_boost(lex.entities_f, LEXICAL_ENTITIES_BOOST);
             query_parser.set_field_boost(lex.temporal_f, 1.1);
             query_parser.set_field_boost(lex.tags_f, LEXICAL_TAGS_BOOST);
             // Porter-stem the query (Luyi 2026-10-07): "weekends" -> "weekend"

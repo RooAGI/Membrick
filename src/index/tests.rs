@@ -219,6 +219,37 @@ fn reopened_lexical_folder_serves_stored_contents_with_a_manual_reader() {
 }
 
 #[test]
+fn extracted_terms_and_names_do_not_count_as_text_but_still_find_the_record() {
+    let mut labelled = lexical_test_doc("labelled", "notes about the harvest");
+    let term = crate::tier1::RankedTerm {
+        term: "pineapple".into(),
+        score: 1.0,
+        source: "test".into(),
+    };
+    let entity = crate::tier1::Tier1Entity {
+        text: "pineapple".into(),
+        label: "KEY".into(),
+        start: 0,
+        end: 9,
+        score: Some(1.0),
+        source: "test".into(),
+    };
+    labelled.important_terms = vec![term];
+    labelled.key_entities = vec![entity];
+    labelled.section_chunks[0].important_terms = vec!["pineapple".into()];
+    labelled.section_chunks[0].key_entities = vec!["pineapple".into()];
+    let index = MemoryIndex::from_records(vec![
+        labelled,
+        lexical_test_doc("written", "pineapple canning notes"),
+    ]);
+
+    let text_hits = index.lexical_bm25("pineapple", 5, None).unwrap();
+    assert_eq!(text_hits.keys().collect::<Vec<_>>(), ["written"]);
+    let found = index.query("pineapple", 5);
+    assert!(found.iter().any(|result| result.doc_id == "labelled"));
+}
+
+#[test]
 fn timestamped_chunk_detects_chunk_level_temporal_anchor() {
     let doc = crate::pipeline::PersistedDocRecord {
         doc_id: "doc-1".to_string(),

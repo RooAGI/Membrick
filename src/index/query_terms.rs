@@ -8,8 +8,6 @@ use super::helpers::*;
 
 pub(crate) const LEXICAL_CONTENT_BOOST: f32 = 1.0;
 pub(crate) const LEXICAL_HEADINGS_BOOST: f32 = 1.4;
-pub(crate) const LEXICAL_TERMS_BOOST: f32 = 2.0;
-pub(crate) const LEXICAL_ENTITIES_BOOST: f32 = 2.4;
 /// Boost for the synthetic document terms (Luyi 2026-10-07): the doc's
 /// canonical definitional tags indexed as ordinary lexical terms in the
 /// `semantic_tags` field. Set high: a canonical match is definitional —

@@ -88,24 +88,22 @@ Legacy per-provider stores (`claude-memory/`, `codex-memory/`,
 Legacy `*-mcp-index` directories are recognized for compatibility but are no
 longer created.
 
-The server publishes a segmented memory index grouped by `session_id` and routes
-each search to the five most locally distinctive candidate segments.
-Fixed top-5 routing remains the default. To opt into adaptive routing, pass
-`--adaptive-segment-max-n N` or set `adaptive_segment_max_n` in the server
-settings file, where `N` is greater than 5. Adaptive routing starts with the same five segments and may
-expand up to `N` when the initial routes do not cover enough query evidence.
-Use `--single-index` for the non-segmented layout or `--global-index` to query
-every segmented shard. These modes are intended primarily for controlled
-comparisons instead of the default routed segmented layout.
+The server publishes a segmented memory index grouped by `session_id`. By
+default each search ranks every segment, so its time grows with the number of
+segments. `--fuse-global` is still accepted and has no additional effect.
 
-By default, each multi-segment query runs two arms: the routed arm, using the
-coverage-local router, and a corpus-wide arm that searches every segment. The
-two rankings are merged with reciprocal rank fusion, so a result the router
-missed can still be returned. Search time grows with the number of segments.
-Pass `--no-fuse-global` to run only the routed arm, which is faster but cannot
-return anything outside the routed segments. `--fuse-global` is still accepted
-and has no additional effect. See `docs/benchmark-results.md` for the measured
-trade-off.
+Pass `--no-fuse-global` to search only the five most locally distinctive
+segments, picked by the coverage-local router. It is faster but cannot return
+anything outside those segments. See `docs/benchmark-results.md` for the
+measured trade-off. With `--no-fuse-global` you can also opt into adaptive
+routing: pass `--adaptive-segment-max-n N` or set `adaptive_segment_max_n` in
+the server settings file, where `N` is greater than 5. Adaptive routing starts
+with the same five segments and may expand up to `N` when they do not cover
+enough query evidence.
+
+Use `--single-index` for the non-segmented layout or `--global-index` to route
+to every segmented shard. These modes are intended primarily for controlled
+comparisons.
 
 The routing strategy is selectable with `--segment-routing <name>`; names match
 the router comparison in `docs/benchmark-results.md`:

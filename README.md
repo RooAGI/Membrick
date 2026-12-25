@@ -111,12 +111,12 @@ any-hit Recall@5 / @10 / @20 **96.6% / 98.8% / 100.0%**, MRR **88.85%**,
 NDCG@10 **87.91%**, mean search **3.48 ms**.
 [Details](docs/benchmark-results.md)
 
-LoCoMo session retrieval, 1,536 questions, 2026-12-23, server default search:
-any-hit Recall@5 / @10 / @20 **84.0% / 94.3% / 99.0%**. This measures whether
+LoCoMo session retrieval, 1,536 questions, 2026-12-25, server default search:
+any-hit Recall@5 / @10 / @20 **90.4% / 95.4% / 99.2%**. This measures whether
 search finds the right session, not whether an agent answers correctly, so it is
 not comparable to the answer scores other projects publish. BEAM has not been
-run. [Details](docs/benchmark-results.md#query-modes-fused-by-default) ·
-[Per-question results](comparison/results/session-recall-locomo-longmemeval-2026-12-23.json)
+run. [Details](docs/benchmark-results.md#query-modes) ·
+[Per-question results](comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
 
 Token savings, same `routing-decision-supersession` scenario, diagnostics not
 guarantees: Claude, 3 runs per setup, fresh input tokens 128 → 32 (-75.0%),
