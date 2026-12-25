@@ -37,16 +37,16 @@
   needs the server token, and user JWTs are refused on every route that is not
   a user memory route.
 - The MCP `search` and `list_memories` tools no longer return expired
-  memories. HTTP search already hid them. On a store with 48,000 memories the
-  check adds about 26 ms to an MCP search.
+  memories. HTTP search already hid them. On large stores the check makes an MCP
+  search slightly slower.
 - `list_memories` now includes memories saved with `add_memory`. It showed only
   those captured from agent sessions. It lists the newest first and returns
   each memory's `id`.
 
 ## Less memory
 
-- The store of a project with 48,000 memories takes 0.80 GB in memory instead of
-  1.27 GB. Results are the same, and the files on disk do not change.
+- Large projects take noticeably less memory. Results are the same, and the
+  files on disk do not change.
 - Each segment's word lookup is now a sorted list instead of a tree, and segments
   no longer keep lists that search does not read.
 - Words, entity names and document ids that repeat across memories are kept in
@@ -62,9 +62,7 @@
   rebuild their part of the search index. Each checkpoint now saves the parts
   that changed.
 - Saved parts load in parallel.
-- Stored memories load in parallel too. On a store with 48,000 memories (449 MB)
-  reading them went from 1.3 seconds to 0.2 seconds, and a restart from 3.3
-  seconds to 1.9 seconds.
+- Stored memories load in parallel too, so large projects restart faster.
 - The first start after upgrading from v0.10 or earlier still rebuilds the
   index once, because those versions did not mark it as reusable. This can take
   a minute or more for a large store.
