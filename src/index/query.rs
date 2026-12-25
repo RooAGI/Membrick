@@ -646,11 +646,11 @@ impl MemoryIndex {
             }
         }
         let mut query_entities: HashSet<String> = HashSet::new();
-        if self.entity_trie.get(&q).is_some() {
+        if self.sorted_entities.get(&q).is_some() {
             query_entities.insert(q.clone());
         }
         for term in &q_terms {
-            if self.entity_trie.get(term).is_some() {
+            if self.sorted_entities.get(term).is_some() {
                 query_entities.insert(term.clone());
             }
         }
@@ -757,7 +757,7 @@ impl MemoryIndex {
         let posting_scoring_start = Instant::now();
 
         // Full-query entity hit.
-        if let Some(entity_u32) = self.entity_trie.get(&q) {
+        if let Some(entity_u32) = self.sorted_entities.get(&q) {
             if let Some(postings) = self.entity_postings_doc.get(entity_u32 as usize) {
                 for &(doc_u32, post_score) in postings {
                     let mut delta = FULL_QUERY_ENTITY_WEIGHT * post_score;
@@ -780,10 +780,10 @@ impl MemoryIndex {
 
         for term in &q_terms {
             let mut entity_ids = Vec::new();
-            if let Some(entity_u32) = self.entity_trie.get(term) {
+            if let Some(entity_u32) = self.sorted_entities.get(term) {
                 entity_ids.push((entity_u32, 1.0f32));
             } else if term.len() >= 4 {
-                for entity_u32 in self.entity_trie.prefix_ids(term, 1) {
+                for entity_u32 in self.sorted_entities.prefix_ids(term, 1) {
                     entity_ids.push((entity_u32, ENTITY_PREFIX_MULTIPLIER));
                 }
             }
@@ -809,10 +809,10 @@ impl MemoryIndex {
                 }
             }
             let mut term_ids = Vec::new();
-            if let Some(term_u32) = self.term_trie.get(term) {
+            if let Some(term_u32) = self.sorted_terms.get(term) {
                 term_ids.push((term_u32, 1.0f32));
             } else if term.len() >= 4 {
-                for term_u32 in self.term_trie.prefix_ids(term, 1) {
+                for term_u32 in self.sorted_terms.prefix_ids(term, 1) {
                     term_ids.push((term_u32, IMPORTANT_TERM_PREFIX_MULTIPLIER));
                 }
             }
@@ -856,7 +856,7 @@ impl MemoryIndex {
 
         // Expanded semantic terms are lower-weight than original terms.
         for term in &expanded_terms {
-            if let Some(entity_u32) = self.entity_trie.get(term) {
+            if let Some(entity_u32) = self.sorted_entities.get(term) {
                 if let Some(postings) = self.entity_postings_doc.get(entity_u32 as usize) {
                     for &(doc_u32, post_score) in postings {
                         let mut delta = EXPANDED_ENTITY_WEIGHT * post_score;
@@ -875,7 +875,7 @@ impl MemoryIndex {
                     }
                 }
             }
-            if let Some(term_u32) = self.term_trie.get(term) {
+            if let Some(term_u32) = self.sorted_terms.get(term) {
                 if let Some(postings) = self.term_postings_doc.get(term_u32 as usize) {
                     for &(doc_u32, post_score) in postings {
                         let delta = EXPANDED_TERM_WEIGHT * post_score;

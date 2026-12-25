@@ -99,9 +99,7 @@ fn lexical_test_doc(doc_id: &str, content: &str) -> DocRecord {
 }
 
 #[test]
-fn prefix_lookup_picks_the_same_completion_in_every_trie() {
-    // Each trie node hashes with its own seed, so rebuilding the trie stands
-    // in for restarting the process.
+fn sorted_lexicon_finds_words_and_completes_the_shortest_first() {
     let words = [
         "deployment",
         "deploys",
@@ -109,18 +107,31 @@ fn prefix_lookup_picks_the_same_completion_in_every_trie() {
         "deployer",
         "deploying",
         "deploy-key",
+        // Length counts characters, not bytes.
+        "caf\u{e9}s",
+        "cafeine",
+        "a",
+        "\u{6771}\u{4eac}",
     ];
-    for _ in 0..50 {
-        let mut trie = super::model::LexiconTrie::new();
-        for (id, word) in words.iter().enumerate() {
-            trie.insert(word, id as u32);
-        }
-        // Shortest completion first, then alphabetical.
-        assert_eq!(trie.prefix_ids("deploy", 1), [1]);
-        assert_eq!(trie.prefix_ids("deploy", 3), [1, 2, 3]);
-        assert_eq!(trie.prefix_ids("deploy", 10), [1, 2, 3, 4, 5, 0]);
-        assert!(trie.prefix_ids("missing", 1).is_empty());
+    let lexicon = words
+        .iter()
+        .enumerate()
+        .map(|(id, word)| (word.to_string(), id as u32))
+        .collect();
+    let sorted = super::model::SortedLexicon::from_ids(&lexicon);
+    for (id, word) in words.iter().enumerate() {
+        assert_eq!(sorted.get(word), Some(id as u32), "{word}");
     }
+    for missing in ["", "deploy", "deploysz", "zzz"] {
+        assert_eq!(sorted.get(missing), None, "{missing}");
+    }
+    assert_eq!(sorted.prefix_ids("deploy", 1), [1]);
+    assert_eq!(sorted.prefix_ids("deploy", 3), [1, 2, 3]);
+    assert_eq!(sorted.prefix_ids("deploy", 10), [1, 2, 3, 4, 5, 0]);
+    assert_eq!(sorted.prefix_ids("caf", 10), [6, 7]);
+    assert_eq!(sorted.prefix_ids("\u{6771}", 1), [9]);
+    assert!(sorted.prefix_ids("missing", 1).is_empty());
+    assert!(super::model::SortedLexicon::default().prefix_ids("a", 1).is_empty());
 }
 
 #[test]

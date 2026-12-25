@@ -376,82 +376,73 @@ pub(crate) struct ChunkMeta {
     pub(crate) end_line: usize,
 }
 
+/// The words of one index in sorted order, each with its id. All words share
+/// one string: every segment holds two of these, so a tree with a map per
+/// letter costs far more memory than the words themselves.
 #[derive(Debug, Default, Clone)]
-struct TrieNode {
-    children: HashMap<char, usize>,
-    value: Option<u32>,
+pub(crate) struct SortedLexicon {
+    text: String,
+    /// Where each word ends in `text`; it starts where the previous one ends.
+    ends: Vec<usize>,
+    ids: Vec<u32>,
 }
 
-#[derive(Debug, Default, Clone)]
-pub(crate) struct LexiconTrie {
-    nodes: Vec<TrieNode>,
-}
-
-impl LexiconTrie {
-    pub(crate) fn new() -> Self {
-        Self {
-            nodes: vec![TrieNode::default()],
+impl SortedLexicon {
+    pub(crate) fn from_ids(lexicon: &HashMap<String, u32>) -> Self {
+        let mut words = lexicon.iter().collect::<Vec<_>>();
+        words.sort_unstable();
+        let mut sorted = Self {
+            text: String::with_capacity(words.iter().map(|(word, _)| word.len()).sum()),
+            ends: Vec::with_capacity(words.len()),
+            ids: Vec::with_capacity(words.len()),
+        };
+        for (word, &id) in words {
+            sorted.text.push_str(word);
+            sorted.ends.push(sorted.text.len());
+            sorted.ids.push(id);
         }
+        sorted
     }
 
-    pub(crate) fn insert(&mut self, key: &str, value: u32) {
-        let mut cur = 0usize;
-        for ch in key.chars() {
-            let next = if let Some(idx) = self.nodes[cur].children.get(&ch) {
-                *idx
+    fn word(&self, position: usize) -> &str {
+        let start = position.checked_sub(1).map_or(0, |i| self.ends[i]);
+        &self.text[start..self.ends[position]]
+    }
+
+    /// Position of the first word that is not before `key`.
+    fn lower_bound(&self, key: &str) -> usize {
+        let (mut low, mut high) = (0, self.ids.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.word(middle) < key {
+                low = middle + 1;
             } else {
-                let idx = self.nodes.len();
-                self.nodes.push(TrieNode::default());
-                self.nodes[cur].children.insert(ch, idx);
-                idx
-            };
-            cur = next;
+                high = middle;
+            }
         }
-        self.nodes[cur].value = Some(value);
+        low
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<u32> {
-        let mut cur = 0usize;
-        for ch in key.chars() {
-            cur = *self.nodes.get(cur)?.children.get(&ch)?;
-        }
-        self.nodes.get(cur)?.value
+        let position = self.lower_bound(key);
+        (position < self.ids.len() && self.word(position) == key).then(|| self.ids[position])
     }
 
     /// Up to `limit` entries that start with `prefix`, shortest first and
-    /// alphabetical within a length. Child maps are hashed, so walking them
-    /// directly would pick a different completion in every process.
+    /// alphabetical within a length.
     pub(crate) fn prefix_ids(&self, prefix: &str, limit: usize) -> Vec<u32> {
-        let mut cur = 0usize;
-        for ch in prefix.chars() {
-            let Some(next) = self
-                .nodes
-                .get(cur)
-                .and_then(|n| n.children.get(&ch))
-                .copied()
-            else {
-                return Vec::new();
-            };
-            cur = next;
-        }
-        let mut out = Vec::new();
-        let mut queue = std::collections::VecDeque::from([cur]);
-        while let Some(idx) = queue.pop_front() {
-            if let Some(v) = self.nodes[idx].value {
-                out.push(v);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-            let mut children = self.nodes[idx]
-                .children
-                .iter()
-                .map(|(ch, next)| (*ch, *next))
-                .collect::<Vec<_>>();
-            children.sort_unstable();
-            queue.extend(children.into_iter().map(|(_, next)| next));
-        }
-        out
+        let mut matches = (self.lower_bound(prefix)..self.ids.len())
+            .map(|position| (self.word(position), position))
+            .take_while(|(word, _)| word.starts_with(prefix))
+            .map(|(word, position)| (word.chars().count(), position))
+            .collect::<Vec<_>>();
+        // Positions are already alphabetical.
+        matches.sort_unstable();
+        matches
+            .into_iter()
+            .take(limit)
+            .map(|(_, position)| self.ids[position])
+            .collect()
     }
 }
 
@@ -537,6 +528,8 @@ impl IntervalTree {
 #[derive(Serialize)]
 pub struct MemoryIndex {
     pub docs: HashMap<String, Arc<DocRecord>>,
+    /// Empty in an index that belongs to a segment. See
+    /// `MemoryIndex::release_data_search_never_reads`.
     pub entity_to_docs: HashMap<String, Vec<EntityPosting>>,
     pub term_to_docs: HashMap<String, Vec<TermPosting>>,
     pub claim_to_docs: HashMap<String, Vec<TermPosting>>,
@@ -580,9 +573,9 @@ pub struct MemoryIndex {
     #[allow(dead_code)]
     pub(crate) chunk_entities: Vec<Vec<u32>>,
     #[serde(skip_serializing)]
-    pub(crate) term_trie: LexiconTrie,
+    pub(crate) sorted_terms: SortedLexicon,
     #[serde(skip_serializing)]
-    pub(crate) entity_trie: LexiconTrie,
+    pub(crate) sorted_entities: SortedLexicon,
     #[serde(skip_serializing)]
     pub(crate) doc_interval_trees: Vec<IntervalTree>,
     #[serde(skip_serializing)]

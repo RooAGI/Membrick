@@ -43,6 +43,15 @@
   those captured from agent sessions. It lists the newest first and returns
   each memory's `id`.
 
+## Less memory
+
+- The store of a project with 48,000 memories takes 1.09 GB in memory instead of
+  1.27 GB. Each segment's word lookup is now a sorted list instead of a tree, and
+  segments no longer keep lists that search does not read. Results are the same,
+  and the files on disk do not change.
+- Rust code that reads `MemoryIndex::entity_to_docs` from a segment now finds it
+  empty.
+
 ## Restarts reuse the search index
 
 - Memories added while Membrick is running no longer make the next start
