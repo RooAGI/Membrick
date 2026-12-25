@@ -615,7 +615,7 @@ fn assemble_doc_record(
         content_hash: doc_record_content_hash(source_doc, options),
         semantic_tags,
     };
-    record.share_whole_record_chunks();
+    record.share_chunk_text();
 
     // Native event relations are a core part of the write path, independent
     // of the optional generic claim extractor. They are cheap clause rules

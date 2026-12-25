@@ -1680,11 +1680,78 @@ fn a_chunk_with_other_text_keeps_its_own_copy() {
         .unwrap()
         .remove(0);
     record.section_chunks[0].content = "a different part".into();
-    record.share_whole_record_chunks();
+    record.share_chunk_text();
     assert_eq!(record.section_chunks[0].content, "a different part");
     assert!(!record.section_chunks[0]
         .content
         .shares_with(&record.content));
+}
+
+#[test]
+fn every_chunk_of_a_long_record_points_into_the_record_text() {
+    let options = PipelineOptions::default();
+    let paragraph = "Le café 東京 keeps the same words in every section. ".repeat(12);
+    let text = (1..=60)
+        .map(|n| format!("## Part {n}\n\n{paragraph}\n"))
+        .collect::<String>();
+    let doc = sample_doc("doc-1", &text);
+    let record = build_doc_records(std::slice::from_ref(&doc), &options)
+        .unwrap()
+        .remove(0);
+    assert!(record.section_chunks.len() > 1);
+    let texts = |record: &crate::index::DocRecord| -> Vec<String> {
+        assert!(record
+            .section_chunks
+            .iter()
+            .all(|chunk| chunk.content.shares_with(&record.content)));
+        record
+            .section_chunks
+            .iter()
+            .map(|chunk| chunk.content.to_string())
+            .collect()
+    };
+    let built = texts(&record);
+
+    let json = serde_json::to_string(&PersistedDocRecord::from(record)).unwrap();
+    let reloaded =
+        crate::index::DocRecord::from(serde_json::from_str::<PersistedDocRecord>(&json).unwrap());
+    assert_eq!(texts(&reloaded), built);
+    assert_eq!(
+        serde_json::to_string(&PersistedDocRecord::from(reloaded)).unwrap(),
+        json
+    );
+}
+
+#[test]
+fn chunks_out_of_reading_order_still_point_into_the_record_text() {
+    let options = PipelineOptions::default();
+    let doc = sample_doc("doc-1", "première part, second part, third part");
+    let mut record = build_doc_records(std::slice::from_ref(&doc), &options)
+        .unwrap()
+        .remove(0);
+    let chunk = record.section_chunks[0].clone();
+    let expected = ["third part", "première", "part", "second part"];
+    record.section_chunks = expected
+        .iter()
+        .map(|text| crate::index::SectionChunk {
+            content: (*text).into(),
+            ..chunk.clone()
+        })
+        .collect();
+    record.share_chunk_text();
+    for (chunk, expected) in record.section_chunks.iter().zip(expected) {
+        assert_eq!(chunk.content, expected);
+        assert!(chunk.content.shares_with(&record.content));
+    }
+
+    // Equality, order and hashing follow the text, not where it is held.
+    let own = crate::index::SharedText::from("third part");
+    let piece = &record.section_chunks[0].content;
+    assert!(!own.shares_with(piece));
+    assert_eq!(own, *piece);
+    assert_eq!(own.cmp(piece), std::cmp::Ordering::Equal);
+    assert!(std::collections::HashSet::from([own]).contains("third part"));
+    assert!(std::collections::HashSet::from([piece.clone()]).contains("third part"));
 }
 
 #[test]

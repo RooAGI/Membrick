@@ -140,19 +140,81 @@ mod claim_contract_tests {
     }
 }
 
-/// Read-only text that clones by reference. A record and a chunk that covers
-/// the whole record point at one copy of the text.
-#[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SharedText(Arc<str>);
+/// Read-only text that clones by reference. It is all of a text in memory or
+/// one piece of it, so a record and its chunks can use one copy. Two values
+/// are equal when they read the same, wherever the text is held.
+#[derive(Clone)]
+pub struct SharedText {
+    text: Arc<str>,
+    /// The piece this value reads, as byte offsets on character boundaries.
+    start: usize,
+    end: usize,
+}
 
 impl SharedText {
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text[self.start..self.end]
     }
 
-    /// Whether both values point at the same text in memory.
+    /// Whether both values read from the same text in memory.
     pub fn shares_with(&self, other: &SharedText) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.text, &other.text)
+    }
+
+    /// The first place at or after byte `from` where this text reads `piece`,
+    /// as a value that shares this text. Also returns the byte it starts at.
+    fn find_piece(&self, piece: &str, from: usize) -> Option<(usize, SharedText)> {
+        let at = from + self.as_str().get(from..)?.find(piece)?;
+        let start = self.start + at;
+        let found = SharedText {
+            text: Arc::clone(&self.text),
+            start,
+            end: start + piece.len(),
+        };
+        Some((at, found))
+    }
+}
+
+impl From<Arc<str>> for SharedText {
+    fn from(text: Arc<str>) -> Self {
+        let end = text.len();
+        Self {
+            text,
+            start: 0,
+            end,
+        }
+    }
+}
+
+impl Default for SharedText {
+    fn default() -> Self {
+        Self::from("")
+    }
+}
+
+impl PartialEq for SharedText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for SharedText {}
+
+impl std::hash::Hash for SharedText {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl PartialOrd for SharedText {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SharedText {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
     }
 }
 
@@ -160,73 +222,73 @@ impl std::ops::Deref for SharedText {
     type Target = str;
 
     fn deref(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl AsRef<str> for SharedText {
     fn as_ref(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl std::borrow::Borrow<str> for SharedText {
     fn borrow(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl std::fmt::Debug for SharedText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&*self.0, f)
+        std::fmt::Debug::fmt(self.as_str(), f)
     }
 }
 
 impl std::fmt::Display for SharedText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&*self.0, f)
+        std::fmt::Display::fmt(self.as_str(), f)
     }
 }
 
 impl From<String> for SharedText {
     fn from(text: String) -> Self {
-        Self(Arc::from(text))
+        Self::from(Arc::<str>::from(text))
     }
 }
 
 impl From<&str> for SharedText {
     fn from(text: &str) -> Self {
-        Self(Arc::from(text))
+        Self::from(Arc::<str>::from(text))
     }
 }
 
 impl From<SharedText> for String {
     fn from(text: SharedText) -> Self {
-        text.0.to_string()
+        text.as_str().to_string()
     }
 }
 
 impl PartialEq<str> for SharedText {
     fn eq(&self, other: &str) -> bool {
-        &*self.0 == other
+        self.as_str() == other
     }
 }
 
 impl PartialEq<&str> for SharedText {
     fn eq(&self, other: &&str) -> bool {
-        &*self.0 == *other
+        self.as_str() == *other
     }
 }
 
 impl PartialEq<String> for SharedText {
     fn eq(&self, other: &String) -> bool {
-        &*self.0 == other.as_str()
+        self.as_str() == other.as_str()
     }
 }
 
 impl Serialize for SharedText {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -344,14 +406,24 @@ impl Serialize for DocRecord {
 }
 
 impl DocRecord {
-    /// Point every chunk whose text is the record's whole text at the
-    /// record's copy. Most records are a single chunk, so without this the
-    /// store would hold all of its text twice.
-    pub fn share_whole_record_chunks(&mut self) {
+    /// Point every chunk at its piece of the record's text. Without this the
+    /// store would hold all of its text twice. A chunk that is not an exact
+    /// piece, for example because its line endings differ, keeps its own copy.
+    pub fn share_chunk_text(&mut self) {
         let content = &self.document.content;
+        // Chunks are in reading order, so each search starts where the last
+        // chunk was found and a long record is not read again for every chunk.
+        let mut last_start = 0;
         for chunk in &mut self.section_chunks {
-            if !chunk.content.shares_with(content) && chunk.content == *content {
-                chunk.content = content.clone();
+            if chunk.content.shares_with(content) {
+                continue;
+            }
+            let found = content
+                .find_piece(&chunk.content, last_start)
+                .or_else(|| content.find_piece(&chunk.content, 0));
+            if let Some((start, piece)) = found {
+                chunk.content = piece;
+                last_start = start;
             }
         }
     }

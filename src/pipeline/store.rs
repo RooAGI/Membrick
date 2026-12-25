@@ -197,7 +197,7 @@ impl From<PersistedDocRecord> for DocRecord {
             content_hash: record.content_hash,
             semantic_tags: record.semantic_tags,
         };
-        record.share_whole_record_chunks();
+        record.share_chunk_text();
         record
     }
 }
