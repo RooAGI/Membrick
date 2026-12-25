@@ -10,6 +10,9 @@
   five, and `adaptive_segment_max_n` now applies only together with it.
 - The text of a memory counts for more. The terms and names extracted from it
   no longer outweigh the text itself.
+- A code or file name in a question, such as `run_search` or `query.rs`, now
+  favors memories that contain that exact name. Before, memories that only
+  contained its words often came first.
 - A common word such as "the" is no longer taken for a name.
 - See [Query modes](../benchmark-results.md#query-modes) for the measurements.
 

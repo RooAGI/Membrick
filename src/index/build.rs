@@ -11,16 +11,56 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tantivy::collector::TopDocs;
 use tantivy::query::{
-    Bm25StatisticsProvider, BooleanQuery, FuzzyTermQuery, Occur, Query, QueryParser, TermSetQuery,
+    Bm25StatisticsProvider, BooleanQuery, FuzzyTermQuery, Occur, PhraseQuery, Query, QueryParser,
+    TermSetQuery,
 };
 use tantivy::schema::document::TantivyDocument;
 use tantivy::schema::{Field, IndexRecordOption, Schema, STORED, STRING, TEXT};
+use tantivy::tokenizer::TokenStream;
 use tantivy::Term;
 use tantivy::{doc, Index, ReloadPolicy};
 
 use super::helpers::*;
 use super::model::*;
 use super::query_terms::*;
+
+/// Whether a word is written like a code or file name: an underscore or `::`
+/// inside it, or a dot followed by a letter. Hyphens and slashes alone are not
+/// enough, since "opt-in" and "and/or" are ordinary words.
+pub(super) fn looks_like_code_name(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+    let chars = word.chars().collect::<Vec<_>>();
+    word.contains("::")
+        || chars.windows(3).any(|w| {
+            // "e.g" and "i.e" have a dot and a letter too, so a dotted name
+            // needs more than four characters.
+            w[0].is_alphanumeric()
+                && ((w[1] == '_' && w[2].is_alphanumeric())
+                    || (w[1] == '.' && w[2].is_alphabetic() && chars.len() > 4))
+        })
+}
+
+/// The code and file names of the query, each as a phrase of the words the
+/// index splits it into. A name the index keeps as one word needs no phrase.
+fn exact_name_phrases(index: &Index, field: Field, query: &str) -> Vec<PhraseQuery> {
+    let Ok(mut analyzer) = index.tokenizer_for_field(field) else {
+        return Vec::new();
+    };
+    let mut names: Vec<Vec<Term>> = Vec::new();
+    for word in query
+        .split_whitespace()
+        .filter(|word| looks_like_code_name(word))
+    {
+        let mut terms = Vec::new();
+        analyzer
+            .token_stream(word)
+            .process(&mut |token| terms.push(Term::from_field_text(field, &token.text)));
+        if terms.len() > 1 && !names.contains(&terms) {
+            names.push(terms);
+        }
+    }
+    names.into_iter().map(PhraseQuery::new).collect()
+}
 
 /// Stem query words that match known semantic tag vocabulary (Luyi 2026-10-07).
 ///
@@ -1562,6 +1602,16 @@ impl MemoryIndex {
                     has_fuzzy = true;
                 }
                 should_clauses.push((tantivy::query::Occur::Should, Box::new(parsed_lexical)));
+                // The index splits `run_search` into two words, so the parsed
+                // query matches texts that hold them far apart. A phrase also
+                // rewards the texts that hold the name itself.
+                let names = exact_name_phrases(&lex.index, lex.content_f, query);
+                let has_names = !names.is_empty();
+                for name in names {
+                    let boosted_name =
+                        tantivy::query::BoostQuery::new(Box::new(name), LEXICAL_EXACT_NAME_BOOST);
+                    should_clauses.push((tantivy::query::Occur::Should, Box::new(boosted_name)));
+                }
                 // Per-query beKIND tags (Luyi 2026-10-11): search as a separate
                 // clause against the tags field ONLY. The category chains
                 // similar activities via the index-side tags — it is not a
@@ -1579,11 +1629,11 @@ impl MemoryIndex {
                         has_bekind_tags = true;
                     }
                 }
-                // If we added fuzzy or beKIND clauses, combine; otherwise use parsed as-is.
-                if has_fuzzy || has_bekind_tags {
+                // If we added any clause, combine; otherwise use parsed as-is.
+                if has_fuzzy || has_bekind_tags || has_names {
                     Arc::from(BooleanQuery::new(should_clauses))
                 } else {
-                    // No fuzzy terms or beKIND tags; the parsed query is the only clause.
+                    // No fuzzy terms, names or beKIND tags; the parsed query is the only clause.
                     // Reconstruct from the single SHOULD clause.
                     let (_, q) = should_clauses.pop().unwrap();
                     Arc::from(q)

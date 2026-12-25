@@ -250,6 +250,59 @@ fn extracted_terms_and_names_do_not_count_as_text_but_still_find_the_record() {
 }
 
 #[test]
+fn only_words_written_like_code_count_as_code_names() {
+    for name in [
+        "run_search",
+        "`run_search`",
+        "_private_name",
+        "Store::open",
+        "query.rs",
+        "(src/index/query.rs),",
+        "Memory.init",
+    ] {
+        assert!(super::build::looks_like_code_name(name), "{name}");
+    }
+    for word in [
+        "search",
+        "opt-in",
+        "non-empty",
+        "and/or",
+        "e.g.",
+        "(i.e.",
+        "0.12.0",
+        "78.5%",
+        "done.",
+        "_",
+        "...",
+        "",
+    ] {
+        assert!(!super::build::looks_like_code_name(word), "{word}");
+    }
+}
+
+/// The scattered text repeats both words of the name, but never as the name.
+#[test]
+fn a_text_with_the_exact_name_outranks_one_with_only_its_words() {
+    let index = MemoryIndex::from_records(vec![
+        lexical_test_doc(
+            "scattered",
+            "run the search, then run another search, and search the last run again",
+        ),
+        lexical_test_doc(
+            "named",
+            "the change moved the retry loop out of run_search and into the caller",
+        ),
+    ]);
+
+    for query in ["run_search", "why does run_search fail", "`run_search`?"] {
+        let hits = index.lexical_bm25(query, 5, None).unwrap();
+        assert!(hits["named"] > hits["scattered"], "{query}: {hits:?}");
+    }
+    let hits = index.lexical_bm25("run search", 5, None).unwrap();
+    assert!(hits["scattered"] > hits["named"], "{hits:?}");
+}
+
+#[test]
 fn timestamped_chunk_detects_chunk_level_temporal_anchor() {
     let doc = crate::pipeline::PersistedDocRecord {
         doc_id: "doc-1".to_string(),

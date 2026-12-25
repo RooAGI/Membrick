@@ -119,6 +119,10 @@ start the server with `--no-fuse-global` to search only the five most promising
 segments: it is faster but can miss memories. See the [server guide](server.md) for the trade-off and
 [benchmark results](benchmark-results.md) for the measurements.
 
+A code or file name in the question, such as `run_search`, `Store::open` or
+`query.rs`, favors memories that contain that exact name over memories that only
+contain its words.
+
 ## Read the results
 
 Each hit includes its content, a relative relevance score, and available source

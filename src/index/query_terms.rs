@@ -17,6 +17,11 @@ pub(crate) const LEXICAL_HEADINGS_BOOST: f32 = 1.4;
 /// retrieval-wide metrics shift.
 pub(crate) const LEXICAL_TAGS_BOOST: f32 = 5.0;
 
+/// Boost for a code or file name of the query that appears in the content as
+/// written. High enough to rank it over texts that only hold the words of the
+/// name, but a much higher value lets one name drown the rest of the question.
+pub(crate) const LEXICAL_EXACT_NAME_BOOST: f32 = 8.0;
+
 /// Boost for the `subword_content` field (Porter stems). Set very low:
 /// subword matches are a last-resort recall aid for morphological variants,
 /// not a precision signal — the full-word fields carry the definitional
