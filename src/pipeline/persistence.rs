@@ -11,6 +11,7 @@ use crate::segments::SegmentManifest;
 use crate::semantic_relations::{SemanticRelationStore, SupersessionOptions};
 use crate::source::SourceDocument;
 use anyhow::Result;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::fs::OpenOptions;
@@ -850,8 +851,8 @@ fn record_shard(doc_id: &str) -> usize {
 }
 
 fn read_semantic_records(path: &Path) -> Result<PersistedSemanticRecords> {
-    let persisted: PersistedSemanticRecords =
-        serde_json::from_reader(std::io::BufReader::new(fs::File::open(path)?))?;
+    // Parsing from memory is faster than parsing from a stream.
+    let persisted: PersistedSemanticRecords = serde_json::from_slice(&fs::read(path)?)?;
     if persisted.schema_version != STORE_SCHEMA_VERSION {
         anyhow::bail!(
             "semantic record schema mismatch at {}: found {}, expected {}",
@@ -882,10 +883,14 @@ fn read_record_shards(
     let Some(manifest) = read_record_shard_manifest(&shard_dir)? else {
         return Ok(None);
     };
-    let mut records = Vec::new();
-    for name in manifest.files.iter().flatten() {
-        records.extend(read_semantic_records(&shard_dir.join(name))?.records);
-    }
+    // Shards are independent. Collecting keeps the manifest's order.
+    let shards = manifest
+        .files
+        .par_iter()
+        .flatten()
+        .map(|name| Ok(read_semantic_records(&shard_dir.join(name))?.records))
+        .collect::<Result<Vec<_>>>()?;
+    let records = shards.into_iter().flatten().collect();
     let lifecycle = match chunk_lifecycle_path(store_paths) {
         Some(path) if path.exists() => serde_json::from_str(&fs::read_to_string(path)?)?,
         _ => Vec::new(),
@@ -1560,6 +1565,24 @@ mod checkpoint_buffer_tests {
             manifest.files.iter().flatten().count() + 1,
             "unreferenced shard files were left behind"
         );
+        fs::remove_dir_all(paths.root.unwrap()).unwrap();
+    }
+
+    #[test]
+    fn one_damaged_shard_fails_the_load_instead_of_dropping_its_records() {
+        let paths = temp_paths("damaged-shard");
+        let records = (0..200)
+            .map(|i| (format!("doc-{i}"), record(&format!("doc-{i}"), "kept")))
+            .collect::<HashMap<_, _>>();
+        persist_semantic_state(&paths, None, &records, &HashMap::new(), None).unwrap();
+        assert_eq!(loaded_contents(&paths).0.len(), 200);
+
+        let shard_dir = record_shard_dir(&paths).unwrap();
+        let manifest = read_record_shard_manifest(&shard_dir).unwrap().unwrap();
+        let name = manifest.files.iter().flatten().last().unwrap();
+        let bytes = fs::read(shard_dir.join(name)).unwrap();
+        fs::write(shard_dir.join(name), &bytes[..bytes.len() / 2]).unwrap();
+        assert!(read_record_shards(&paths).is_err());
         fs::remove_dir_all(paths.root.unwrap()).unwrap();
     }
 

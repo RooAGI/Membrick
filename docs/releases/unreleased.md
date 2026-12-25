@@ -49,6 +49,9 @@
   rebuild their part of the search index. Each checkpoint now saves the parts
   that changed.
 - Saved parts load in parallel.
+- Stored memories load in parallel too. On a store with 48,000 memories (449 MB)
+  reading them went from 1.3 seconds to 0.2 seconds, and a restart from 3.3
+  seconds to 1.9 seconds.
 - The first start after upgrading from v0.10 or earlier still rebuilds the
   index once, because those versions did not mark it as reusable. This can take
   a minute or more for a large store.
