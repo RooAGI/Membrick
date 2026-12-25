@@ -123,6 +123,10 @@ A code or file name in the question, such as `run_search`, `Store::open` or
 `query.rs`, favors memories that contain that exact name over memories that only
 contain its words.
 
+In sessions recorded from Codex and Claude Code, what the agent wrote in its
+replies ranks somewhat higher than tool output and pasted text. A memory that
+contains a name you asked for keeps its place, whatever it is made of.
+
 ## Read the results
 
 Each hit includes its content, a relative relevance score, and available source

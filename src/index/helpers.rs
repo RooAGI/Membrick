@@ -134,9 +134,13 @@ pub(crate) fn candidate_rerank_text(doc: &DocRecord) -> String {
     parts.join(" ")
 }
 
+/// Document postings of each term, best first, at most `cap` per term. Equal
+/// scores are ordered by document ID, so the same documents stay below the cap
+/// each time the index is built.
 pub(crate) fn derive_doc_postings(
     chunk_postings: &[Vec<(u32, f32)>],
     chunks: &[ChunkMeta],
+    doc_ids: &[String],
     cap: usize,
 ) -> Vec<Vec<(u32, f32)>> {
     chunk_postings
@@ -151,7 +155,11 @@ pub(crate) fn derive_doc_postings(
                     .or_insert(score);
             }
             let mut out: Vec<(u32, f32)> = doc_scores.into_iter().collect();
-            out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            out.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| doc_ids[a.0 as usize].cmp(&doc_ids[b.0 as usize]))
+            });
             out.truncate(cap);
             out
         })

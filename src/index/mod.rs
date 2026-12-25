@@ -8,6 +8,7 @@ mod query_terms;
 mod semantic;
 #[cfg(test)]
 mod tests;
+mod transcript_replies;
 pub(crate) mod write_lock;
 
 pub use model::*;

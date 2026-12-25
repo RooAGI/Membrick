@@ -643,10 +643,18 @@ impl MemoryIndex {
             }
         }
 
-        let mut entity_postings_doc =
-            derive_doc_postings(&entity_postings_chunk, &chunks, MAX_DOC_POSTINGS);
-        let term_postings_doc =
-            derive_doc_postings(&term_postings_chunk, &chunks, MAX_DOC_POSTINGS);
+        let mut entity_postings_doc = derive_doc_postings(
+            &entity_postings_chunk,
+            &chunks,
+            &doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
+        let term_postings_doc = derive_doc_postings(
+            &term_postings_chunk,
+            &chunks,
+            &doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
 
         // Semantic aggregation retains document-level entities that are not
         // repeated verbatim inside a text chunk (for example, provider-added
@@ -934,10 +942,18 @@ impl MemoryIndex {
         let mut doc_rerank_tokens = vec![Vec::new(); core.doc_u32_to_id.len()];
         let mut rerank_token_lexicon = Vec::new();
         let mut rerank_token_ids = HashMap::new();
-        let entity_postings_doc =
-            derive_doc_postings(&core.entity_postings_chunk, &core.chunks, MAX_DOC_POSTINGS);
-        let term_postings_doc =
-            derive_doc_postings(&core.term_postings_chunk, &core.chunks, MAX_DOC_POSTINGS);
+        let entity_postings_doc = derive_doc_postings(
+            &core.entity_postings_chunk,
+            &core.chunks,
+            &core.doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
+        let term_postings_doc = derive_doc_postings(
+            &core.term_postings_chunk,
+            &core.chunks,
+            &core.doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
         let mut doc_has_number = vec![false; core.doc_u32_to_id.len()];
         for (doc_id, record) in &docs {
             if let Some(&doc_u32) = core.doc_id_to_u32.get(doc_id) {

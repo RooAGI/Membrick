@@ -13,6 +13,11 @@
 - A code or file name in a question, such as `run_search` or `query.rs`, now
   favors memories that contain that exact name. Before, memories that only
   contained its words often came first.
+- In sessions recorded from Codex and Claude Code, an agent's own replies rank
+  somewhat higher than tool output and pasted text, unless the output contains a
+  name from the question.
+- The same search no longer returns results in a different order after a
+  restart, which could happen for names and terms found in very many memories.
 - A common word such as "the" is no longer taken for a name.
 - See [Query modes](../benchmark-results.md#query-modes) for the measurements.
 

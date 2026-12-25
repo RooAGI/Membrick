@@ -302,6 +302,72 @@ fn a_text_with_the_exact_name_outranks_one_with_only_its_words() {
     assert!(hits["scattered"] > hits["named"], "{hits:?}");
 }
 
+/// The tool output repeats the words of the question; the reply answers it.
+#[test]
+fn an_agents_reply_outranks_tool_output_unless_it_has_the_name_asked_for() {
+    let session_doc = |doc_id: &str, source: &str, content: &str| {
+        let mut doc = lexical_test_doc(doc_id, content);
+        doc.source = format!("{source}://project/{doc_id}/outcome");
+        doc
+    };
+    let results = |source: &str, query: &str| {
+        let index = MemoryIndex::from_records(vec![
+            session_doc(
+                "output",
+                source,
+                "Message 1 [response_item]:\n[tool result] retry loop caller retry_limit",
+            ),
+            session_doc(
+                "reply",
+                source,
+                "Message 1 [assistant]:\nThe retry loop moved into the caller for safety",
+            ),
+        ]);
+        index
+            .query(query, 5)
+            .into_iter()
+            .map(|result| result.doc_id)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(results("codex", "retry loop caller"), ["reply", "output"]);
+    assert_eq!(
+        results("claude-code", "retry loop caller"),
+        ["reply", "output"]
+    );
+    // Same texts from a source whose format is unknown keep their order.
+    assert_eq!(results("notes", "retry loop caller"), ["output", "reply"]);
+    assert_eq!(
+        results("codex", "retry loop retry_limit")[0],
+        "output",
+        "the output has the exact name"
+    );
+}
+
+/// The cap keeps the same documents however the index numbered them.
+#[test]
+fn documents_kept_below_the_posting_cap_do_not_depend_on_index_order() {
+    let kept = |doc_ids: Vec<String>| {
+        let chunks = (0..doc_ids.len() as u32)
+            .map(|doc_u32| super::model::ChunkMeta {
+                doc_u32,
+                chunk_id: format!("chunk-{doc_u32}"),
+                start_line: 1,
+                end_line: 1,
+            })
+            .collect::<Vec<_>>();
+        let postings = vec![(0..doc_ids.len() as u32).map(|id| (id, 0.8)).collect()];
+        super::helpers::derive_doc_postings(&postings, &chunks, &doc_ids, 3)[0]
+            .iter()
+            .map(|(doc_u32, _)| doc_ids[*doc_u32 as usize].clone())
+            .collect::<Vec<_>>()
+    };
+    let ids = (0..50).map(|id| format!("doc-{id:02}")).collect::<Vec<_>>();
+    let reversed = ids.iter().rev().cloned().collect::<Vec<_>>();
+    assert_eq!(kept(ids), ["doc-00", "doc-01", "doc-02"]);
+    assert_eq!(kept(reversed), ["doc-00", "doc-01", "doc-02"]);
+}
+
 #[test]
 fn timestamped_chunk_detects_chunk_level_temporal_anchor() {
     let doc = crate::pipeline::PersistedDocRecord {

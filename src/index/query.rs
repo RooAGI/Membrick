@@ -17,6 +17,7 @@ use tantivy::query::Bm25StatisticsProvider;
 use super::helpers::*;
 use super::model::*;
 use super::query_terms::*;
+use super::transcript_replies::{names_in_query, reply_score_factor};
 
 fn partial_sort_top_by<T>(
     items: &mut [T],
@@ -1266,6 +1267,7 @@ impl MemoryIndex {
             .collect::<Vec<_>>();
         let mut grouped_ranked_docs: HashMap<String, Vec<(usize, f32)>> = HashMap::new();
         let mut group_metadata: HashMap<String, (Option<String>, String)> = HashMap::new();
+        let query_names = names_in_query(query);
         for (doc_u32, score) in ranked_docs {
             let Some(doc_id) = self.doc_u32_to_id.get(doc_u32) else {
                 continue;
@@ -1273,6 +1275,9 @@ impl MemoryIndex {
             let Some(doc) = self.docs.get(doc_id) else {
                 continue;
             };
+            // The groups and their documents are sorted again below, so this
+            // changes the order of the results.
+            let score = score * reply_score_factor(doc, &query_names);
             let group_key = doc
                 .group_id
                 .clone()
