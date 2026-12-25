@@ -708,7 +708,7 @@ mod tests {
     use crate::tier1::{RankedTerm, Tier1Entity};
 
     fn sample_record() -> DocRecord {
-        DocRecord {
+        crate::pipeline::PersistedDocRecord {
             doc_id: "doc-1".to_string(),
             source: "source://doc-1".to_string(),
             content: "Alice works at Acme".into(),
@@ -765,6 +765,7 @@ mod tests {
             content_hash: String::new(),
             semantic_tags: Vec::new(),
         }
+        .into()
     }
 
     #[test]

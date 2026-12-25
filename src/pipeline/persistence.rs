@@ -567,12 +567,20 @@ pub(crate) fn current_time_ms() -> u64 {
 }
 
 /// Records do not store `concept`; a reopened store derives it this way.
-fn reconstructed_concept(record: &DocRecord) -> &str {
-    record
-        .headings
-        .first()
-        .or(record.probable_topic.as_ref())
-        .unwrap_or(&record.doc_id)
+pub(crate) fn reconstructed_concept<'a>(
+    headings: &'a [String],
+    probable_topic: Option<&'a String>,
+    doc_id: &'a String,
+) -> &'a str {
+    headings.first().or(probable_topic).unwrap_or(doc_id)
+}
+
+fn record_concept(record: &DocRecord) -> &str {
+    reconstructed_concept(
+        &record.headings,
+        record.probable_topic.as_ref(),
+        &record.doc_id,
+    )
 }
 
 pub(crate) fn source_document_from_record(record: &DocRecord) -> SourceDocument {
@@ -581,11 +589,11 @@ pub(crate) fn source_document_from_record(record: &DocRecord) -> SourceDocument 
         source: record.source.clone(),
         // A reopened store keeps one copy: the document shares the record's text.
         content: record.content.clone(),
-        concept: reconstructed_concept(record).to_string(),
+        concept: record_concept(record).to_string(),
         group_id: record.group_id.clone(),
         filters: record.filters.clone(),
         headings: record.headings.clone(),
-        links: record.doc_links.clone(),
+        links: record.links.clone(),
         timestamp: record.timestamp.clone(),
         doc_length: record.doc_length,
         author_agent: record.author_agent.clone(),
@@ -605,11 +613,11 @@ fn matches_reconstruction(doc: &SourceDocument, record: &DocRecord) -> bool {
     doc.doc_id == record.doc_id
         && doc.source == record.source
         && record.content == doc.content
-        && doc.concept == reconstructed_concept(record)
+        && doc.concept == record_concept(record)
         && doc.group_id == record.group_id
         && doc.filters == record.filters
         && doc.headings == record.headings
-        && doc.links == record.doc_links
+        && doc.links == record.links
         && doc.timestamp == record.timestamp
         && doc.doc_length == record.doc_length
         && doc.author_agent == record.author_agent
@@ -685,8 +693,8 @@ fn semantic_relations_fingerprint(
             field(&mut hasher, heading.as_bytes());
         }
         optional(&mut hasher, &record.probable_topic);
-        hasher.update((record.doc_links.len() as u64).to_le_bytes());
-        for link in &record.doc_links {
+        hasher.update((record.links.len() as u64).to_le_bytes());
+        for link in &record.links {
             field(&mut hasher, link.as_bytes());
         }
         optional(&mut hasher, &record.timestamp);
@@ -969,10 +977,7 @@ pub(crate) fn load_semantic_state(
     let mut source_docs = HashMap::new();
     let mut records = HashMap::new();
     for record in restored_records {
-        source_docs.insert(
-            record.doc_id.clone(),
-            Arc::new(source_document_from_record(&record)),
-        );
+        source_docs.insert(record.doc_id.clone(), record.document.clone());
         records.insert(record.doc_id.clone(), Arc::new(record));
     }
     let mut chunk_lifecycle = persisted_lifecycle

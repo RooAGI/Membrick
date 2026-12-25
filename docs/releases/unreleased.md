@@ -45,12 +45,14 @@
 
 ## Less memory
 
-- The store of a project with 48,000 memories takes 0.93 GB in memory instead of
+- The store of a project with 48,000 memories takes 0.85 GB in memory instead of
   1.27 GB. Results are the same, and the files on disk do not change.
 - Each segment's word lookup is now a sorted list instead of a tree, and segments
   no longer keep lists that search does not read.
 - Words, entity names and document ids that repeat across memories are kept in
   memory once.
+- Each memory's details, such as its filters and dates, are kept in memory once
+  instead of twice.
 
 ## Restarts reuse the search index
 

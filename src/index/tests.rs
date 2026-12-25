@@ -56,7 +56,7 @@ fn persistent_memory_index_build_waits_for_shared_tantivy_guard() {
 }
 
 fn lexical_test_doc(doc_id: &str, content: &str) -> DocRecord {
-    DocRecord {
+    crate::pipeline::PersistedDocRecord {
         doc_id: doc_id.to_string(),
         source: format!("source://{doc_id}"),
         content: content.into(),
@@ -96,6 +96,7 @@ fn lexical_test_doc(doc_id: &str, content: &str) -> DocRecord {
         content_hash: String::new(),
         semantic_tags: Vec::new(),
     }
+    .into()
 }
 
 #[test]
@@ -219,7 +220,7 @@ fn reopened_lexical_folder_serves_stored_contents_with_a_manual_reader() {
 
 #[test]
 fn timestamped_chunk_detects_chunk_level_temporal_anchor() {
-    let doc = DocRecord {
+    let doc = crate::pipeline::PersistedDocRecord {
         doc_id: "doc-1".to_string(),
         source: "source://doc-1".to_string(),
         content: "content".into(),
@@ -260,7 +261,7 @@ fn timestamped_chunk_detects_chunk_level_temporal_anchor() {
         semantic_tags: Vec::new(),
     };
 
-    assert!(doc_has_timestamped_chunk(&doc));
+    assert!(doc_has_timestamped_chunk(&doc.into()));
 }
 
 #[test]

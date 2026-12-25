@@ -3,7 +3,7 @@ use super::{
     current_time_ms, doc_record_content_hash, ensure_store_metadata,
     execute_prepared_on_snapshot_parts, inspect_memory_index_snapshot, load_segment_manifest,
     load_semantic_state, persist_segment_manifest, persist_semantic_state, persist_store_metadata,
-    rank_key_entities_batched, source_document_from_record, source_documents_to_tier1_inputs,
+    rank_key_entities_batched, reconstructed_concept, source_documents_to_tier1_inputs,
     IndexLocation, IndexStoreInspection, MemoryIndexLayout, MemoryIndexSnapshot, PipelineOptions,
 };
 use crate::conversational_rerank::{RerankDocSource, RerankDocView};
@@ -90,56 +90,59 @@ pub(crate) struct PersistedSemanticRecords {
     pub(crate) chunk_lifecycle: Vec<ChunkLifecycleMeta>,
 }
 
+/// A record as one flat object, the way it is stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistedDocRecord {
-    doc_id: String,
-    source: String,
-    content: crate::index::SharedText,
-    timestamp: Option<String>,
-    doc_length: usize,
-    author_agent: Option<String>,
-    group_id: Option<String>,
+    pub(crate) doc_id: String,
+    pub(crate) source: String,
+    pub(crate) content: crate::index::SharedText,
+    pub(crate) timestamp: Option<String>,
+    pub(crate) doc_length: usize,
+    pub(crate) author_agent: Option<String>,
+    pub(crate) group_id: Option<String>,
     #[serde(default)]
-    filters: std::collections::BTreeMap<String, String>,
-    probable_topic: Option<String>,
-    doc_type_guess: Option<String>,
-    headings: Vec<String>,
-    doc_links: Vec<String>,
+    pub(crate) filters: std::collections::BTreeMap<String, String>,
+    pub(crate) probable_topic: Option<String>,
+    pub(crate) doc_type_guess: Option<String>,
+    pub(crate) headings: Vec<String>,
     #[serde(default)]
-    temporal_terms: Vec<crate::interned_text::InternedText>,
-    key_entities: Vec<crate::tier1::Tier1Entity>,
-    important_terms: Vec<crate::tier1::RankedTerm>,
+    pub(crate) doc_links: Vec<String>,
     #[serde(default)]
-    key_phrases: Vec<KeyPhrase>,
+    pub(crate) temporal_terms: Vec<crate::interned_text::InternedText>,
+    pub(crate) key_entities: Vec<crate::tier1::Tier1Entity>,
+    pub(crate) important_terms: Vec<crate::tier1::RankedTerm>,
+    #[serde(default)]
+    pub(crate) key_phrases: Vec<KeyPhrase>,
     /// Content hash the key phrases were extracted from; empty means
     /// extraction never completed for the persisted content.
     #[serde(default)]
-    key_phrase_extraction_hash: String,
-    section_chunks: Vec<crate::index::SectionChunk>,
-    embedding: Option<Vec<f32>>,
-    top_claims: Vec<crate::index::Claim>,
-    provenance: Provenance,
+    pub(crate) key_phrase_extraction_hash: String,
+    pub(crate) section_chunks: Vec<crate::index::SectionChunk>,
+    pub(crate) embedding: Option<Vec<f32>>,
+    pub(crate) top_claims: Vec<crate::index::Claim>,
+    pub(crate) provenance: Provenance,
     #[serde(default)]
-    content_hash: String,
+    pub(crate) content_hash: String,
     #[serde(default)]
-    semantic_tags: Vec<String>,
+    pub(crate) semantic_tags: Vec<String>,
 }
 
 impl From<DocRecord> for PersistedDocRecord {
     fn from(record: DocRecord) -> Self {
+        let document = Arc::unwrap_or_clone(record.document);
         Self {
-            doc_id: record.doc_id,
-            source: record.source,
-            content: record.content,
-            timestamp: record.timestamp,
-            doc_length: record.doc_length,
-            author_agent: record.author_agent,
-            group_id: record.group_id,
-            filters: record.filters,
+            doc_id: document.doc_id,
+            source: document.source,
+            content: document.content,
+            timestamp: document.timestamp,
+            doc_length: document.doc_length,
+            author_agent: document.author_agent,
+            group_id: document.group_id,
+            filters: document.filters,
             probable_topic: record.probable_topic,
             doc_type_guess: record.doc_type_guess,
-            headings: record.headings,
-            doc_links: record.doc_links,
+            headings: document.headings,
+            doc_links: document.links,
             temporal_terms: record.temporal_terms,
             key_entities: record.key_entities,
             important_terms: record.important_terms,
@@ -157,19 +160,31 @@ impl From<DocRecord> for PersistedDocRecord {
 
 impl From<PersistedDocRecord> for DocRecord {
     fn from(record: PersistedDocRecord) -> Self {
-        let mut record = Self {
+        // The document `source_document_from_record` returns for this record.
+        let document = SourceDocument {
+            concept: reconstructed_concept(
+                &record.headings,
+                record.probable_topic.as_ref(),
+                &record.doc_id,
+            )
+            .to_string(),
             doc_id: record.doc_id,
             source: record.source,
             content: record.content,
+            group_id: record.group_id,
+            headings: record.headings,
+            links: record.doc_links,
             timestamp: record.timestamp,
             doc_length: record.doc_length,
             author_agent: record.author_agent,
-            group_id: record.group_id,
             filters: record.filters,
+            key_phrases: record.key_phrases.clone(),
+            key_phrase_extraction_hash: record.key_phrase_extraction_hash.clone(),
+        };
+        let mut record = Self {
+            document: Arc::new(document),
             probable_topic: record.probable_topic,
             doc_type_guess: record.doc_type_guess,
-            headings: record.headings,
-            doc_links: record.doc_links,
             temporal_terms: record.temporal_terms,
             key_entities: record.key_entities,
             important_terms: record.important_terms,
@@ -1297,10 +1312,7 @@ impl IndexStore {
             .map(|m| (m.chunk_id.clone(), m))
             .collect();
         for record in &restored_records {
-            source_docs.insert(
-                record.doc_id.clone(),
-                Arc::new(source_document_from_record(record)),
-            );
+            source_docs.insert(record.doc_id.clone(), record.document.clone());
             records.insert(record.doc_id.clone(), Arc::new(record.clone()));
         }
         if chunk_lifecycle.is_empty() {
@@ -2336,6 +2348,75 @@ mod tests {
         assert!(retired.upgrade().is_none(), "retired view remains retained");
     }
 
+    /// The store and its records hold one document, through writes and a
+    /// restart, and a pending change never shows in the record or in a view
+    /// published before it.
+    #[test]
+    fn records_share_their_document_without_seeing_pending_changes() {
+        fn assert_shared(store: &IndexStore, ids: &[&str]) {
+            assert_eq!(store.records.len(), ids.len());
+            assert_eq!(store.source_docs.len(), ids.len());
+            for id in ids {
+                assert!(
+                    Arc::ptr_eq(&store.source_docs[*id], &store.records[*id].document),
+                    "{id} is in memory twice"
+                );
+            }
+        }
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "membrick-shared-documents-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut store = IndexStore::at_path(&root, PipelineOptions::default()).unwrap();
+        for id in ["changed", "tagged", "removed"] {
+            store.upsert(test_doc(id, Some("session"), &[("provider", "codex")]));
+        }
+        store.refresh().unwrap();
+        assert_shared(&store, &["changed", "tagged", "removed"]);
+        let view = store.published_read_view();
+
+        let mut changed = test_doc("changed", Some("session"), &[("provider", "claude")]);
+        changed.content = "updated content".into();
+        store.upsert(changed);
+        let hash = key_phrase_content_hash("test content");
+        let phrase = KeyPhrase {
+            text: "violet lantern".into(),
+            kind: "concept".into(),
+            origin: None,
+        };
+        store.set_key_phrases("tagged", &hash, vec![phrase]);
+        store.remove("removed").unwrap();
+        // Stored, but not processed yet.
+        assert_eq!(store.source_docs["changed"].content, "updated content");
+        assert_eq!(store.records["changed"].content, "test content");
+        assert_eq!(store.records["changed"].filters["provider"], "codex");
+        assert_eq!(store.source_docs["tagged"].key_phrases.len(), 1);
+        assert!(store.records["tagged"].document.key_phrases.is_empty());
+
+        store.refresh().unwrap();
+        assert_shared(&store, &["changed", "tagged"]);
+        assert_eq!(store.records["changed"].content, "updated content");
+        assert_eq!(store.records["changed"].filters["provider"], "claude");
+        assert_shared(&view, &["changed", "tagged", "removed"]);
+        assert_eq!(view.records["changed"].content, "test content");
+        assert_eq!(view.source_docs["changed"].filters["provider"], "codex");
+        assert!(view.source_docs["tagged"].key_phrases.is_empty());
+        drop(store);
+
+        let reopened = IndexStore::at_path(&root, PipelineOptions::default()).unwrap();
+        assert_shared(&reopened, &["changed", "tagged"]);
+        assert_eq!(reopened.source_docs["changed"].content, "updated content");
+        assert_eq!(reopened.source_docs["changed"].filters["provider"], "claude");
+        assert!(reopened.source_docs["tagged"]
+            .key_phrases
+            .iter()
+            .any(|phrase| phrase.text == "violet lantern"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Facts are built only when read, and a published view never sees facts
     /// from records the owner changed after publishing it.
     #[test]
@@ -2544,7 +2625,7 @@ mod tests {
         let reconstructed = store
             .records
             .values()
-            .map(|record| source_document_from_record(record))
+            .map(|record| super::super::source_document_from_record(record))
             .collect::<Vec<_>>();
         let expected = SemanticRelationStore::try_from_documents(
             reconstructed.iter(),

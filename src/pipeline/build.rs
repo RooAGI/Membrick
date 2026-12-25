@@ -20,6 +20,7 @@ use crate::tier1::{
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 /// Joined section-chunk content for a record: the text the definitional
 /// semantic-tag layers judge.
 fn record_content_text(record: &DocRecord) -> String {
@@ -281,8 +282,7 @@ pub fn build_doc_records(
     for document in &mut normalized_source_docs {
         document.normalize_timestamp_metadata();
     }
-    let source_docs = normalized_source_docs.as_slice();
-    let docs = source_documents_to_tier1_inputs(source_docs);
+    let docs = source_documents_to_tier1_inputs(&normalized_source_docs);
 
     // Luyi 2026-09-29: provider-selected NER; spaCy failures fall back to the
     // heuristic ranker (never silently to zero entities).
@@ -291,21 +291,13 @@ pub fn build_doc_records(
     let term_ranker = select_term_ranker(&options.term_ranker);
     let (ner_provider_name, term_ranker_name) = extraction_identity(options);
 
-    let source_by_id: HashMap<&str, &SourceDocument> = source_docs
-        .iter()
-        .map(|doc| (doc.doc_id.as_str(), doc))
-        .collect();
-
     let mut records = Vec::new();
-    for doc in docs {
-        let source_doc = source_by_id
-            .get(doc.id.as_str())
-            .copied()
-            .expect("source document should exist for tier1 input");
+    // `docs` holds one input per source document, in the same order.
+    for (source_doc, doc) in normalized_source_docs.into_iter().zip(docs) {
         let key_entities = entities_by_doc.get(&doc.id).cloned().unwrap_or_default();
         let important_terms = term_ranker.rank_terms(&doc);
         records.push(assemble_doc_record(
-            source_doc,
+            &Arc::new(source_doc),
             &doc,
             key_entities,
             important_terms,
@@ -411,7 +403,7 @@ pub(crate) fn attach_bekind_evidence_claims(records: &mut [DocRecord]) {
 /// batch NER across dirty docs (one daemon call) instead of one call per
 /// document, while the per-doc bookkeeping stays per-doc.
 pub(crate) fn build_doc_record_with_entities(
-    source_doc: &SourceDocument,
+    source_doc: &Arc<SourceDocument>,
     doc: &Tier1DocInput,
     key_entities: Vec<Tier1Entity>,
     options: &PipelineOptions,
@@ -499,7 +491,7 @@ fn head_noun_phrase(text: &str) -> String {
 }
 
 fn assemble_doc_record(
-    source_doc: &SourceDocument,
+    source_doc: &Arc<SourceDocument>,
     doc: &Tier1DocInput,
     key_entities: Vec<Tier1Entity>,
     important_terms: Vec<crate::tier1::RankedTerm>,
@@ -582,7 +574,7 @@ fn assemble_doc_record(
     // Single truth (Luyi 2026-10-08): the tags are written back into a
     // SourceDocument (enriched), not appended only to DocRecord. The index
     // populates its semantic_tags field from these.
-    let mut enriched_source = source_doc.clone();
+    let mut enriched_source = source_doc.as_ref().clone();
     for tag in &semantic_tags {
         // Avoid duplicates if the tag was already added.
         if !enriched_source.key_phrases.iter().any(|kp| kp.text == *tag) {
@@ -597,23 +589,10 @@ fn assemble_doc_record(
     // DocRecord is a deterministic view of SourceDocument; no second way.
     let key_phrases = enriched_source.key_phrases.clone();
     let mut record = DocRecord {
-        doc_id: doc.id.clone(),
-        source: doc.source.clone(),
-        // Share the source document's text instead of copying it.
-        content: if source_doc.content == doc.content {
-            source_doc.content.clone()
-        } else {
-            doc.content.as_str().into()
-        },
-        timestamp: source_doc.timestamp.clone(),
-        doc_length: source_doc.doc_length,
-        author_agent: source_doc.author_agent.clone(),
-        group_id: source_doc.group_id.clone(),
-        filters: source_doc.filters.clone(),
+        // Share the source document instead of copying its fields.
+        document: Arc::clone(source_doc),
         probable_topic,
         doc_type_guess: guess_doc_type(&doc.headings, &doc.content),
-        headings: doc.headings.clone(),
-        doc_links: source_doc.links.clone(),
         temporal_terms,
         key_entities,
         important_terms,

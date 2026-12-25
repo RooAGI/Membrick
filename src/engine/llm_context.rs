@@ -181,7 +181,7 @@ pub(crate) fn build_llm_context_output(
         let mut chunk_scores = Vec::new();
         for chunk in &doc.section_chunks {
             let link_hits = doc
-                .doc_links
+                .links
                 .iter()
                 .filter(|d| anchor_doc_ids.contains(d.as_str()))
                 .count();

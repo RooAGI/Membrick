@@ -69,7 +69,7 @@ fn segment_candidate_limit_oversamples_without_overflow() {
 }
 
 fn record(doc_id: &str, group_id: &str, content: &str, terms: &[&str]) -> DocRecord {
-    DocRecord {
+    crate::pipeline::PersistedDocRecord {
         doc_id: doc_id.to_string(),
         source: format!("memory://{doc_id}"),
         content: content.into(),
@@ -117,6 +117,7 @@ fn record(doc_id: &str, group_id: &str, content: &str, terms: &[&str]) -> DocRec
         content_hash: String::new(),
         semantic_tags: Vec::new(),
     }
+    .into()
 }
 
 fn search_result(doc_id: &str, score: f32) -> SearchResult {

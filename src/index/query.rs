@@ -1089,7 +1089,7 @@ impl MemoryIndex {
                     continue;
                 };
                 let anchor_weight = (*anchor_score / (1.0 + *anchor_score)).clamp(0.0, 1.0);
-                for linked in &anchor_doc.doc_links {
+                for linked in &anchor_doc.links {
                     if let Some(&doc_u32) = self.doc_id_to_u32.get(linked) {
                         let Some(entry) = candidates.get_mut(&(doc_u32 as usize)) else {
                             continue;

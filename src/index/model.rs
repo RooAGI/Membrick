@@ -1,6 +1,6 @@
 use crate::interned_text::InternedText;
 use crate::query_semantics::{QueryEvidenceRequirements, QueryIntent, QueryRoutingIntent};
-use crate::source::KeyPhrase;
+use crate::source::{KeyPhrase, SourceDocument};
 use crate::tier1::{RankedTerm, Tier1Entity};
 use chrono::NaiveDate;
 use roaring::RoaringBitmap;
@@ -251,24 +251,17 @@ pub struct SectionChunk {
     pub important_terms: Vec<InternedText>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What the index derives from one source document. The document's own fields
+/// (id, text, filters and so on) read as fields of the record.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "crate::pipeline::PersistedDocRecord")]
 pub struct DocRecord {
-    pub doc_id: String,
-    pub source: String,
-    #[serde(skip_serializing)]
-    pub content: SharedText,
-    pub timestamp: Option<String>,
-    pub doc_length: usize,
-    pub author_agent: Option<String>,
-    pub group_id: Option<String>,
-    #[serde(default)]
-    pub filters: std::collections::BTreeMap<String, String>,
+    /// The document this record was built from. The store holds the same one,
+    /// so its fields are in memory once. A changed document is a new value:
+    /// the record keeps the old one until it is rebuilt.
+    pub(crate) document: Arc<SourceDocument>,
     pub probable_topic: Option<String>,
     pub doc_type_guess: Option<String>,
-    pub headings: Vec<String>,
-    #[serde(default)]
-    pub doc_links: Vec<String>,
-    #[serde(default)]
     pub temporal_terms: Vec<InternedText>,
     pub key_entities: Vec<Tier1Entity>,
     pub important_terms: Vec<RankedTerm>,
@@ -276,15 +269,14 @@ pub struct DocRecord {
     /// Key phrases extracted from the source content. They feed the lexical
     /// side of retrieval; persisting them here (in addition to the derived
     /// `key_entities`) lets a reopened index restore the source document
-    /// verbatim, including its extraction state.
-    #[serde(default)]
+    /// verbatim, including its extraction state. Unlike the document's own
+    /// phrases, these include the semantic tags.
     pub key_phrases: Vec<KeyPhrase>,
     /// Content hash the key phrases above were extracted from. An empty
     /// string means extraction has never completed for the current content;
     /// a hash matching the content means extraction is done (even when
     /// `key_phrases` is legitimately empty). A mismatch means the content
     /// changed after extraction and the phrases must be recomputed.
-    #[serde(default)]
     pub key_phrase_extraction_hash: String,
     pub embedding: Option<Vec<f32>>,
     pub top_claims: Vec<Claim>,
@@ -292,15 +284,63 @@ pub struct DocRecord {
     /// SHA-256 over every input that can change the record (source fields +
     /// extraction option identities). Empty means "unknown" (legacy persisted
     /// records) and forces a rebuild. See `doc_record_content_hash`.
-    #[serde(default)]
     pub content_hash: String,
     /// Synthetic semantic tags (Luyi 2026-10-07): bekind's canonical
     /// judgments (scope words like "weekend", "habitual", admitted kind
     /// tags) indexed as ordinary terms. Computed once at write time by
     /// MemoryService (the single write path), stored here, read by the
     /// index builder. No recomputation at index time.
-    #[serde(default)]
     pub semantic_tags: Vec<String>,
+}
+
+impl std::ops::Deref for DocRecord {
+    type Target = SourceDocument;
+
+    fn deref(&self) -> &SourceDocument {
+        &self.document
+    }
+}
+
+/// Lets tests adjust one field of a fixture. Production code never changes
+/// the document under a record.
+#[cfg(test)]
+impl std::ops::DerefMut for DocRecord {
+    fn deref_mut(&mut self) -> &mut SourceDocument {
+        Arc::make_mut(&mut self.document)
+    }
+}
+
+/// One flat object without the text. Stored records and cache fingerprints
+/// depend on these names and their order.
+impl Serialize for DocRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let document = &self.document;
+        let mut record = serializer.serialize_struct("DocRecord", 22)?;
+        record.serialize_field("doc_id", &document.doc_id)?;
+        record.serialize_field("source", &document.source)?;
+        record.serialize_field("timestamp", &document.timestamp)?;
+        record.serialize_field("doc_length", &document.doc_length)?;
+        record.serialize_field("author_agent", &document.author_agent)?;
+        record.serialize_field("group_id", &document.group_id)?;
+        record.serialize_field("filters", &document.filters)?;
+        record.serialize_field("probable_topic", &self.probable_topic)?;
+        record.serialize_field("doc_type_guess", &self.doc_type_guess)?;
+        record.serialize_field("headings", &document.headings)?;
+        record.serialize_field("doc_links", &document.links)?;
+        record.serialize_field("temporal_terms", &self.temporal_terms)?;
+        record.serialize_field("key_entities", &self.key_entities)?;
+        record.serialize_field("important_terms", &self.important_terms)?;
+        record.serialize_field("section_chunks", &self.section_chunks)?;
+        record.serialize_field("key_phrases", &self.key_phrases)?;
+        record.serialize_field("key_phrase_extraction_hash", &self.key_phrase_extraction_hash)?;
+        record.serialize_field("embedding", &self.embedding)?;
+        record.serialize_field("top_claims", &self.top_claims)?;
+        record.serialize_field("provenance", &self.provenance)?;
+        record.serialize_field("content_hash", &self.content_hash)?;
+        record.serialize_field("semantic_tags", &self.semantic_tags)?;
+        record.end()
+    }
 }
 
 impl DocRecord {
@@ -308,9 +348,10 @@ impl DocRecord {
     /// record's copy. Most records are a single chunk, so without this the
     /// store would hold all of its text twice.
     pub fn share_whole_record_chunks(&mut self) {
+        let content = &self.document.content;
         for chunk in &mut self.section_chunks {
-            if !chunk.content.shares_with(&self.content) && chunk.content == self.content {
-                chunk.content = self.content.clone();
+            if !chunk.content.shares_with(content) && chunk.content == *content {
+                chunk.content = content.clone();
             }
         }
     }

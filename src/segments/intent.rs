@@ -1330,7 +1330,7 @@ mod tests {
         content: &str,
         entities: Vec<Tier1Entity>,
     ) -> DocRecord {
-        DocRecord {
+        crate::pipeline::PersistedDocRecord {
             doc_id: doc_id.to_string(),
             source: format!("memory://{doc_id}"),
             content: content.to_string().into(),
@@ -1361,6 +1361,7 @@ mod tests {
             content_hash: String::new(),
             semantic_tags: Vec::new(),
         }
+        .into()
     }
 
     /// Two segments: one Hawaii doc, one New York City doc. The answer spans

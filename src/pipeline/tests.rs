@@ -1599,6 +1599,79 @@ fn a_single_chunk_record_keeps_one_copy_of_its_text() {
     assert!(rebuilt.content.shares_with(&reloaded.content));
 }
 
+/// A loaded record's document is what the store serves, so it has to be the
+/// one `source_document_from_record` rebuilds, semantic tags included.
+#[test]
+fn a_loaded_record_holds_the_document_it_would_rebuild() {
+    let mut doc = sample_doc("doc-1", "We went hiking last weekend with the dog");
+    doc.concept = "not stored with the record".into();
+    doc.links = vec!["doc-0".into()];
+    doc.filters.insert("provider".into(), "codex".into());
+    let mut without_headings = sample_doc("doc-2", "another memory");
+    without_headings.headings.clear();
+    let records =
+        build_doc_records(&[doc, without_headings], &PipelineOptions::default()).unwrap();
+    for mut record in records {
+        record.key_phrases.push(crate::source::KeyPhrase {
+            text: "weekend".into(),
+            kind: "semantic_tag".into(),
+            origin: Some(crate::source::KeyPhraseOrigin::SemanticTag),
+        });
+        record.key_phrase_extraction_hash = "stamp".into();
+        let loaded = crate::index::DocRecord::from(PersistedDocRecord::from(record));
+        assert_eq!(
+            serde_json::to_value(loaded.document.as_ref()).unwrap(),
+            serde_json::to_value(source_document_from_record(&loaded)).unwrap()
+        );
+    }
+}
+
+/// Stored records and cache fingerprints depend on these exact bytes.
+#[test]
+fn a_record_serializes_as_one_flat_object_in_a_fixed_order() {
+    let mut doc = sample_doc("doc-1", "text");
+    doc.group_id = Some("group".into());
+    doc.author_agent = Some("codex".into());
+    doc.timestamp = Some("2026-01-02".into());
+    doc.links = vec!["doc-0".into()];
+    doc.filters.insert("provider".into(), "codex".into());
+    let record = crate::index::DocRecord {
+        document: std::sync::Arc::new(doc),
+        probable_topic: Some("topic".into()),
+        doc_type_guess: None,
+        temporal_terms: vec!["today".into()],
+        key_entities: vec![],
+        important_terms: vec![],
+        section_chunks: vec![],
+        key_phrases: vec![],
+        key_phrase_extraction_hash: "stamp".into(),
+        embedding: None,
+        top_claims: vec![],
+        provenance: crate::index::Provenance {
+            source: "s".into(),
+            timestamp: None,
+            ner_provider: "n".into(),
+            term_ranker: "t".into(),
+            index_version: "v".into(),
+        },
+        content_hash: "hash".into(),
+        semantic_tags: vec!["weekend".into()],
+    };
+    assert_eq!(
+        serde_json::to_string(&record).unwrap(),
+        concat!(
+            r#"{"doc_id":"doc-1","source":"artifact://doc-1","timestamp":"2026-01-02","#,
+            r#""doc_length":4,"author_agent":"codex","group_id":"group","#,
+            r#""filters":{"provider":"codex"},"probable_topic":"topic","doc_type_guess":null,"#,
+            r#""headings":["Overview"],"doc_links":["doc-0"],"temporal_terms":["today"],"#,
+            r#""key_entities":[],"important_terms":[],"section_chunks":[],"key_phrases":[],"#,
+            r#""key_phrase_extraction_hash":"stamp","embedding":null,"top_claims":[],"#,
+            r#""provenance":{"source":"s","timestamp":null,"ner_provider":"n","term_ranker":"t","#,
+            r#""index_version":"v"},"content_hash":"hash","semantic_tags":["weekend"]}"#,
+        )
+    );
+}
+
 #[test]
 fn a_chunk_with_other_text_keeps_its_own_copy() {
     let options = PipelineOptions::default();
