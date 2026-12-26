@@ -110,11 +110,11 @@ The headline aggregate, on the heuristic release backend with no embedding vecto
 
 | Metric | Result |
 | --- | --- |
-| Fractional Recall@5 | **86.1%** |
-| Any-hit Recall@10 | **96.6%** |
-| Average query latency | **~1.88 ms** |
+| Any-hit Recall@5 | **97.8%** |
+| Any-hit Recall@10 | **99.2%** |
+| Fractional Recall@5 | **93.9%** |
 
-Single CPU. No GPU. The dataset downloader, benchmark binary, raw reports, and comparison workflows are all in the repository, so the numbers can be reproduced rather than taken on faith. See [benchmarks](benchmark.md).
+No GPU. The dataset downloader, benchmark binary, raw reports, and comparison workflows are all in the repository, so the numbers can be reproduced rather than taken on faith. See [benchmarks](benchmark.md).
 
 ## A real case from the benchmark data — including the miss
 
@@ -128,10 +128,9 @@ The 500-question evaluation set contains genuine stale-memory cases. Question `8
 We ran the project's own `haystack_scoped_benchmark` on this question. Both relevant sessions were retrieved in the top 5 (recall@5 = 1.0, MRR = 1.0 — a perfect score by the benchmark's metric, which counts either session as a hit). But the ranking tells the harder story:
 
 1. `answer_0b1a0942_1` — the **stale** May 24 session
-2. an unrelated session about a different Rachel (an author)
-3. `answer_0b1a0942_2` — the **current** May 27 session
+2. `answer_0b1a0942_2` — the **current** May 27 session
 
-The stale session outranks the current one. On messy multi-session data, topical relevance can still beat recency: the May 24 session is literally about Rachel's relocation, so it scores highly on similarity even though its information is outdated. The system reliably retrieves the right neighborhood of evidence — that is what the 96.6% any-hit Recall@10 measures — but ordering stale-below-current *within* the results is the genuinely hard part, and this example shows it is not solved perfectly. The clean two-file demo works because chronology is the only signal; real conversations are noisier.
+The stale session outranks the current one. On messy multi-session data, topical relevance can still beat recency: the May 24 session is literally about Rachel's relocation, so it scores highly on similarity even though its information is outdated. The system reliably retrieves the right neighborhood of evidence — that is what the 99.2% any-hit Recall@10 measures — but ordering stale-below-current *within* the results is the genuinely hard part, and this example shows it is not solved perfectly. The clean two-file demo works because chronology is the only signal; real conversations are noisier.
 
 We include this because it is the point: a memory layer should be judged on real data, misses included. The stale-memory problem is real, the progress is measurable, and the remaining gap is visible in the project's own benchmark.
 
@@ -141,12 +140,12 @@ Everything below runs from a fresh clone of the repository:
 
 ```bash
 # 1. Download the pinned, checksum-verified dataset (500 questions)
-python3 benchmark/download_longmemeval_raw.py
+python3 benchmark/download_longmemeval_raw.py --dataset longmemeval-original
 
 # 2. Isolate the one question
 python3 -c "
 import json
-d = json.load(open('benchmark/data/longmemeval_s_cleaned.json'))
+d = json.load(open('benchmark/data/longmemeval_s_raw.json'))
 q = [x for x in d if x['question_id'] == '830ce83f']
 json.dump(q, open('/tmp/rachel-q.json', 'w'))
 "
@@ -157,6 +156,7 @@ cargo build --release --bin haystack_scoped_benchmark
 # 4. Run the real harness on it
 ./target/release/haystack_scoped_benchmark \
   --longmemeval /tmp/rachel-q.json \
+  --ner-provider heuristic \
   --out /tmp/rachel-result.json
 
 # 5. Read the ranking

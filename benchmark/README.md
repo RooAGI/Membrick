@@ -225,10 +225,7 @@ cargo run --bin haystack_benchmark -- \
   --out benchmark/results.json
 ```
 
-To refresh that local raw file from Hugging Face, run `python3 benchmark/download_longmemeval_raw.py`.
-
-Note: the benchmark expects the raw LongMemEval-S source file at `benchmark/data/longmemeval_s_raw.json`. The helper script refreshes that file and verifies it against the published Hugging Face blob.
-Source: https://huggingface.co/datasets/xiaowu0162/longmemeval/resolve/main/longmemeval_s?download=true
+To download that file from Hugging Face and verify it, run `python3 benchmark/download_longmemeval_raw.py --dataset longmemeval-original`. Without `--dataset`, the script downloads the cleaned file that replaced it to `benchmark/data/longmemeval_s_cleaned.json`.
 
 If you want question-scoped haystack retrieval, where each query only searches the sessions attached to that question:
 
@@ -241,8 +238,12 @@ cargo run --release --bin haystack_scoped_benchmark -- \
 
 Scoped LongMemEval reporting includes both `recall@k` and `recall_any@k`. The any-hit metric matches the interpretation used by the current LongMemEval-S release notes and README.
 
-To reproduce the published Home/benchmark/comparison headline, use the three
-cutoffs above and score both per-question outputs with the shared evaluator:
+To reproduce the published headline for LongMemEval-S and LoCoMo, follow the
+steps in [`docs/benchmark.md`](../docs/benchmark.md#reproduce-the-published-retrieval-result).
+They use the server's default search, not the single index above.
+
+To compare with AgentMemory, use the three cutoffs above and score both
+per-question outputs with the shared evaluator:
 
 ```bash
 python3 benchmark/score_retrieval.py \

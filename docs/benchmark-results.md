@@ -479,7 +479,8 @@ The second LoCoMo half was not used to choose them, so its gain is the fairer
 estimate.
 
 LoCoMo was converted to the LongMemEval input format so both datasets run
-through `haystack_scoped_benchmark` and `MemoryService`. Adversarial questions
+through `haystack_scoped_benchmark` and `MemoryService`. The dataset's image
+captions and image search words are kept as text. Adversarial questions
 and four questions without usable evidence pointers are excluded. The cost of
 ranking every segment grows with their number: on a real project store with 627
 segments, 40 searches over HTTP on v0.12.0 had a median of 119 ms fused and
@@ -543,11 +544,13 @@ Three fixes landed for temporal queries, validated on the 133
 
 ## Reproduce
 
-```bash
-cargo run --release --bin haystack_scoped_benchmark -- \
-  --longmemeval benchmark/data/longmemeval_s_raw.json \
-  --out benchmark/data/membrick_longmemeval_scoped_results.json
+For the current result, follow the steps in
+[Reproduce the published retrieval result](benchmark.md#reproduce-the-published-retrieval-result).
+They check every question against the published report.
 
+For the corpus-scale run:
+
+```bash
 cargo run --release --bin corpus_scale_benchmark -- \
   --longmemeval benchmark/data/longmemeval_s_raw.json \
   --sizes 1000,5000,10000,25000 --queries 100

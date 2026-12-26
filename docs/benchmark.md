@@ -11,22 +11,61 @@ see [LongMemEval segmented retrieval strategies](longmemeval-strategies.md).
 
 ## Reproduce the published retrieval result
 
-From the repository root, run:
+You need Rust and Python 3.9 or later. There are no API keys, embeddings or LLM.
+Run everything from the repository root.
 
-```bash
-cargo run --release --bin haystack_scoped_benchmark -- \
-  --longmemeval benchmark/data/longmemeval_s_raw.json \
-  --k 5 --k 10 --k 20 \
-  --ner-provider heuristic \
-  --out benchmark/data/membrick_longmemeval_scoped_results.json
-```
+1. Download the two public datasets. Both are pinned to one revision and checked
+   by SHA-256. LoCoMo is converted to the LongMemEval format, with the dataset's
+   image captions and image search words kept as text.
+
+    ```bash
+    python3 benchmark/download_longmemeval_raw.py --dataset longmemeval-original
+    python3 benchmark/download_longmemeval_raw.py --dataset locomo
+    ```
+
+2. Run every question with the server's default search:
+
+    ```bash
+    cargo run --release --locked --bin haystack_scoped_benchmark -- \
+      --longmemeval benchmark/data/longmemeval_s_raw.json \
+      --k 5 --k 10 --k 20 --ner-provider heuristic \
+      --index-mode segmented --segment-router coverage-local \
+      --segment-top-n 5 --fuse-global \
+      --out benchmark/data/membrick_longmemeval_scoped_results.json
+
+    cargo run --release --locked --bin haystack_scoped_benchmark -- \
+      --longmemeval benchmark/data/locomo.json \
+      --k 5 --k 10 --k 20 --ner-provider heuristic \
+      --index-mode segmented --segment-router coverage-local \
+      --segment-top-n 5 --fuse-global \
+      --out benchmark/data/membrick_locomo_scoped_results.json
+    ```
+
+3. Score the results and compare every question with the published report. The
+   command fails if any question scores differently:
+
+    ```bash
+    python3 benchmark/score_retrieval.py \
+      --dataset benchmark/data/longmemeval_s_raw.json \
+      --membrick benchmark/data/membrick_longmemeval_scoped_results.json \
+      --published comparison/results/session-recall-locomo-longmemeval-2026-12-25.json
+
+    python3 benchmark/score_retrieval.py \
+      --dataset benchmark/data/locomo.json \
+      --membrick benchmark/data/membrick_locomo_scoped_results.json \
+      --published comparison/results/session-recall-locomo-longmemeval-2026-12-25.json
+    ```
+
+The published result uses the original LongMemEval-S file. Its authors have since
+replaced it with a cleaned file, which can score differently. To try that one, use
+`--dataset longmemeval-cleaned`, which writes
+`benchmark/data/longmemeval_s_cleaned.json`.
 
 The `--ner-provider` flag selects the Tier1 NER backend (`heuristic` or `spacy`,
-default `spacy`). Pass `--ner-provider heuristic` to reproduce the numbers below,
-which were recorded with the heuristic release backend.
+default `spacy`). The published numbers use the heuristic release backend.
 
-After reviewing a new 500-question single-index report with heuristic NER and
-structured-fact retrieval enabled, refresh the README and website headline with:
+After reviewing a new session recall report, refresh the README, website and
+release notes headline with:
 
 ```bash
 python3 scripts/update_benchmark_results.py comparison/results/<report>.json
@@ -40,12 +79,6 @@ Structured-fact retrieval is enabled by default, matching production. Use
 `--no-structured-fact-retrieval` for a lexical-only baseline. The positive
 `--structured-fact-retrieval` flag remains available to make that setting
 explicit in scripts.
-
-The raw dataset can be refreshed and verified with:
-
-```bash
-python3 benchmark/download_longmemeval_raw.py
-```
 
 To compare against AgentMemory with the identical evaluator:
 

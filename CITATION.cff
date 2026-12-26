@@ -5,7 +5,7 @@ type: software
 authors:
   - name: RooAGI
 version: 0.13.0
-date-released: 2026-11-20
+date-released: 2026-12-26
 repository-code: "https://github.com/RooAGI/Membrick"
 url: "https://www.rooagi.com"
 license: Apache-2.0

@@ -85,15 +85,17 @@ correct answer session appears in the top K results.
 
 | System | Any-hit Recall@5 | Any-hit Recall@10 | Any-hit Recall@20 | MRR | NDCG@10 |
 |---|---:|---:|---:|---:|---:|
-| Membrick | 94.2% | 96.8% | 97.6% | 87.0% | 85.0% |
-| AgentMemory | 87.0% | 94.8% | 98.4% | 71.6% | 73.0% |
+| Membrick 0.13.0 | 97.8% | 99.2% | 99.8% | 92.5% | 92.1% |
+| AgentMemory, September 2026 | 87.0% | 94.8% | 98.4% | 71.6% | 73.0% |
 
-This comparison was measured on 2026-09-28 with an earlier version of Membrick
-and a single index. See [Current result](benchmark-results.md#current-result)
-for the current version.
+Membrick uses the server's default search. The AgentMemory row is our run of its
+BM25 mode from September 2026, scored with the same script. We have not rerun it
+since. For the newer results AgentMemory publishes itself, see
+[Compared with other systems](benchmark-results.md#compared-with-other-systems).
 
-The full scorer and per-question outputs are available in
-`comparison/results/retrieval-longmemeval-500.json`.
+Follow [Reproduce the published retrieval result](benchmark.md#reproduce-the-published-retrieval-result)
+to run and score Membrick again. The September comparison, with the Membrick
+version of that time, is in `comparison/results/retrieval-longmemeval-500.json`.
 
 ### HTTP search load
 
