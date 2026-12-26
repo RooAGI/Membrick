@@ -17,6 +17,59 @@ fn text_overlap_prefers_matching_candidate() {
 }
 
 #[test]
+fn term_chunk_documents_list_what_term_to_docs_lists() {
+    let chunk = |doc_u32, chunk_id: &str| ChunkMeta {
+        doc_u32,
+        chunk_id: chunk_id.to_string(),
+        start_line: 1,
+        end_line: 1,
+    };
+    let chunks = [chunk(1, "a"), chunk(0, "b"), chunk(1, "c"), chunk(2, "d")];
+    let postings = [
+        // Best first; equal scores keep their order; a document can repeat.
+        vec![(0, 0.4), (1, 0.8), (2, 0.8), (3, 0.4)],
+        vec![],
+        vec![(3, 0.8)],
+    ];
+    let found = TermChunkDocuments::new(&postings, &chunks);
+    assert_eq!(found.get(0), [0, 1, 1, 2]);
+    assert!(found.get(1).is_empty());
+    assert_eq!(found.get(2), [2]);
+
+    let records = (0..6)
+        .map(|i| {
+            let mut record = lexical_test_doc(&format!("doc-{i}"), "Alpha gateway notes");
+            record.edit_details(|details| {
+                let chunk = &mut details.section_chunks[0];
+                // A word counts more in a chunk's terms than in its heading.
+                chunk.heading = if i % 2 == 0 { "Gateway" } else { "Notes" }.into();
+                chunk.important_terms = vec!["alpha".into()];
+                if i % 3 == 0 {
+                    chunk.important_terms.push("gateway".into());
+                }
+            });
+            record
+        })
+        .collect::<Vec<_>>();
+    let index = MemoryIndex::from_records(records);
+    assert!(!index.term_to_docs.is_empty());
+    for (term, expected) in &index.term_to_docs {
+        let documents = index
+            .term_chunk_documents
+            .get(index.sorted_terms.get(term).unwrap());
+        let documents = documents
+            .iter()
+            .map(|document| index.doc_u32_to_id[*document as usize].as_str())
+            .collect::<Vec<_>>();
+        let expected = expected
+            .iter()
+            .map(|posting| posting.doc_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(documents, expected, "{term}");
+    }
+}
+
+#[test]
 fn persistent_memory_index_build_waits_for_shared_tantivy_guard() {
     use crate::index::write_lock::PersistentIndexWriteLock;
     use std::sync::mpsc;

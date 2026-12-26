@@ -666,12 +666,9 @@ impl MemoryIndex {
             });
         }
 
-        let (sorted_terms, sorted_entities, doc_interval_trees) = Self::build_runtime_helpers(
-            &term_lexicon,
-            &entity_lexicon,
-            &chunks,
-            doc_u32_to_id.len(),
-        );
+        let sorted_terms = SortedLexicon::from_ids(&term_lexicon);
+        let sorted_entities = SortedLexicon::from_ids(&entity_lexicon);
+        let term_chunk_documents = TermChunkDocuments::new(&term_postings_chunk, &chunks);
 
         for postings in entity_to_docs.values_mut() {
             postings.sort_by(|a, b| {
@@ -738,7 +735,7 @@ impl MemoryIndex {
             chunk_entities,
             sorted_terms,
             sorted_entities,
-            doc_interval_trees,
+            term_chunk_documents,
             doc_key_entities,
             doc_rerank_texts,
             doc_rerank_tokens,
@@ -753,41 +750,17 @@ impl MemoryIndex {
         }
     }
 
-    fn build_runtime_helpers(
-        term_lexicon: &HashMap<String, u32>,
-        entity_lexicon: &HashMap<String, u32>,
-        chunks: &[ChunkMeta],
-        doc_count: usize,
-    ) -> (SortedLexicon, SortedLexicon, Vec<IntervalTree>) {
-        let mut interval_entries_by_doc: Vec<Vec<IntervalEntry>> = vec![Vec::new(); doc_count];
-        for (chunk_u32, meta) in chunks.iter().enumerate() {
-            if meta.end_line >= meta.start_line
-                && meta.end_line > 0
-                && (meta.doc_u32 as usize) < doc_count
-            {
-                interval_entries_by_doc[meta.doc_u32 as usize].push(IntervalEntry {
-                    start: meta.start_line.max(1),
-                    end: meta.end_line,
-                    chunk_u32: chunk_u32 as u32,
-                });
-            }
-        }
-        let trees = interval_entries_by_doc
-            .into_iter()
-            .map(IntervalTree::build)
-            .collect::<Vec<_>>();
-        (
-            SortedLexicon::from_ids(term_lexicon),
-            SortedLexicon::from_ids(entity_lexicon),
-            trees,
-        )
-    }
-
     /// Free what only building or saving a whole-store index needs. Segments
     /// are rebuilt from records and never saved in that form, so each one
     /// calls this once it is built.
     pub(crate) fn release_data_search_never_reads(mut self) -> Self {
         self.entity_to_docs = HashMap::new();
+        self.term_to_docs = HashMap::new();
+        self.topic_to_docs = HashMap::new();
+        self.doc_type_to_docs = HashMap::new();
+        self.chunks = Vec::new();
+        self.term_postings_chunk = Vec::new();
+        self.entity_postings_chunk = Vec::new();
         self.term_lexicon = HashMap::new();
         self.entity_lexicon = HashMap::new();
         self.chunk_id_to_u32 = HashMap::new();
@@ -859,12 +832,10 @@ impl MemoryIndex {
                 None
             }
         };
-        let (sorted_terms, sorted_entities, doc_interval_trees) = Self::build_runtime_helpers(
-            &core.term_lexicon,
-            &core.entity_lexicon,
-            &core.chunks,
-            core.doc_u32_to_id.len(),
-        );
+        let sorted_terms = SortedLexicon::from_ids(&core.term_lexicon);
+        let sorted_entities = SortedLexicon::from_ids(&core.entity_lexicon);
+        let term_chunk_documents =
+            TermChunkDocuments::new(&core.term_postings_chunk, &core.chunks);
         let mut doc_key_entities = vec![Vec::new(); core.doc_u32_to_id.len()];
         let mut doc_rerank_texts = vec![String::new(); core.doc_u32_to_id.len()];
         let mut doc_rerank_tokens = vec![Vec::new(); core.doc_u32_to_id.len()];
@@ -957,7 +928,7 @@ impl MemoryIndex {
             chunk_entities: core.chunk_entities,
             sorted_terms,
             sorted_entities,
-            doc_interval_trees,
+            term_chunk_documents,
             doc_key_entities,
             doc_rerank_texts,
             doc_rerank_tokens,

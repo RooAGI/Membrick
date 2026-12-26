@@ -1680,20 +1680,17 @@ impl MemoryIndex {
         start_line: usize,
         end_line: usize,
     ) -> Vec<String> {
-        let Some(&doc_u32) = self.doc_id_to_u32.get(doc_id) else {
+        let Some(record) = self.docs.get(doc_id) else {
             return Vec::new();
         };
-        let Some(tree) = self.doc_interval_trees.get(doc_u32 as usize) else {
-            return Vec::new();
-        };
-        let mut chunk_ids = tree
-            .query(start_line.max(1), end_line.max(start_line))
-            .into_iter()
-            .filter_map(|chunk_u32| {
-                self.chunks
-                    .get(chunk_u32 as usize)
-                    .map(|m| m.chunk_id.clone())
+        let (first, last) = (start_line.max(1), end_line.max(start_line));
+        let mut chunk_ids = record
+            .section_chunks()
+            .filter(|chunk| {
+                let start = chunk.start_line.max(1);
+                chunk.end_line >= start && start <= last && first <= chunk.end_line
             })
+            .map(|chunk| chunk.chunk_id.to_string())
             .collect::<Vec<_>>();
         chunk_ids.sort();
         chunk_ids.dedup();

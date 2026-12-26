@@ -730,90 +730,47 @@ impl SortedLexicon {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct IntervalEntry {
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) chunk_u32: u32,
-}
-
-#[derive(Debug, Clone)]
-struct IntervalNode {
-    center: usize,
-    overlaps: Vec<IntervalEntry>,
-    left: Option<Box<IntervalNode>>,
-    right: Option<Box<IntervalNode>>,
-}
-
+/// For each term, the documents of the chunks that hold it, best chunk first.
+/// A document is listed once for every such chunk.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct IntervalTree {
-    root: Option<Box<IntervalNode>>,
+pub(crate) struct TermChunkDocuments {
+    /// Where the documents of each term end; they start where those of the
+    /// previous one end.
+    ends: Vec<u32>,
+    documents: Vec<u32>,
 }
 
-impl IntervalTree {
-    pub(crate) fn build(entries: Vec<IntervalEntry>) -> Self {
-        fn build_rec(mut entries: Vec<IntervalEntry>) -> Option<Box<IntervalNode>> {
-            if entries.is_empty() {
-                return None;
-            }
-            let mut points = entries
-                .iter()
-                .map(|e| e.start + (e.end.saturating_sub(e.start) / 2))
-                .collect::<Vec<_>>();
-            points.sort_unstable();
-            let center = points[points.len() / 2];
-            let mut left = Vec::new();
-            let mut right = Vec::new();
-            let mut overlaps = Vec::new();
-            for e in entries.drain(..) {
-                if e.end < center {
-                    left.push(e);
-                } else if e.start > center {
-                    right.push(e);
-                } else {
-                    overlaps.push(e);
-                }
-            }
-            Some(Box::new(IntervalNode {
-                center,
-                overlaps,
-                left: build_rec(left),
-                right: build_rec(right),
-            }))
+impl TermChunkDocuments {
+    pub(crate) fn new(chunk_postings: &[Vec<(u32, f32)>], chunks: &[ChunkMeta]) -> Self {
+        let mut found = Self::default();
+        for postings in chunk_postings {
+            let mut postings = postings.clone();
+            postings.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            found.documents.extend(
+                postings
+                    .iter()
+                    .map(|(chunk, _)| chunks[*chunk as usize].doc_u32),
+            );
+            found.ends.push(found.documents.len() as u32);
         }
-        Self {
-            root: build_rec(entries),
-        }
+        found.ends.shrink_to_fit();
+        found.documents.shrink_to_fit();
+        found
     }
 
-    pub(crate) fn query(&self, start: usize, end: usize) -> Vec<u32> {
-        fn walk(node: &Option<Box<IntervalNode>>, start: usize, end: usize, out: &mut Vec<u32>) {
-            let Some(node) = node else {
-                return;
-            };
-            for e in &node.overlaps {
-                if e.start <= end && start <= e.end {
-                    out.push(e.chunk_u32);
-                }
-            }
-            if start <= node.center {
-                walk(&node.left, start, end, out);
-            }
-            if end >= node.center {
-                walk(&node.right, start, end, out);
-            }
-        }
-        let mut out = Vec::new();
-        walk(&self.root, start, end, &mut out);
-        out
+    pub(crate) fn get(&self, term: u32) -> &[u32] {
+        let term = term as usize;
+        let start = term.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.documents[start as usize..self.ends[term] as usize]
     }
 }
 
+/// An index that belongs to a segment leaves the maps from a word, topic or
+/// type to documents empty, apart from `claim_to_docs`. See
+/// `MemoryIndex::release_data_search_never_reads`.
 #[derive(Serialize)]
 pub struct MemoryIndex {
     pub docs: HashMap<String, Arc<DocRecord>>,
-    /// Empty in an index that belongs to a segment. See
-    /// `MemoryIndex::release_data_search_never_reads`.
     pub entity_to_docs: HashMap<String, Vec<EntityPosting>>,
     pub term_to_docs: HashMap<String, Vec<TermPosting>>,
     pub claim_to_docs: HashMap<String, Vec<TermPosting>>,
@@ -861,7 +818,7 @@ pub struct MemoryIndex {
     #[serde(skip_serializing)]
     pub(crate) sorted_entities: SortedLexicon,
     #[serde(skip_serializing)]
-    pub(crate) doc_interval_trees: Vec<IntervalTree>,
+    pub(crate) term_chunk_documents: TermChunkDocuments,
     #[serde(skip_serializing)]
     pub(crate) doc_key_entities: Vec<Vec<InternedText>>,
     #[serde(skip_serializing)]
