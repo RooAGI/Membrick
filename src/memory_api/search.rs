@@ -236,11 +236,12 @@ impl MemoryService {
     }
 
     pub(crate) fn is_visible(&self, doc: &SourceDocument) -> bool {
-        let not_superseded = doc
-            .filters
-            .get(USER_FILTER)
-            .map(|user| (user.clone(), doc.doc_id.clone()))
-            .is_none_or(|key| !self.superseded_ids.contains(&key));
+        let not_superseded = self.superseded_ids.is_empty()
+            || doc
+                .filters
+                .get(USER_FILTER)
+                .map(|user| (user.clone(), doc.doc_id.clone()))
+                .is_none_or(|key| !self.superseded_ids.contains(&key));
         let not_expired = doc
             .filters
             .get("expires_at_ms")
@@ -260,9 +261,10 @@ impl MemoryService {
     }
 
     fn visible_doc_ids_matching(&self, filters: &BTreeMap<String, String>) -> HashSet<String> {
-        self.store
-            .source_documents()
-            .into_iter()
+        use rayon::prelude::*;
+        let documents = self.store.unordered_source_documents().collect::<Vec<_>>();
+        documents
+            .into_par_iter()
             .filter(|document| {
                 self.is_visible(document)
                     && !is_session_observation(document)
@@ -274,6 +276,8 @@ impl MemoryService {
                     })
             })
             .map(|document| document.doc_id.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
             .collect()
     }
 

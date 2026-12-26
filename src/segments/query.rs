@@ -43,9 +43,9 @@ struct LocalSegmentResult {
     result: Result<Vec<SearchResult>, String>,
 }
 
-/// Execute the selected shard plan with bounded local fan-out. The coordinator
-/// owns scheduling and failure accounting; reduction happens only after every
-/// planned shard has produced a result.
+/// Execute the selected shard plan on the shared thread pool, which bounds how
+/// many shards run at once. Results keep the order of the plan, and reduction
+/// happens only after every planned shard has produced one.
 fn execute_selected_segments(
     selected_segments: &[SegmentRoute],
     segments: &[MemoryIndexSegment],
@@ -59,56 +59,55 @@ fn execute_selected_segments(
         .iter()
         .map(|segment| (segment.segment_id.as_str(), segment))
         .collect::<HashMap<_, _>>();
-    let mut executed = Vec::with_capacity(selected_segments.len());
-    for route_batch in selected_segments.chunks(MAX_LOCAL_SEGMENT_QUERY_CONCURRENCY) {
-        let batch = route_batch
-            .par_iter()
-            .map(|route| {
-                let segment = segments_by_id.get(route.segment_id.as_str()).copied();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    segment
-                        .map(|segment| {
-                            let segment_bitmap = temporal
-                                .allowed_segment_doc_bitmaps
-                                .and_then(|maps| maps.get(&segment.segment_id));
-                            let ids_bitmap = temporal
-                                .allowed_doc_ids
-                                .map(|ids| segment.index.doc_bitmap_for_ids(ids));
-                            let local_bitmap = match (segment_bitmap, ids_bitmap) {
-                                (Some(segment_bitmap), Some(ids_bitmap)) => {
-                                    Some(ids_bitmap & segment_bitmap)
-                                }
-                                (Some(segment_bitmap), None) => Some(segment_bitmap.clone()),
-                                (None, ids_bitmap) => ids_bitmap,
-                            };
-                            let local_temporal = TemporalQueryContext {
-                                allowed_doc_ids: None,
-                                allowed_doc_bitmap: local_bitmap.as_ref(),
-                                ..temporal
-                            };
-                            query_local_segment(
-                                segment,
-                                query,
-                                candidate_limit,
-                                local_temporal,
-                                reference_date,
-                                statistics,
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            Err("segment is not present in the query snapshot".to_string())
-                        })
-                }))
-                .unwrap_or_else(|_| Err("local segment query panicked".to_string()));
-                LocalSegmentResult {
-                    segment_id: route.segment_id.clone(),
-                    result,
-                }
-            })
-            .collect::<Vec<_>>();
-        executed.extend(batch);
-    }
-    executed
+    let statistics = &statistics.prepared_for(
+        query,
+        segments.iter().map(|segment| segment.index.as_ref()),
+    );
+    selected_segments
+        .par_iter()
+        .map(|route| {
+            let segment = segments_by_id.get(route.segment_id.as_str()).copied();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                segment
+                    .map(|segment| {
+                        let segment_bitmap = temporal
+                            .allowed_segment_doc_bitmaps
+                            .and_then(|maps| maps.get(&segment.segment_id));
+                        let ids_bitmap = temporal
+                            .allowed_doc_ids
+                            .map(|ids| segment.index.doc_bitmap_for_ids(ids));
+                        let local_bitmap = match (segment_bitmap, ids_bitmap) {
+                            (Some(segment_bitmap), Some(ids_bitmap)) => {
+                                Some(ids_bitmap & segment_bitmap)
+                            }
+                            (Some(segment_bitmap), None) => Some(segment_bitmap.clone()),
+                            (None, ids_bitmap) => ids_bitmap,
+                        };
+                        let local_temporal = TemporalQueryContext {
+                            allowed_doc_ids: None,
+                            allowed_doc_bitmap: local_bitmap.as_ref(),
+                            ..temporal
+                        };
+                        query_local_segment(
+                            segment,
+                            query,
+                            candidate_limit,
+                            local_temporal,
+                            reference_date,
+                            statistics,
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        Err("segment is not present in the query snapshot".to_string())
+                    })
+            }))
+            .unwrap_or_else(|_| Err("local segment query panicked".to_string()));
+            LocalSegmentResult {
+                segment_id: route.segment_id.clone(),
+                result,
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn query_top_segment(

@@ -623,13 +623,16 @@ pub(crate) fn token_overlap_ratio(
     if query_tokens.is_empty() || candidate_tokens.is_empty() {
         return 0.0;
     }
-    let candidate_set: HashSet<&str> = candidate_tokens.iter().map(AsRef::as_ref).collect();
-    let matched = query_tokens
-        .iter()
-        .map(String::as_str)
-        .filter(|t| candidate_set.contains(t))
-        .count();
-    matched as f32 / query_tokens.len().max(1) as f32
+    // A question has few words, so comparing them directly is faster than
+    // hashing every token of a long candidate.
+    let mut found = vec![false; query_tokens.len()];
+    for candidate in candidate_tokens {
+        for (found, query_token) in found.iter_mut().zip(query_tokens) {
+            *found |= query_token == candidate.as_ref();
+        }
+    }
+    let matched = found.into_iter().filter(|found| *found).count();
+    matched as f32 / query_tokens.len() as f32
 }
 
 pub(crate) fn ngram_overlap_ratio(

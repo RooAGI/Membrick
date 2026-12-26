@@ -155,8 +155,7 @@ impl MemoryService {
         };
         let existing = self
             .store
-            .source_documents()
-            .into_iter()
+            .unordered_source_documents()
             .filter(|document| !is_session_observation(document))
             // Rejected means it was never right, so no date brings it back.
             .filter(|document| !crate::source::is_rejected(&document.filters))

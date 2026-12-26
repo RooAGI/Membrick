@@ -11,8 +11,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tantivy::collector::TopDocs;
 use tantivy::query::{
-    Bm25StatisticsProvider, BooleanQuery, FuzzyTermQuery, Occur, PhraseQuery, Query, QueryParser,
-    TermSetQuery,
+    BooleanQuery, EnableScoring, FuzzyTermQuery, Occur, PhraseQuery, Query, QueryParser,
+    TermSetQuery, Weight,
 };
 use tantivy::schema::document::TantivyDocument;
 use tantivy::schema::{Field, IndexRecordOption, Schema, STORED, STRING, TEXT};
@@ -23,6 +23,8 @@ use tantivy::{doc, Index, ReloadPolicy};
 use super::helpers::*;
 use super::model::*;
 use super::query_terms::*;
+use super::shared_weight::SharedWeightQuery;
+use super::summed_query::SummedQuery;
 
 /// Whether a word is written like a code or file name: an underscore or `::`
 /// inside it, or a dot followed by a letter. Hyphens and slashes alone are not
@@ -1468,22 +1470,30 @@ impl MemoryIndex {
         &self,
         query: &str,
         top_k: usize,
-        statistics: Option<&dyn Bm25StatisticsProvider>,
+        statistics: Option<&GlobalBm25Statistics>,
     ) -> Result<HashMap<String, f32>> {
         self.lexical_bm25_with_doc_filter(query, top_k, statistics, None)
     }
 
-    pub(crate) fn lexical_bm25_with_doc_filter(
+    /// Prepare `query` once, with corpus-wide statistics, for every index
+    /// those statistics cover.
+    pub(super) fn shared_lexical_weight(
         &self,
         query: &str,
-        top_k: usize,
-        statistics: Option<&dyn Bm25StatisticsProvider>,
-        allowed_doc_ids: Option<&std::collections::HashSet<String>>,
-    ) -> Result<HashMap<String, f32>> {
+        statistics: &GlobalBm25Statistics,
+    ) -> Result<Option<Arc<dyn Weight>>> {
         let Some(lex) = self.lexical.as_ref() else {
-            return Ok(HashMap::new());
+            return Ok(None);
         };
         let searcher = lex.reader.searcher();
+        let scoring = EnableScoring::enabled_from_statistics_provider(statistics, &searcher);
+        let weight = Self::parsed_lexical_query(lex, query)?.weight(scoring)?;
+        Ok(Some(Arc::from(weight)))
+    }
+
+    /// The full lexical query for a question: its words, near misses of them,
+    /// exact names and tags.
+    fn parsed_lexical_query(lex: &LexicalIndex, query: &str) -> Result<Arc<dyn Query>> {
         // Parsed-query cache: check with the raw query first so cache hits
         // avoid the beKIND daemon round-trip entirely (Luyi 2026-10-10 P1).
         let parsed_cache = PARSED_LEXICAL_QUERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -1581,10 +1591,8 @@ impl MemoryIndex {
             // vs "allerg" (content stem). Combined via SHOULD so fuzzy
             // matches boost but don't exclude.
             let combined: Arc<dyn Query> = {
-                use tantivy::query::BooleanQuery;
-                let mut should_clauses: Vec<(tantivy::query::Occur, Box<dyn Query>)> = Vec::new();
+                let mut combined = SummedQuery::default();
                 // Tokenize the stemmed query into terms for fuzzy matching.
-                let mut has_fuzzy = false;
                 for term in stemmed_query.split_whitespace() {
                     // Skip very short terms to avoid noise.
                     if term.len() < 3 {
@@ -1604,7 +1612,7 @@ impl MemoryIndex {
                     );
                     let boosted_tags =
                         tantivy::query::BoostQuery::new(Box::new(fuzzy_tags), LEXICAL_TAGS_BOOST);
-                    should_clauses.push((tantivy::query::Occur::Should, Box::new(boosted_tags)));
+                    combined.add_in_field(lex.tags_f, boosted_tags);
                     // Fuzzy on content field (for "allergi" vs "allerg").
                     // Use lower boost than tags to avoid drowning exact matches.
                     let fuzzy_content = FuzzyTermQuery::new(
@@ -1616,46 +1624,32 @@ impl MemoryIndex {
                         Box::new(fuzzy_content),
                         LEXICAL_CONTENT_BOOST * 0.5, // half boost for fuzzy
                     );
-                    should_clauses.push((tantivy::query::Occur::Should, Box::new(boosted_content)));
-                    has_fuzzy = true;
+                    combined.add_in_field(lex.content_f, boosted_content);
                 }
-                should_clauses.push((tantivy::query::Occur::Should, Box::new(parsed_lexical)));
+                combined.add(parsed_lexical.as_ref());
                 // The index splits `run_search` into two words, so the parsed
                 // query matches texts that hold them far apart. A phrase also
                 // rewards the texts that hold the name itself.
-                let names = exact_name_phrases(&lex.index, lex.content_f, query);
-                let has_names = !names.is_empty();
-                for name in names {
+                for name in exact_name_phrases(&lex.index, lex.content_f, query) {
                     let boosted_name =
                         tantivy::query::BoostQuery::new(Box::new(name), LEXICAL_EXACT_NAME_BOOST);
-                    should_clauses.push((tantivy::query::Occur::Should, Box::new(boosted_name)));
+                    combined.add_in_field(lex.content_f, boosted_name);
                 }
                 // Per-query beKIND tags (Luyi 2026-10-11): search as a separate
                 // clause against the tags field ONLY. The category chains
                 // similar activities via the index-side tags — it is not a
                 // query term. This prevents generic categories ("leisure")
                 // from matching distractors' content.
-                let mut has_bekind_tags = false;
                 if !bekind_tags.is_empty() {
                     if let Some(tags_query) =
                         bekind_tags_query(&lex.index, lex.tags_f, &bekind_tags)
                     {
                         let boosted_tags =
                             tantivy::query::BoostQuery::new(tags_query, LEXICAL_TAGS_BOOST);
-                        should_clauses
-                            .push((tantivy::query::Occur::Should, Box::new(boosted_tags)));
-                        has_bekind_tags = true;
+                        combined.add_in_field(lex.tags_f, boosted_tags);
                     }
                 }
-                // If we added any clause, combine; otherwise use parsed as-is.
-                if has_fuzzy || has_bekind_tags || has_names {
-                    Arc::from(BooleanQuery::new(should_clauses))
-                } else {
-                    // No fuzzy terms, names or beKIND tags; the parsed query is the only clause.
-                    // Reconstruct from the single SHOULD clause.
-                    let (_, q) = should_clauses.pop().unwrap();
-                    Arc::from(q)
-                }
+                Arc::new(combined)
             };
             let mut cache = parsed_cache
                 .lock()
@@ -1669,6 +1663,25 @@ impl MemoryIndex {
             // given query, so the parsed result is stable.
             cache.insert(query.to_string(), combined.clone());
             combined
+        };
+        Ok(parsed)
+    }
+
+    pub(crate) fn lexical_bm25_with_doc_filter(
+        &self,
+        query: &str,
+        top_k: usize,
+        statistics: Option<&GlobalBm25Statistics>,
+        allowed_doc_ids: Option<&std::collections::HashSet<String>>,
+    ) -> Result<HashMap<String, f32>> {
+        let Some(lex) = self.lexical.as_ref() else {
+            return Ok(HashMap::new());
+        };
+        let searcher = lex.reader.searcher();
+        let shared = statistics.and_then(|statistics| statistics.shared_weight(query));
+        let parsed: Arc<dyn Query> = match shared {
+            Some(weight) => Arc::new(SharedWeightQuery(weight)),
+            None => Self::parsed_lexical_query(lex, query)?,
         };
         let filtered_query: Box<dyn Query> = if let Some(allowed_doc_ids) = allowed_doc_ids {
             if allowed_doc_ids.is_empty() {

@@ -195,9 +195,12 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
         );
     }
     // With no semantic relations, semantic visibility is a no-op and the
-    // document IDs are never read. Avoid cloning every ID for ordinary
-    // lexical queries.
-    let document_ids = if !needs_semantic_visibility || effective_filter_bitmap.is_some() {
+    // document IDs are never read, and neither are they when a filter already
+    // names the allowed documents. Avoid cloning every ID for those queries.
+    let document_ids = if !needs_semantic_visibility
+        || effective_filter_bitmap.is_some()
+        || filter_allowed.is_some()
+    {
         Vec::new()
     } else {
         source_docs.keys().cloned().collect::<Vec<_>>()

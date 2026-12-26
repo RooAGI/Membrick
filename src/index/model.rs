@@ -7,7 +7,7 @@ use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use tantivy::query::Bm25StatisticsProvider;
+use tantivy::query::{Bm25StatisticsProvider, Weight};
 use tantivy::schema::Field;
 use tantivy::{Index, IndexReader, Searcher, Term};
 
@@ -769,6 +769,8 @@ pub struct GlobalBm25Statistics {
     searchers: Arc<Vec<Searcher>>,
     cache: Arc<GlobalBm25StatisticsCache>,
     generation: u64,
+    /// The query of one running search, prepared with these statistics.
+    prepared: Option<(Arc<str>, Arc<dyn Weight>)>,
 }
 
 struct GlobalBm25StatisticsCache {
@@ -799,7 +801,33 @@ impl GlobalBm25Statistics {
                 doc_freq: Mutex::new(HashMap::new()),
             }),
             generation,
+            prepared: None,
         }
+    }
+
+    /// These statistics together with `query`, prepared once for all
+    /// `indexes`. When it cannot be prepared, each index prepares its own and
+    /// reports the error.
+    pub(crate) fn prepared_for<'a>(
+        &self,
+        query: &str,
+        indexes: impl IntoIterator<Item = &'a MemoryIndex>,
+    ) -> Self {
+        let weight = indexes
+            .into_iter()
+            .find(|index| index.lexical.is_some())
+            .and_then(|index| index.shared_lexical_weight(query, self).ok().flatten());
+        Self {
+            prepared: weight.map(|weight| (Arc::from(query), weight)),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn shared_weight(&self, query: &str) -> Option<Arc<dyn Weight>> {
+        self.prepared
+            .as_ref()
+            .filter(|(prepared, _)| prepared.as_ref() == query)
+            .map(|(_, weight)| Arc::clone(weight))
     }
 
     pub fn shard_count(&self) -> usize {

@@ -245,32 +245,30 @@ impl PreparedQuery {
 
     /// Intersects caller-provided document filters with current-state semantic policy.
     /// Historical queries retain superseded documents; ordinary queries suppress them.
+    /// `document_ids`, the whole corpus, is only read without a caller filter.
     pub fn semantic_allowed_doc_ids(
         &self,
         base_allowed_doc_ids: Option<HashSet<String>>,
         semantic_relations: &SemanticRelationStore,
         document_ids: &[String],
     ) -> Option<HashSet<String>> {
-        let semantic_allowed = if semantic_relations.is_empty()
-            || is_historical_query(&self.analysis.original_query)
-        {
-            None
-        } else {
-            let has_superseded = document_ids.iter().any(|doc_id| {
-                semantic_relations.document_state(doc_id).status == Some(SemanticStatus::Superseded)
-            });
-            has_superseded.then(|| {
+        if semantic_relations.is_empty() || is_historical_query(&self.analysis.original_query) {
+            return base_allowed_doc_ids;
+        }
+        if let Some(mut allowed) = base_allowed_doc_ids {
+            allowed.retain(|doc_id| !semantic_relations.is_superseded(doc_id));
+            return Some(allowed);
+        }
+        document_ids
+            .iter()
+            .any(|doc_id| semantic_relations.is_superseded(doc_id))
+            .then(|| {
                 document_ids
                     .iter()
-                    .filter(|doc_id| {
-                        semantic_relations.document_state(doc_id).status
-                            != Some(SemanticStatus::Superseded)
-                    })
+                    .filter(|doc_id| !semantic_relations.is_superseded(doc_id))
                     .cloned()
                     .collect()
             })
-        };
-        intersect_allowed_doc_ids(base_allowed_doc_ids, semantic_allowed)
     }
 
     pub(crate) fn semantic_visibility_requires_doc_ids(
@@ -330,18 +328,6 @@ impl PreparedQuery {
             timings,
             diagnostics,
         )
-    }
-}
-
-fn intersect_allowed_doc_ids(
-    left: Option<HashSet<String>>,
-    right: Option<HashSet<String>>,
-) -> Option<HashSet<String>> {
-    match (left, right) {
-        (None, None) => None,
-        (Some(left), None) => Some(left),
-        (None, Some(right)) => Some(right),
-        (Some(left), Some(right)) => Some(left.intersection(&right).cloned().collect()),
     }
 }
 

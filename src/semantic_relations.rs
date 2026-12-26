@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SupersessionOptions {
@@ -136,6 +136,9 @@ pub struct SemanticRelationStore {
     /// `update_documents` could not tell "never built" from "built but
     /// empty" and would fall back to a corpus-wide rebuild on every update.
     initialized: bool,
+    /// Kept so that as-of searches do not read every document again.
+    #[serde(skip)]
+    cues: DocCueCache,
 }
 
 /// Identifies one canonical-claim chain: claims that can supersede, confirm,
@@ -151,6 +154,12 @@ impl SemanticRelationStore {
         self.document_states
             .values()
             .any(|state| state.status == Some(SemanticStatus::Superseded))
+    }
+
+    pub(crate) fn is_superseded(&self, doc_id: &str) -> bool {
+        self.document_states
+            .get(doc_id)
+            .is_some_and(|state| state.status == Some(SemanticStatus::Superseded))
     }
 
     pub(crate) fn superseded_document_ids(&self) -> impl Iterator<Item = &str> {
@@ -191,7 +200,10 @@ impl SemanticRelationStore {
             .flat_map(|doc| extract_claims(doc))
             .collect::<Vec<_>>();
         claims.sort_by(canonical_claim_cmp);
-        Ok(Self::from_claims(documents, docs_by_id, claims, options))
+        let known = Self::default();
+        let mut built = Self::from_claims(documents, docs_by_id, claims, options, &known);
+        built.cues = known.cues;
+        Ok(built)
     }
 
     /// Relations as they would stand if `documents` were the whole corpus.
@@ -219,15 +231,20 @@ impl SemanticRelationStore {
             .filter(|claim| docs_by_id.contains_key(claim.source_doc_id.as_str()))
             .cloned()
             .collect();
-        Ok(Self::from_claims(documents, docs_by_id, claims, options))
+        Ok(Self::from_claims(
+            documents, docs_by_id, claims, options, self,
+        ))
     }
 
-    /// Build every relation and state from claims in canonical order.
+    /// Build every relation and state from claims in canonical order. Work
+    /// that `known`, a store over the same document contents, already did is
+    /// taken from there.
     fn from_claims(
         documents: Vec<&SourceDocument>,
         docs_by_id: HashMap<&str, &SourceDocument>,
         claims: Vec<SemanticClaim>,
         options: SupersessionOptions,
+        known: &Self,
     ) -> Self {
         let claim_by_id = claims
             .iter()
@@ -274,12 +291,15 @@ impl SemanticRelationStore {
         }
 
         let mut chain_relations = HashMap::<RelationKey, Vec<SemanticRelation>>::new();
-        let mut cues = DocCueCache::new();
         for (key, chain) in &chains {
-            chain_relations.insert(
-                key.clone(),
-                build_chain_relations(chain, &claim_by_id, &docs_by_id, &mut cues),
-            );
+            // The relations of a chain depend only on its own claims and
+            // documents, so an unchanged chain keeps them.
+            let relations = if known.chains.get(key) == Some(chain) {
+                known.chain_relations.get(key).cloned().unwrap_or_default()
+            } else {
+                build_chain_relations(chain, &claim_by_id, &docs_by_id, &known.cues)
+            };
+            chain_relations.insert(key.clone(), relations);
         }
 
         let relations =
@@ -303,6 +323,7 @@ impl SemanticRelationStore {
             explicit_relations,
             supersedes_links,
             initialized: true,
+            cues: DocCueCache::default(),
         }
     }
 
@@ -361,6 +382,9 @@ impl SemanticRelationStore {
         let removed_set: HashSet<&str> = removed.iter().map(String::as_str).collect();
         if changed_ids.is_empty() && removed_set.is_empty() {
             return Ok(());
+        }
+        for doc_id in changed_ids.iter().chain(&removed_set) {
+            self.cues.forget(doc_id);
         }
 
         let mut affected_keys = HashSet::<RelationKey>::new();
@@ -534,7 +558,6 @@ impl SemanticRelationStore {
         let mut affected_keys: Vec<RelationKey> = affected_keys.into_iter().collect();
         affected_keys.sort();
         let mut fresh_chain = Vec::<SemanticRelation>::new();
-        let mut cues = DocCueCache::new();
         for key in affected_keys {
             if let Some(old) = self.chain_relations.get(&key) {
                 for relation in old {
@@ -547,7 +570,7 @@ impl SemanticRelationStore {
             if chain.is_empty() {
                 self.chains.remove(&key);
             }
-            let rebuilt = build_chain_relations(&chain, &self.claim_by_id, &docs_by_id, &mut cues);
+            let rebuilt = build_chain_relations(&chain, &self.claim_by_id, &docs_by_id, &self.cues);
             for relation in &rebuilt {
                 affected_docs.insert(relation.source_doc_id.clone());
                 affected_docs.insert(relation.target_doc_id.clone());
@@ -761,13 +784,13 @@ fn explicit_relation_claims(
 /// Decides the relation between a claim and its predecessor on the same
 /// canonical-claim chain. Extracted verbatim from the full rebuild so both
 /// paths share the decision logic.
-fn push_chain_pair_relation<'a>(
+fn push_chain_pair_relation(
     relations: &mut Vec<SemanticRelation>,
     seen: &mut HashSet<String>,
     claim: &SemanticClaim,
     previous: &SemanticClaim,
-    docs_by_id: &HashMap<&'a str, &'a SourceDocument>,
-    cues: &mut DocCueCache<'a>,
+    docs_by_id: &HashMap<&str, &SourceDocument>,
+    cues: &DocCueCache,
 ) {
     if normalize(&previous.object) == normalize(&claim.object) {
         push_relation(
@@ -806,13 +829,11 @@ fn push_chain_pair_relation<'a>(
     // correction. Cues that name no value ("no longer", "previously") or
     // only a generic anaphor remain general corrections. A cue whose value
     // cannot be extracted never authorizes supersession.
-    let cue_directed = match source_doc.map(|doc| &cues.get(doc).reference) {
-        Some(CueReference::Named(referenced)) => {
-            normalize(referenced) == normalize(&previous.object)
-        }
-        Some(CueReference::General) => true,
-        Some(CueReference::Unparseable) | None => false,
-    };
+    let cue_directed = source_doc.is_some_and(|doc| match &cues.get(doc).reference {
+        CueReference::Named(referenced) => normalize(referenced) == normalize(&previous.object),
+        CueReference::General => true,
+        CueReference::Unparseable => false,
+    });
     let chronological = claim_date(claim)
         .zip(claim_date(previous))
         .is_some_and(|(newer, older)| newer > older);
@@ -859,11 +880,11 @@ fn push_chain_pair_relation<'a>(
 /// Rebuilds the relations for one canonical-claim chain: consecutive claims in
 /// canonical order (from different docs) relate to each other, exactly as the
 /// full rebuild's per-key pass does.
-fn build_chain_relations<'a>(
+fn build_chain_relations(
     chain: &[String],
     claim_by_id: &HashMap<String, SemanticClaim>,
-    docs_by_id: &HashMap<&'a str, &'a SourceDocument>,
-    cues: &mut DocCueCache<'a>,
+    docs_by_id: &HashMap<&str, &SourceDocument>,
+    cues: &DocCueCache,
 ) -> Vec<SemanticRelation> {
     let mut relations = Vec::new();
     let mut seen = HashSet::new();
@@ -1639,8 +1660,9 @@ fn has_correction_cue_lower(lower: &str) -> bool {
 }
 
 /// Correction-cue analysis of one document's content. Chain pairing asks the
-/// same questions about a document for every claim it holds, so a relation
-/// rebuild computes this once per document instead of once per pair.
+/// same questions about a document for every claim it holds, so this is
+/// computed once per document instead of once per pair.
+#[derive(Debug)]
 struct DocCues {
     correction: bool,
     reference: CueReference,
@@ -1656,17 +1678,34 @@ impl DocCues {
     }
 }
 
-struct DocCueCache<'a>(HashMap<&'a str, DocCues>);
+/// Cues by document id. A document whose content changes must be forgotten.
+#[derive(Debug, Default)]
+struct DocCueCache(Mutex<HashMap<String, Arc<DocCues>>>);
 
-impl<'a> DocCueCache<'a> {
-    fn new() -> Self {
-        Self(HashMap::new())
+/// A copy is separate, since each published snapshot has its own contents.
+impl Clone for DocCueCache {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.entries().clone()))
+    }
+}
+
+impl DocCueCache {
+    fn entries(&self) -> MutexGuard<'_, HashMap<String, Arc<DocCues>>> {
+        self.0.lock().expect("correction cue cache lock poisoned")
     }
 
-    fn get(&mut self, doc: &'a SourceDocument) -> &DocCues {
-        self.0
-            .entry(doc.doc_id.as_str())
-            .or_insert_with(|| DocCues::analyze(&doc.content))
+    fn get(&self, doc: &SourceDocument) -> Arc<DocCues> {
+        if let Some(cues) = self.entries().get(&doc.doc_id) {
+            return Arc::clone(cues);
+        }
+        // Read the text without holding the lock.
+        let cues = Arc::new(DocCues::analyze(&doc.content));
+        self.entries().insert(doc.doc_id.clone(), Arc::clone(&cues));
+        cues
+    }
+
+    fn forget(&self, doc_id: &str) {
+        self.entries().remove(doc_id);
     }
 }
 
@@ -3507,6 +3546,45 @@ mod incremental_update_tests {
             let oracle = full_build(&docs);
             let all_ids: Vec<&str> = docs.keys().map(String::as_str).collect();
             assert_store_eq(&oracle, &store, &all_ids);
+
+            // A view of only some documents reuses this store's work.
+            let mut some = docs.clone();
+            some.retain(|_, _| rng.below(100) < 70);
+            let view = store
+                .among_documents(some.values(), SupersessionOptions::default())
+                .expect("view must build");
+            let some_ids: Vec<&str> = some.keys().map(String::as_str).collect();
+            assert_store_eq(&full_build(&some), &view, &some_ids);
         }
+    }
+
+    #[test]
+    fn a_view_reads_an_edited_document_again() {
+        let day = Some("2026-01-05");
+        let old = sdoc("a", "We use Postgres for analytics.", day);
+        let correction = "We use MongoDB for analytics instead of Postgres.";
+        let mut docs = HashMap::from([
+            ("a".to_string(), old),
+            ("b".to_string(), sdoc("b", correction, day)),
+            ("c".to_string(), sdoc("c", "We use SQLite for analytics.", day)),
+        ]);
+        let mut store = full_build(&docs);
+        let view_of = |store: &SemanticRelationStore, docs: &HashMap<String, SourceDocument>| {
+            let mut some = docs.clone();
+            some.remove("c");
+            let view = store
+                .among_documents(some.values(), SupersessionOptions::default())
+                .unwrap();
+            assert_store_eq(&full_build(&some), &view, &["a", "b"]);
+            view.is_superseded("a")
+        };
+        assert!(view_of(&store, &docs));
+
+        docs.insert(
+            "b".to_string(),
+            sdoc("b", "We use MongoDB for analytics.", day),
+        );
+        apply(&mut store, &docs, &["b"], &[]);
+        assert!(!view_of(&store, &docs));
     }
 }
