@@ -21,7 +21,9 @@
     "index.js",
     "index.d.ts",
     "bin/membrick.js",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "engines": {
     "node": ">=18"
