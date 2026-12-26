@@ -512,6 +512,14 @@ Current files:
     previous one whole
   - `membrick inspect-index <PATH> --view records` and `--view source-documents`
     print the records as JSON
+- `../segment-lexical/<segment>/search-<fingerprint>.tables`
+  - what a search looks up in one segment, packed into one FlatBuffers block
+    described in `schemas/search_tables.fbs`. A start maps it, so segments that
+    no longer change take little memory. A segment that changes keeps its block
+    in memory until the next start, and a checkpoint saves it
+  - the fingerprint covers the segment's records and how this version reads
+    them. A file that is missing, damaged or no longer fits is made again from
+    the records
 - `json-backup/`
   - only in stores that an older version wrote with JSON records
     (`records-shards/`, or a single `records.json`). The first start converts

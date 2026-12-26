@@ -6,6 +6,7 @@ mod model;
 mod query;
 mod record_details;
 mod query_terms;
+mod search_tables;
 mod semantic;
 mod shared_weight;
 mod summed_query;

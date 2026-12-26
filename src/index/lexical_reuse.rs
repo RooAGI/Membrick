@@ -27,7 +27,7 @@ const LEXICAL_INDEX_VERSION: &str = "membrick-lexical-index-1";
 /// Text in every script the tokenizer treats differently. Its tokens are part
 /// of the fingerprint, so a tokenizer change rebuilds stored indexes. Editing
 /// the text does too.
-const TOKENIZER_PROBE: &str =
+pub(super) const TOKENIZER_PROBE: &str =
     "Rebuilt weekends x1.2.3 snake_case kebab-case niño İstanbul 我毕业于清华大学 학교에 갔다 a1";
 
 /// The texts of one document, exactly as they are written to the index. The

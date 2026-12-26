@@ -171,36 +171,6 @@ pub(crate) fn build_doc_rerank_cache(doc: &DocRecord) -> (String, Vec<String>) {
     (normalized, tokens)
 }
 
-pub(crate) fn cached_doc_rerank_text(index: &MemoryIndex, doc_u32: usize) -> Option<&str> {
-    index.doc_rerank_texts.get(doc_u32).map(|s| s.as_str())
-}
-
-pub(crate) fn intern_rerank_tokens(
-    tokens: Vec<String>,
-    lexicon: &mut Vec<InternedText>,
-    token_ids: &mut HashMap<InternedText, u32>,
-) -> Vec<u32> {
-    tokens
-        .into_iter()
-        .map(|token| {
-            if let Some(&token_id) = token_ids.get(token.as_str()) {
-                return token_id;
-            }
-            let token = InternedText::from(token);
-            let token_id = lexicon.len() as u32;
-            lexicon.push(token.clone());
-            token_ids.insert(token, token_id);
-            token_id
-        })
-        .collect()
-}
-
-pub(crate) fn cached_doc_rerank_tokens(index: &MemoryIndex, doc_u32: usize) -> Option<&[u32]> {
-    index
-        .doc_rerank_tokens
-        .get(doc_u32)
-        .map(|tokens| tokens.as_slice())
-}
 
 #[cfg(test)]
 pub(crate) fn doc_has_timestamped_chunk(doc: &DocRecord) -> bool {
@@ -251,42 +221,23 @@ pub(crate) fn seed_routing_candidates(
         let Some(doc) = index.docs.get(doc_id) else {
             continue;
         };
-        let Some(doc_terms) = cached_doc_rerank_tokens(index, doc_u32) else {
+        let Some(doc_terms) = index.tables.text_words(doc_u32) else {
             continue;
         };
-        if doc_terms.is_empty() {
+        if doc_terms.len() == 0 {
             continue;
         }
-        let matched_terms = content_terms
-            .iter()
-            .filter(|term| {
-                doc_terms.iter().any(|token_id| {
-                    index
-                        .rerank_token_lexicon
-                        .get(*token_id as usize)
-                        .is_some_and(|token| token == *term)
-                })
-            })
+        let has_word = |word: &String| doc_terms.clone().any(|doc_term| doc_term == word);
+        let matched_terms = content_terms.iter().filter(|term| has_word(term)).count() as f32;
+        let matched_entities = index
+            .tables
+            .entities(doc_u32)
+            .into_iter()
+            .flatten()
+            .filter(|entity| query_entities.contains(*entity))
             .count() as f32;
-        let doc_entities = index
-            .doc_key_entities
-            .get(doc_u32)
-            .map(|keys| keys.as_slice())
-            .unwrap_or(&[]);
-        let matched_entities = doc_entities
-            .iter()
-            .filter(|entity| query_entities.contains(entity.as_str()))
-            .count() as f32;
-        let has_number = index.doc_has_number.get(doc_u32).copied().unwrap_or(false);
-        let has_unit = !unit_terms.is_empty()
-            && unit_terms.iter().any(|unit| {
-                doc_terms.iter().any(|token_id| {
-                    index
-                        .rerank_token_lexicon
-                        .get(*token_id as usize)
-                        .is_some_and(|token| token == unit)
-                })
-            });
+        let has_number = index.tables.has_number(doc_u32).unwrap_or(false);
+        let has_unit = unit_terms.iter().any(has_word);
         let has_date = doc_temporal_date(doc).is_some();
         let has_temporal_terms = doc.temporal_terms().len() > 0;
 

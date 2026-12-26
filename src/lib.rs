@@ -138,6 +138,17 @@ use record_format_generated::membrick::record_format;
 #[path = "generated/word_relations_generated.rs"]
 mod word_relations_generated;
 use word_relations_generated::membrick::word_relations;
+#[allow(
+    clippy::all,
+    dead_code,
+    unused_imports,
+    unsafe_op_in_unsafe_fn,
+    mismatched_lifetime_syntaxes
+)]
+#[rustfmt::skip]
+#[path = "generated/search_tables_generated.rs"]
+mod search_tables_generated;
+use search_tables_generated::membrick::search_tables;
 #[cfg(test)]
 mod word_relations_builder;
 mod query_expansion;

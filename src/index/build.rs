@@ -3,7 +3,6 @@ use crate::index::write_lock::with_guarded_index_writer;
 use crate::interned_text::InternedText;
 use crate::query_expansion::normalize_for_index;
 use anyhow::Result;
-use roaring::RoaringBitmap;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -22,6 +21,7 @@ use tantivy::{doc, Index, ReloadPolicy};
 use super::helpers::*;
 use super::model::*;
 use super::query_terms::*;
+use super::search_tables::{tables_fingerprint, tables_version, SearchTableParts, SearchTables};
 use super::shared_weight::SharedWeightQuery;
 use super::summed_query::SummedQuery;
 
@@ -171,31 +171,173 @@ pub(super) fn lexical_content_text(doc: &DocRecord) -> String {
         .join("\n")
 }
 
-fn build_doc_scoring_tokens(
-    docs: &HashMap<String, std::sync::Arc<DocRecord>>,
-    doc_id_to_u32: &HashMap<String, u32>,
-    doc_count: usize,
+/// A record that uses everything the search tables are made from, with text
+/// in every script the tokenizer treats differently.
+fn sample_record() -> DocRecord {
+    use super::lexical_reuse::TOKENIZER_PROBE;
+    let term = |text: &str| crate::tier1::RankedTerm {
+        term: text.into(),
+        score: 0.7,
+        source: "sample".into(),
+    };
+    let entity = |text: &str| crate::tier1::Tier1Entity {
+        text: text.into(),
+        label: "NAME".into(),
+        start: 0,
+        end: text.len(),
+        score: Some(0.6),
+        source: "sample".into(),
+    };
+    let chunk = |number: usize, heading: &str| SectionChunk {
+        chunk_id: format!("sample::{number}"),
+        heading: heading.to_string(),
+        content: TOKENIZER_PROBE.into(),
+        start_line: number,
+        end_line: number,
+        timestamp: None,
+        key_entities: vec!["Ana Niño".into(), "清华大学".into()],
+        important_terms: vec!["Rebuilt".into(), "snake_case".into()],
+    };
+    crate::pipeline::PersistedDocRecord {
+        doc_id: "sample".to_string(),
+        source: "sample".to_string(),
+        content: TOKENIZER_PROBE.into(),
+        timestamp: None,
+        doc_length: 10,
+        author_agent: None,
+        group_id: Some("session".to_string()),
+        filters: [("user".to_string(), "ana".to_string())].into(),
+        probable_topic: Some("Release Planning, 2nd week".to_string()),
+        doc_type_guess: Some("Meeting-notes".to_string()),
+        headings: vec!["Kebab-case Heading".to_string()],
+        doc_links: Vec::new(),
+        temporal_terms: vec!["next Friday".into()],
+        key_entities: vec![entity("Ana Niño"), entity("İstanbul Office")],
+        important_terms: vec![term("weekends"), term("학교에")],
+        key_phrases: Vec::new(),
+        key_phrase_extraction_hash: String::new(),
+        section_chunks: vec![chunk(1, "First Steps"), chunk(2, "Rebuilt 3 times")],
+        embedding: None,
+        top_claims: Vec::new(),
+        provenance: Provenance {
+            source: String::new(),
+            timestamp: None,
+            ner_provider: String::new(),
+            term_ranker: String::new(),
+            index_version: String::new(),
+        },
+        content_hash: String::new(),
+        semantic_tags: Vec::new(),
+    }
+    .into()
+}
+
+/// The words of every claim, for each document. Empty unless claims are scored.
+fn build_doc_claim_tokens(
+    docs: &HashMap<String, Arc<DocRecord>>,
+    doc_u32_to_id: &[String],
     claim_scoring: bool,
-) -> (Vec<Vec<String>>, Vec<Vec<String>>, Vec<Vec<Vec<String>>>) {
-    let mut topics = vec![Vec::new(); doc_count];
-    let mut doc_types = vec![Vec::new(); doc_count];
-    let mut claims = vec![Vec::new(); doc_count];
-    for (doc_id, doc) in docs {
-        let Some(&doc_u32) = doc_id_to_u32.get(doc_id) else {
-            continue;
-        };
-        let idx = doc_u32 as usize;
-        if let Some(topic) = doc.probable_topic.as_deref() {
-            topics[idx] = tokenize_query_terms(topic);
-        }
-        if let Some(doc_type) = doc.doc_type_guess.as_deref() {
-            doc_types[idx] = tokenize_query_terms(doc_type);
-        }
-        if claim_scoring {
-            claims[idx] = doc.top_claims().map(claim_tokens).collect();
+) -> Vec<Vec<Vec<String>>> {
+    if !claim_scoring {
+        return Vec::new();
+    }
+    doc_u32_to_id
+        .iter()
+        .map(|doc_id| {
+            docs.get(doc_id)
+                .map(|doc| doc.top_claims().map(claim_tokens).collect())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// Add what the search tables keep for each document. `record` is `None` for
+/// a document whose record is missing, which keeps the numbering whole.
+fn add_document_tables(
+    parts: &mut SearchTableParts<'_>,
+    document: u32,
+    record: Option<&DocRecord>,
+) {
+    let Some(record) = record else {
+        parts.texts.push(String::new());
+        parts.text_words.push(Vec::new());
+        parts.entities.push(Vec::new());
+        parts.topic_words.push(Vec::new());
+        parts.type_words.push(Vec::new());
+        parts.has_number.push(false);
+        return;
+    };
+    for (key, value) in &record.filters {
+        parts.add_label(key, value, document);
+    }
+    // Stamp the document's session group as an exact-match filter so
+    // callers can explicitly scope a search to one historical session.
+    // This never activates implicitly: the query path only consults
+    // the "group_id" label when the caller supplies an explicit
+    // group filter.
+    if let Some(group_id) = record.group_id.as_deref() {
+        parts.add_label("group_id", group_id, document);
+    }
+    let (text, text_words) = build_doc_rerank_cache(record);
+    parts.has_number.push(contains_number_like(&text));
+    parts.texts.push(text);
+    parts.text_words.push(parts.words.add_all(text_words));
+    parts
+        .entities
+        .push(parts.words.add_all(normalized_entity_keys(record)));
+    for (label, words) in [
+        (&record.probable_topic, &mut parts.topic_words),
+        (&record.doc_type_guess, &mut parts.type_words),
+    ] {
+        let label_words = label.as_deref().map(tokenize_query_terms);
+        words.push(parts.words.add_all(label_words.unwrap_or_default()));
+    }
+}
+
+/// For each term, the documents of the chunks that hold it, best chunk first.
+fn documents_by_best_chunk(
+    chunk_postings: &[Vec<(u32, f32)>],
+    chunks: &[ChunkMeta],
+) -> Vec<Vec<u32>> {
+    chunk_postings
+        .iter()
+        .map(|postings| {
+            let mut postings = postings.clone();
+            postings.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            postings
+                .into_iter()
+                .map(|(chunk, _)| chunks[chunk as usize].doc_u32)
+                .collect()
+        })
+        .collect()
+}
+
+/// Add the record's claims to the dedicated beKIND candidate channel.
+fn add_participation_claims(
+    record: &DocRecord,
+    claim_to_docs: &mut HashMap<String, Vec<TermPosting>>,
+) {
+    for claim in record.top_claims() {
+        if is_participation_claim(claim.predicate) {
+            claim_to_docs
+                .entry(BEKIND_PARTICIPATION_POSTING.to_string())
+                .or_default()
+                .push(TermPosting {
+                    doc_id: InternedText::from(&record.doc_id),
+                    score: claim.confidence.max(0.1),
+                });
         }
     }
-    (topics, doc_types, claims)
+}
+
+fn sort_best_first(claim_to_docs: &mut HashMap<String, Vec<TermPosting>>) {
+    for postings in claim_to_docs.values_mut() {
+        postings.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
 }
 
 /// The tantivy field handles a lexical document is written with. Shared by
@@ -331,7 +473,7 @@ impl MemoryIndex {
         let mut claim_to_docs: HashMap<String, Vec<TermPosting>> = HashMap::new();
         let mut topic_to_docs: HashMap<String, Vec<String>> = HashMap::new();
         let mut doc_type_to_docs: HashMap<String, Vec<String>> = HashMap::new();
-        let mut filter_postings: HashMap<String, HashMap<String, RoaringBitmap>> = HashMap::new();
+        let mut parts = SearchTableParts::default();
         let mut doc_id_to_u32: HashMap<String, u32> = HashMap::new();
         let mut doc_u32_to_id: Vec<String> = Vec::new();
         let mut chunk_id_to_u32: HashMap<String, u32> = HashMap::new();
@@ -343,12 +485,6 @@ impl MemoryIndex {
         let mut entity_postings_chunk: Vec<Vec<(u32, f32)>> = Vec::new();
         let mut chunk_terms: Vec<Vec<u32>> = Vec::new();
         let mut chunk_entities: Vec<Vec<u32>> = Vec::new();
-        let mut doc_key_entities: Vec<Vec<InternedText>> = Vec::new();
-        let mut doc_rerank_texts: Vec<String> = Vec::new();
-        let mut doc_rerank_tokens: Vec<Vec<u32>> = Vec::new();
-        let mut rerank_token_lexicon = Vec::new();
-        let mut rerank_token_ids = HashMap::new();
-        let mut doc_has_number: Vec<bool> = Vec::new();
 
         for mut record in records {
             if let Some(whole) = record.with_document_chunk() {
@@ -359,37 +495,8 @@ impl MemoryIndex {
             let doc_u32 = doc_u32_to_id.len() as u32;
             doc_id_to_u32.insert(doc_id.clone(), doc_u32);
             doc_u32_to_id.push(doc_id.clone());
-            for (key, value) in &record.filters {
-                filter_postings
-                    .entry(key.clone())
-                    .or_default()
-                    .entry(value.clone())
-                    .or_default()
-                    .insert(doc_u32);
-            }
-            // Stamp the document's session group as an exact-match filter so
-            // callers can explicitly scope a search to one historical session.
-            // This never activates implicitly: the query path only consults
-            // the "group_id" postings when the caller supplies an explicit
-            // group filter.
-            if let Some(group_id) = record.group_id.as_deref() {
-                filter_postings
-                    .entry("group_id".to_string())
-                    .or_default()
-                    .entry(group_id.to_string())
-                    .or_default()
-                    .insert(doc_u32);
-            }
             doc_to_chunks.push(Vec::new());
-            doc_key_entities.push(normalized_entity_keys(&record));
-            let (rerank_text, rerank_tokens) = build_doc_rerank_cache(&record);
-            doc_has_number.push(contains_number_like(&rerank_text));
-            doc_rerank_texts.push(rerank_text);
-            doc_rerank_tokens.push(intern_rerank_tokens(
-                rerank_tokens,
-                &mut rerank_token_lexicon,
-                &mut rerank_token_ids,
-            ));
+            add_document_tables(&mut parts, doc_u32, Some(&record));
             if semantic_aggregate.is_none() {
                 for chunk in record.section_chunks() {
                     let chunk_u32 = chunks.len() as u32;
@@ -464,17 +571,9 @@ impl MemoryIndex {
                         .push(doc_id.clone());
                 }
             }
-            for claim in record.top_claims() {
-                if is_participation_claim(claim.predicate) {
-                    claim_to_docs
-                        .entry(BEKIND_PARTICIPATION_POSTING.to_string())
-                        .or_default()
-                        .push(TermPosting {
-                            doc_id: posting_doc_id.clone(),
-                            score: claim.confidence.max(0.1),
-                        });
-                }
-                if claim_scoring {
+            add_participation_claims(&record, &mut claim_to_docs);
+            if claim_scoring {
+                for claim in record.top_claims() {
                     for token in claim_tokens(claim) {
                         claim_to_docs.entry(token).or_default().push(TermPosting {
                             doc_id: posting_doc_id.clone(),
@@ -598,13 +697,7 @@ impl MemoryIndex {
         }
 
         if claim_scoring || claim_to_docs.contains_key(BEKIND_PARTICIPATION_POSTING) {
-            for postings in claim_to_docs.values_mut() {
-                postings.sort_by(|a, b| {
-                    b.score
-                        .partial_cmp(&a.score)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
-            }
+            sort_best_first(&mut claim_to_docs);
         }
 
         let mut entity_postings_doc = derive_doc_postings(
@@ -626,7 +719,8 @@ impl MemoryIndex {
         // chunk posting. These fallback postings are weak signals because
         // they lack chunk-local text evidence; a full entity confidence must
         // not outweigh direct lexical matches for a narrower query.
-        for record in docs.values() {
+        // In document order, so equal scores are always listed the same way.
+        for record in doc_u32_to_id.iter().filter_map(|doc_id| docs.get(doc_id)) {
             for entity in record.key_entities() {
                 let key = normalize_for_index(entity.text);
                 if key.is_empty() {
@@ -666,9 +760,14 @@ impl MemoryIndex {
             });
         }
 
-        let sorted_terms = SortedLexicon::from_ids(&term_lexicon);
-        let sorted_entities = SortedLexicon::from_ids(&entity_lexicon);
-        let term_chunk_documents = TermChunkDocuments::new(&term_postings_chunk, &chunks);
+        let tables = SearchTables::pack(SearchTableParts {
+            terms: Some(&term_lexicon),
+            term_postings: term_postings_doc,
+            term_chunk_documents: documents_by_best_chunk(&term_postings_chunk, &chunks),
+            entity_terms: Some(&entity_lexicon),
+            entity_postings: entity_postings_doc,
+            ..parts
+        });
 
         for postings in entity_to_docs.values_mut() {
             postings.sort_by(|a, b| {
@@ -708,8 +807,7 @@ impl MemoryIndex {
             },
         };
 
-        let (doc_topic_tokens, doc_type_tokens, doc_claim_tokens) =
-            build_doc_scoring_tokens(&docs, &doc_id_to_u32, doc_u32_to_id.len(), claim_scoring);
+        let doc_claim_tokens = build_doc_claim_tokens(&docs, &doc_u32_to_id, claim_scoring);
 
         Self {
             docs,
@@ -718,7 +816,6 @@ impl MemoryIndex {
             claim_to_docs,
             topic_to_docs,
             doc_type_to_docs,
-            filter_postings,
             lexical,
             doc_id_to_u32,
             doc_u32_to_id,
@@ -729,21 +826,10 @@ impl MemoryIndex {
             entity_lexicon,
             term_postings_chunk,
             entity_postings_chunk,
-            entity_postings_doc,
-            term_postings_doc,
             chunk_terms,
             chunk_entities,
-            sorted_terms,
-            sorted_entities,
-            term_chunk_documents,
-            doc_key_entities,
-            doc_rerank_texts,
-            doc_rerank_tokens,
-            rerank_token_lexicon,
-            doc_topic_tokens,
-            doc_type_tokens,
+            tables,
             doc_claim_tokens,
-            doc_has_number,
             claim_scoring,
             text_rerank_ngram,
             text_rerank_lcs,
@@ -832,15 +918,6 @@ impl MemoryIndex {
                 None
             }
         };
-        let sorted_terms = SortedLexicon::from_ids(&core.term_lexicon);
-        let sorted_entities = SortedLexicon::from_ids(&core.entity_lexicon);
-        let term_chunk_documents =
-            TermChunkDocuments::new(&core.term_postings_chunk, &core.chunks);
-        let mut doc_key_entities = vec![Vec::new(); core.doc_u32_to_id.len()];
-        let mut doc_rerank_texts = vec![String::new(); core.doc_u32_to_id.len()];
-        let mut doc_rerank_tokens = vec![Vec::new(); core.doc_u32_to_id.len()];
-        let mut rerank_token_lexicon = Vec::new();
-        let mut rerank_token_ids = HashMap::new();
         let entity_postings_doc = derive_doc_postings(
             &core.entity_postings_chunk,
             &core.chunks,
@@ -853,50 +930,20 @@ impl MemoryIndex {
             &core.doc_u32_to_id,
             MAX_DOC_POSTINGS,
         );
-        let mut doc_has_number = vec![false; core.doc_u32_to_id.len()];
-        for (doc_id, record) in &docs {
-            if let Some(&doc_u32) = core.doc_id_to_u32.get(doc_id) {
-                doc_key_entities[doc_u32 as usize] = normalized_entity_keys(record);
-                let (rerank_text, rerank_tokens) = build_doc_rerank_cache(record);
-                doc_has_number[doc_u32 as usize] = contains_number_like(&rerank_text);
-                doc_rerank_texts[doc_u32 as usize] = rerank_text;
-                doc_rerank_tokens[doc_u32 as usize] = intern_rerank_tokens(
-                    rerank_tokens,
-                    &mut rerank_token_lexicon,
-                    &mut rerank_token_ids,
-                );
-            }
+        let mut parts = SearchTableParts::default();
+        for (doc_u32, doc_id) in core.doc_u32_to_id.iter().enumerate() {
+            let record = docs.get(doc_id).map(AsRef::as_ref);
+            add_document_tables(&mut parts, doc_u32 as u32, record);
         }
-        let mut filter_postings: HashMap<String, HashMap<String, RoaringBitmap>> = HashMap::new();
-        for (doc_id, record) in &docs {
-            let Some(&doc_u32) = core.doc_id_to_u32.get(doc_id) else {
-                continue;
-            };
-            for (key, value) in &record.filters {
-                filter_postings
-                    .entry(key.clone())
-                    .or_default()
-                    .entry(value.clone())
-                    .or_default()
-                    .insert(doc_u32);
-            }
-            // Stamp the session group as an exact-match filter (see the full
-            // build above). Explicit group scoping only; never implicit.
-            if let Some(group_id) = record.group_id.as_deref() {
-                filter_postings
-                    .entry("group_id".to_string())
-                    .or_default()
-                    .entry(group_id.to_string())
-                    .or_default()
-                    .insert(doc_u32);
-            }
-        }
-        let (doc_topic_tokens, doc_type_tokens, doc_claim_tokens) = build_doc_scoring_tokens(
-            &docs,
-            &core.doc_id_to_u32,
-            core.doc_u32_to_id.len(),
-            claim_scoring,
-        );
+        let tables = SearchTables::pack(SearchTableParts {
+            terms: Some(&core.term_lexicon),
+            term_postings: term_postings_doc,
+            term_chunk_documents: documents_by_best_chunk(&core.term_postings_chunk, &core.chunks),
+            entity_terms: Some(&core.entity_lexicon),
+            entity_postings: entity_postings_doc,
+            ..parts
+        });
+        let doc_claim_tokens = build_doc_claim_tokens(&docs, &core.doc_u32_to_id, claim_scoring);
         Ok(Self {
             docs,
             entity_to_docs: core.entity_to_docs,
@@ -911,7 +958,6 @@ impl MemoryIndex {
             },
             topic_to_docs: core.topic_to_docs,
             doc_type_to_docs: core.doc_type_to_docs,
-            filter_postings,
             lexical,
             doc_id_to_u32: core.doc_id_to_u32,
             doc_u32_to_id: core.doc_u32_to_id,
@@ -922,21 +968,10 @@ impl MemoryIndex {
             entity_lexicon: core.entity_lexicon,
             term_postings_chunk: core.term_postings_chunk,
             entity_postings_chunk: core.entity_postings_chunk,
-            entity_postings_doc,
-            term_postings_doc,
             chunk_terms: core.chunk_terms,
             chunk_entities: core.chunk_entities,
-            sorted_terms,
-            sorted_entities,
-            term_chunk_documents,
-            doc_key_entities,
-            doc_rerank_texts,
-            doc_rerank_tokens,
-            rerank_token_lexicon,
-            doc_topic_tokens,
-            doc_type_tokens,
+            tables,
             doc_claim_tokens,
-            doc_has_number,
             claim_scoring,
             text_rerank_ngram: false,
             text_rerank_lcs: false,
@@ -1130,9 +1165,99 @@ impl MemoryIndex {
         };
         if !lexical.saved.load(Ordering::Acquire) {
             Self::build_lexical_index(&self.docs, Some(lexical_dir))?;
+            self.tables.save(lexical_dir, &self.tables_fingerprint())?;
             lexical.saved.store(true, Ordering::Release);
         }
         Ok(())
+    }
+
+    /// The index of one session at a start. What the last checkpoint left in
+    /// `dir` is used in place; what is missing there or no longer fits the
+    /// records is made again and saved.
+    pub(crate) fn for_saved_segment(records: Vec<Arc<DocRecord>>, dir: &Path) -> Self {
+        let records = records
+            .into_iter()
+            .map(|record| record.with_document_chunk().map_or(record, Arc::new))
+            .collect::<Vec<_>>();
+        let fingerprint = Self::fingerprint_of(records.iter().map(AsRef::as_ref));
+        if let Some(tables) = SearchTables::open(dir, &fingerprint) {
+            return Self::from_saved_tables(records, dir, tables);
+        }
+        let mut index =
+            Self::from_shared_records_with_lexical_dir(records, Some(dir), false, false, false)
+                .release_data_search_never_reads();
+        // Without a lexical index the folder may be unusable, and Tantivy
+        // only starts a new index in an empty one.
+        if index.lexical.is_some() {
+            match index.tables.save(dir, &fingerprint) {
+                Ok(()) => {
+                    if let Some(saved) = SearchTables::open(dir, &fingerprint) {
+                        index.tables = saved;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("could not save a session's search tables: {error:#}");
+                }
+            }
+        }
+        index
+    }
+
+    fn from_saved_tables(records: Vec<Arc<DocRecord>>, dir: &Path, tables: SearchTables) -> Self {
+        let mut claim_to_docs = HashMap::new();
+        let mut doc_id_to_u32 = HashMap::with_capacity(records.len());
+        let mut doc_u32_to_id = Vec::with_capacity(records.len());
+        let mut docs = HashMap::with_capacity(records.len());
+        for (doc_u32, record) in records.into_iter().enumerate() {
+            add_participation_claims(&record, &mut claim_to_docs);
+            doc_id_to_u32.insert(record.doc_id.clone(), doc_u32 as u32);
+            doc_u32_to_id.push(record.doc_id.clone());
+            docs.insert(record.doc_id.clone(), record);
+        }
+        sort_best_first(&mut claim_to_docs);
+        let lexical = Self::build_lexical_index(&docs, Some(dir))
+            .inspect_err(|error| tracing::warn!("lexical BM25 index disabled: {error}"))
+            .ok();
+        Self {
+            docs,
+            entity_to_docs: HashMap::new(),
+            term_to_docs: HashMap::new(),
+            claim_to_docs,
+            topic_to_docs: HashMap::new(),
+            doc_type_to_docs: HashMap::new(),
+            lexical,
+            doc_id_to_u32,
+            doc_u32_to_id,
+            chunk_id_to_u32: HashMap::new(),
+            chunks: Vec::new(),
+            doc_to_chunks: Vec::new(),
+            term_lexicon: HashMap::new(),
+            entity_lexicon: HashMap::new(),
+            term_postings_chunk: Vec::new(),
+            entity_postings_chunk: Vec::new(),
+            chunk_terms: Vec::new(),
+            chunk_entities: Vec::new(),
+            tables,
+            doc_claim_tokens: Vec::new(),
+            claim_scoring: false,
+            text_rerank_ngram: false,
+            text_rerank_lcs: false,
+        }
+    }
+
+    fn tables_fingerprint(&self) -> String {
+        Self::fingerprint_of(
+            self.doc_u32_to_id
+                .iter()
+                .filter_map(|doc_id| self.docs.get(doc_id))
+                .map(AsRef::as_ref),
+        )
+    }
+
+    fn fingerprint_of<'a>(records: impl IntoIterator<Item = &'a DocRecord>) -> String {
+        // One record: with more, equal scores would have to be ordered.
+        let version = tables_version(|| Self::from_records(vec![sample_record()]).tables);
+        tables_fingerprint(records, version)
     }
 
     fn build_lexical_index(

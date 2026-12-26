@@ -72,8 +72,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                 let (key, value) = filters.first_key_value().expect("one filter");
                 index
                     .doc_bitmap_for_single_filter(key, value)
-                    .map(|posting| {
-                        let mut allowed = posting.clone();
+                    .map(|mut allowed| {
                         allowed -= index
                             .doc_bitmap_for_id_iter(semantic_relations.superseded_document_ids());
                         allowed
@@ -88,8 +87,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                 let index = &segmented.segments[0].index;
                 index
                     .doc_bitmap_for_single_filter(key, value)
-                    .map(|posting| {
-                        let mut allowed = posting.clone();
+                    .map(|mut allowed| {
                         allowed -= index
                             .doc_bitmap_for_id_iter(semantic_relations.superseded_document_ids());
                         allowed
@@ -241,7 +239,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                     .as_ref()
                     .and_then(|maps| maps.values().next())
                     .or(effective_filter_bitmap.as_ref())
-                    .or(single_segment_filter_bitmap);
+                    .or(single_segment_filter_bitmap.as_ref());
                 let mut local_context = context;
                 if allowed_doc_ids.is_some() {
                     // The ID allow-list is materialized (field filters,

@@ -660,111 +660,6 @@ pub(crate) struct ChunkMeta {
     pub(crate) end_line: usize,
 }
 
-/// The words of one index in sorted order, each with its id. All words share
-/// one string: every segment holds two of these, so a tree with a map per
-/// letter costs far more memory than the words themselves.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct SortedLexicon {
-    text: String,
-    /// Where each word ends in `text`; it starts where the previous one ends.
-    ends: Vec<usize>,
-    ids: Vec<u32>,
-}
-
-impl SortedLexicon {
-    pub(crate) fn from_ids(lexicon: &HashMap<String, u32>) -> Self {
-        let mut words = lexicon.iter().collect::<Vec<_>>();
-        words.sort_unstable();
-        let mut sorted = Self {
-            text: String::with_capacity(words.iter().map(|(word, _)| word.len()).sum()),
-            ends: Vec::with_capacity(words.len()),
-            ids: Vec::with_capacity(words.len()),
-        };
-        for (word, &id) in words {
-            sorted.text.push_str(word);
-            sorted.ends.push(sorted.text.len());
-            sorted.ids.push(id);
-        }
-        sorted
-    }
-
-    fn word(&self, position: usize) -> &str {
-        let start = position.checked_sub(1).map_or(0, |i| self.ends[i]);
-        &self.text[start..self.ends[position]]
-    }
-
-    /// Position of the first word that is not before `key`.
-    fn lower_bound(&self, key: &str) -> usize {
-        let (mut low, mut high) = (0, self.ids.len());
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.word(middle) < key {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
-    }
-
-    pub(crate) fn get(&self, key: &str) -> Option<u32> {
-        let position = self.lower_bound(key);
-        (position < self.ids.len() && self.word(position) == key).then(|| self.ids[position])
-    }
-
-    /// Up to `limit` entries that start with `prefix`, shortest first and
-    /// alphabetical within a length.
-    pub(crate) fn prefix_ids(&self, prefix: &str, limit: usize) -> Vec<u32> {
-        let mut matches = (self.lower_bound(prefix)..self.ids.len())
-            .map(|position| (self.word(position), position))
-            .take_while(|(word, _)| word.starts_with(prefix))
-            .map(|(word, position)| (word.chars().count(), position))
-            .collect::<Vec<_>>();
-        // Positions are already alphabetical.
-        matches.sort_unstable();
-        matches
-            .into_iter()
-            .take(limit)
-            .map(|(_, position)| self.ids[position])
-            .collect()
-    }
-}
-
-/// For each term, the documents of the chunks that hold it, best chunk first.
-/// A document is listed once for every such chunk.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct TermChunkDocuments {
-    /// Where the documents of each term end; they start where those of the
-    /// previous one end.
-    ends: Vec<u32>,
-    documents: Vec<u32>,
-}
-
-impl TermChunkDocuments {
-    pub(crate) fn new(chunk_postings: &[Vec<(u32, f32)>], chunks: &[ChunkMeta]) -> Self {
-        let mut found = Self::default();
-        for postings in chunk_postings {
-            let mut postings = postings.clone();
-            postings.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            found.documents.extend(
-                postings
-                    .iter()
-                    .map(|(chunk, _)| chunks[*chunk as usize].doc_u32),
-            );
-            found.ends.push(found.documents.len() as u32);
-        }
-        found.ends.shrink_to_fit();
-        found.documents.shrink_to_fit();
-        found
-    }
-
-    pub(crate) fn get(&self, term: u32) -> &[u32] {
-        let term = term as usize;
-        let start = term.checked_sub(1).map_or(0, |before| self.ends[before]);
-        &self.documents[start as usize..self.ends[term] as usize]
-    }
-}
-
 /// An index that belongs to a segment leaves the maps from a word, topic or
 /// type to documents empty, apart from `claim_to_docs`. See
 /// `MemoryIndex::release_data_search_never_reads`.
@@ -776,8 +671,6 @@ pub struct MemoryIndex {
     pub claim_to_docs: HashMap<String, Vec<TermPosting>>,
     pub topic_to_docs: HashMap<String, Vec<String>>,
     pub doc_type_to_docs: HashMap<String, Vec<String>>,
-    #[serde(skip_serializing)]
-    pub(crate) filter_postings: HashMap<String, HashMap<String, RoaringBitmap>>,
     #[serde(skip_serializing)]
     pub(crate) lexical: Option<LexicalIndex>,
     #[serde(skip_serializing)]
@@ -804,37 +697,16 @@ pub struct MemoryIndex {
     #[serde(skip_serializing)]
     pub(crate) entity_postings_chunk: Vec<Vec<(u32, f32)>>,
     #[serde(skip_serializing)]
-    pub(crate) entity_postings_doc: Vec<Vec<(u32, f32)>>,
-    #[serde(skip_serializing)]
-    pub(crate) term_postings_doc: Vec<Vec<(u32, f32)>>,
-    #[serde(skip_serializing)]
     #[allow(dead_code)]
     pub(crate) chunk_terms: Vec<Vec<u32>>,
     #[serde(skip_serializing)]
     #[allow(dead_code)]
     pub(crate) chunk_entities: Vec<Vec<u32>>,
     #[serde(skip_serializing)]
-    pub(crate) sorted_terms: SortedLexicon,
-    #[serde(skip_serializing)]
-    pub(crate) sorted_entities: SortedLexicon,
-    #[serde(skip_serializing)]
-    pub(crate) term_chunk_documents: TermChunkDocuments,
-    #[serde(skip_serializing)]
-    pub(crate) doc_key_entities: Vec<Vec<InternedText>>,
-    #[serde(skip_serializing)]
-    pub(crate) doc_rerank_texts: Vec<String>,
-    #[serde(skip_serializing)]
-    pub(crate) doc_rerank_tokens: Vec<Vec<u32>>,
-    #[serde(skip_serializing)]
-    pub(crate) rerank_token_lexicon: Vec<InternedText>,
-    #[serde(skip_serializing)]
-    pub(crate) doc_topic_tokens: Vec<Vec<String>>,
-    #[serde(skip_serializing)]
-    pub(crate) doc_type_tokens: Vec<Vec<String>>,
+    pub(crate) tables: super::search_tables::SearchTables,
+    /// Empty unless claims are scored.
     #[serde(skip_serializing)]
     pub(crate) doc_claim_tokens: Vec<Vec<Vec<String>>>,
-    #[serde(skip_serializing)]
-    pub(crate) doc_has_number: Vec<bool>,
     #[serde(skip_serializing)]
     pub(crate) claim_scoring: bool,
     #[serde(skip_serializing)]

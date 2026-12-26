@@ -1,6 +1,4 @@
-use crate::interned_text::InternedText;
 use crate::lang::Lang;
-use crate::query_expansion::normalize_for_index;
 use crate::query_semantics::{
     QueryEvidenceRelation, QueryEvidenceRequirements, QueryRoutingIntent,
 };
@@ -443,18 +441,7 @@ impl MemoryIndex {
         if filters.is_empty() {
             return None;
         }
-        let mut matches = filters.iter().filter_map(|(key, value)| {
-            self.filter_postings
-                .get(key)
-                .and_then(|values| values.get(value))
-        });
-        let Some(first) = matches.next() else {
-            return Some(HashSet::new());
-        };
-        let mut bitmap = first.clone();
-        for posting in matches {
-            bitmap &= posting;
-        }
+        let bitmap = self.doc_bitmap_matching_filters(filters)?;
         Some(
             bitmap
                 .iter()
@@ -470,25 +457,19 @@ impl MemoryIndex {
         if filters.is_empty() {
             return None;
         }
-        let mut matches = filters
+        let matching = filters
             .iter()
-            .filter_map(|(key, value)| self.filter_postings.get(key)?.get(value));
-        let Some(first) = matches.next() else {
-            return Some(RoaringBitmap::new());
-        };
-        let mut bitmap = first.clone();
-        for posting in matches {
-            bitmap &= posting;
-        }
-        Some(bitmap)
+            .filter_map(|(key, value)| self.tables.labelled(key, value))
+            .reduce(|matching, labelled| matching & labelled);
+        Some(matching.unwrap_or_default())
     }
 
     pub(crate) fn doc_bitmap_for_single_filter(
         &self,
         key: &str,
         value: &str,
-    ) -> Option<&RoaringBitmap> {
-        self.filter_postings.get(key)?.get(value)
+    ) -> Option<RoaringBitmap> {
+        self.tables.labelled(key, value)
     }
 
     pub fn doc_bitmap_for_ids(&self, ids: &HashSet<String>) -> RoaringBitmap {
@@ -647,7 +628,8 @@ impl MemoryIndex {
             }
         }
         let mut query_entities: HashSet<String> = HashSet::new();
-        if self.sorted_entities.get(&q).is_some() {
+        let (terms, entities) = (self.tables.terms(), self.tables.entity_terms());
+        if entities.find(&q).is_some() {
             query_entities.insert(q.clone());
         }
         // The extractor can take the first word of a sentence, such as "The",
@@ -660,7 +642,7 @@ impl MemoryIndex {
             )
         };
         for term in &q_terms {
-            if !is_common_word(term) && self.sorted_entities.get(term).is_some() {
+            if !is_common_word(term) && entities.find(term).is_some() {
                 query_entities.insert(term.clone());
             }
         }
@@ -767,12 +749,42 @@ impl MemoryIndex {
         let posting_scoring_start = Instant::now();
 
         // Full-query entity hit.
-        if let Some(entity_u32) = self.sorted_entities.get(&q) {
-            if let Some(postings) = self.entity_postings_doc.get(entity_u32 as usize) {
-                for &(doc_u32, post_score) in postings {
-                    let mut delta = FULL_QUERY_ENTITY_WEIGHT * post_score;
-                    if !query_entities.is_empty() {
-                        delta *= 1.25;
+        if let Some(entity_u32) = entities.find(&q) {
+            for (doc_u32, post_score) in self.tables.entity_postings(entity_u32) {
+                let mut delta = FULL_QUERY_ENTITY_WEIGHT * post_score;
+                if !query_entities.is_empty() {
+                    delta *= 1.25;
+                }
+                score_doc(
+                    &mut candidates,
+                    doc_u32 as usize,
+                    delta,
+                    allowed_doc_u32s.as_ref(),
+                    |entry| {
+                        entry.breakdown.entity_score += delta;
+                        entry.matched_entities.push(q.clone());
+                    },
+                );
+            }
+        }
+
+        for term in &q_terms {
+            let mut entity_ids = Vec::new();
+            if is_common_word(term) {
+                // Never a name match, exact or as the start of a longer name.
+            } else if let Some(entity_u32) = entities.find(term) {
+                entity_ids.push((entity_u32, 1.0f32));
+            } else if term.len() >= 4 {
+                for entity_u32 in entities.starting_with(term, 1) {
+                    entity_ids.push((entity_u32, ENTITY_PREFIX_MULTIPLIER));
+                }
+            }
+            for (entity_u32, mult) in entity_ids {
+                for (doc_u32, post_score) in self.tables.entity_postings(entity_u32) {
+                    let exact_entity_match = query_entities.contains(term);
+                    let mut delta = ENTITY_TERM_WEIGHT * post_score * mult;
+                    if exact_entity_match {
+                        delta *= 1.4;
                     }
                     score_doc(
                         &mut candidates,
@@ -781,68 +793,32 @@ impl MemoryIndex {
                         allowed_doc_u32s.as_ref(),
                         |entry| {
                             entry.breakdown.entity_score += delta;
-                            entry.matched_entities.push(q.clone());
+                            entry.matched_entities.push(term.clone());
                         },
                     );
                 }
             }
-        }
-
-        for term in &q_terms {
-            let mut entity_ids = Vec::new();
-            if is_common_word(term) {
-                // Never a name match, exact or as the start of a longer name.
-            } else if let Some(entity_u32) = self.sorted_entities.get(term) {
-                entity_ids.push((entity_u32, 1.0f32));
-            } else if term.len() >= 4 {
-                for entity_u32 in self.sorted_entities.prefix_ids(term, 1) {
-                    entity_ids.push((entity_u32, ENTITY_PREFIX_MULTIPLIER));
-                }
-            }
-            for (entity_u32, mult) in entity_ids {
-                if let Some(postings) = self.entity_postings_doc.get(entity_u32 as usize) {
-                    for &(doc_u32, post_score) in postings {
-                        let exact_entity_match = query_entities.contains(term);
-                        let mut delta = ENTITY_TERM_WEIGHT * post_score * mult;
-                        if exact_entity_match {
-                            delta *= 1.4;
-                        }
-                        score_doc(
-                            &mut candidates,
-                            doc_u32 as usize,
-                            delta,
-                            allowed_doc_u32s.as_ref(),
-                            |entry| {
-                                entry.breakdown.entity_score += delta;
-                                entry.matched_entities.push(term.clone());
-                            },
-                        );
-                    }
-                }
-            }
             let mut term_ids = Vec::new();
-            if let Some(term_u32) = self.sorted_terms.get(term) {
+            if let Some(term_u32) = terms.find(term) {
                 term_ids.push((term_u32, 1.0f32));
             } else if term.len() >= 4 {
-                for term_u32 in self.sorted_terms.prefix_ids(term, 1) {
+                for term_u32 in terms.starting_with(term, 1) {
                     term_ids.push((term_u32, IMPORTANT_TERM_PREFIX_MULTIPLIER));
                 }
             }
             for (term_u32, mult) in term_ids {
-                if let Some(postings) = self.term_postings_doc.get(term_u32 as usize) {
-                    for &(doc_u32, post_score) in postings {
-                        let delta = IMPORTANT_TERM_WEIGHT * post_score * mult;
-                        score_doc(
-                            &mut candidates,
-                            doc_u32 as usize,
-                            delta,
-                            allowed_doc_u32s.as_ref(),
-                            |entry| {
-                                entry.breakdown.term_score += delta;
-                                entry.matched_terms.push(term.clone());
-                            },
-                        );
-                    }
+                for (doc_u32, post_score) in self.tables.term_postings(term_u32) {
+                    let delta = IMPORTANT_TERM_WEIGHT * post_score * mult;
+                    score_doc(
+                        &mut candidates,
+                        doc_u32 as usize,
+                        delta,
+                        allowed_doc_u32s.as_ref(),
+                        |entry| {
+                            entry.breakdown.term_score += delta;
+                            entry.matched_terms.push(term.clone());
+                        },
+                    );
                 }
             }
             if self.claim_scoring {
@@ -868,39 +844,35 @@ impl MemoryIndex {
 
         // Expanded semantic terms are lower-weight than original terms.
         for term in &expanded_terms {
-            if let Some(entity_u32) = self.sorted_entities.get(term) {
-                if let Some(postings) = self.entity_postings_doc.get(entity_u32 as usize) {
-                    for &(doc_u32, post_score) in postings {
-                        let mut delta = EXPANDED_ENTITY_WEIGHT * post_score;
-                        if query_entities.contains(term) {
-                            delta *= 1.2;
-                        }
-                        score_doc(
-                            &mut candidates,
-                            doc_u32 as usize,
-                            delta,
-                            allowed_doc_u32s.as_ref(),
-                            |entry| {
-                                entry.breakdown.entity_score += delta;
-                            },
-                        );
+            if let Some(entity_u32) = entities.find(term) {
+                for (doc_u32, post_score) in self.tables.entity_postings(entity_u32) {
+                    let mut delta = EXPANDED_ENTITY_WEIGHT * post_score;
+                    if query_entities.contains(term) {
+                        delta *= 1.2;
                     }
+                    score_doc(
+                        &mut candidates,
+                        doc_u32 as usize,
+                        delta,
+                        allowed_doc_u32s.as_ref(),
+                        |entry| {
+                            entry.breakdown.entity_score += delta;
+                        },
+                    );
                 }
             }
-            if let Some(term_u32) = self.sorted_terms.get(term) {
-                if let Some(postings) = self.term_postings_doc.get(term_u32 as usize) {
-                    for &(doc_u32, post_score) in postings {
-                        let delta = EXPANDED_TERM_WEIGHT * post_score;
-                        score_doc(
-                            &mut candidates,
-                            doc_u32 as usize,
-                            delta,
-                            allowed_doc_u32s.as_ref(),
-                            |entry| {
-                                entry.breakdown.term_score += delta;
-                            },
-                        );
-                    }
+            if let Some(term_u32) = terms.find(term) {
+                for (doc_u32, post_score) in self.tables.term_postings(term_u32) {
+                    let delta = EXPANDED_TERM_WEIGHT * post_score;
+                    score_doc(
+                        &mut candidates,
+                        doc_u32 as usize,
+                        delta,
+                        allowed_doc_u32s.as_ref(),
+                        |entry| {
+                            entry.breakdown.term_score += delta;
+                        },
+                    );
                 }
             }
             if self.claim_scoring {
@@ -951,47 +923,20 @@ impl MemoryIndex {
                 continue;
             };
             let entry = candidates.entry(doc_u32).or_default();
-            if let Some(topic) = self.doc_topic_tokens.get(doc_u32).filter(|v| !v.is_empty()) {
-                let topic_tokens = topic;
-                let overlap = topic_tokens
-                    .iter()
-                    .filter(|t| query_set.contains(*t))
-                    .count();
+            if let Some(topic_words) = self.tables.topic_words(doc_u32) {
+                let overlap = topic_words.filter(|word| query_set.contains(*word)).count();
                 if overlap > 0 {
                     let delta = TOPIC_OVERLAP_WEIGHT * overlap as f32;
                     entry.score += delta;
                     entry.breakdown.topic_score += delta;
                 }
-            } else if self.doc_topic_tokens.get(doc_u32).is_none() {
-                if let Some(topic) = doc.probable_topic.as_ref() {
-                    let topic_tokens = tokenize_query_terms(topic);
-                    let overlap = topic_tokens
-                        .iter()
-                        .filter(|t| query_set.contains(*t))
-                        .count();
-                    if overlap > 0 {
-                        let delta = TOPIC_OVERLAP_WEIGHT * overlap as f32;
-                        entry.score += delta;
-                        entry.breakdown.topic_score += delta;
-                    }
-                }
             }
-            if let Some(dt_tokens) = self.doc_type_tokens.get(doc_u32).filter(|v| !v.is_empty()) {
-                let overlap = dt_tokens.iter().filter(|t| query_set.contains(*t)).count();
+            if let Some(type_words) = self.tables.type_words(doc_u32) {
+                let overlap = type_words.filter(|word| query_set.contains(*word)).count();
                 if overlap > 0 {
                     let delta = DOC_TYPE_OVERLAP_WEIGHT * overlap as f32;
                     entry.score += delta;
                     entry.breakdown.doc_type_score += delta;
-                }
-            } else if self.doc_type_tokens.get(doc_u32).is_none() {
-                if let Some(dt) = doc.doc_type_guess.as_ref() {
-                    let dt_tokens = tokenize_query_terms(dt);
-                    let overlap = dt_tokens.iter().filter(|t| query_set.contains(*t)).count();
-                    if overlap > 0 {
-                        let delta = DOC_TYPE_OVERLAP_WEIGHT * overlap as f32;
-                        entry.score += delta;
-                        entry.breakdown.doc_type_score += delta;
-                    }
                 }
             }
             if self.claim_scoring && doc.top_claims().len() > 0 {
@@ -1118,16 +1063,12 @@ impl MemoryIndex {
 
             let entity_graph_start = Instant::now();
             // Entity-graph proximity boost: overlap against anchor-entity set.
-            let mut anchor_entities: HashSet<InternedText> = HashSet::new();
-            for (doc_u32, _) in &anchors {
-                if let Some(keys) = self.doc_key_entities.get(*doc_u32) {
-                    for key in keys {
-                        if !key.is_empty() {
-                            anchor_entities.insert(key.clone());
-                        }
-                    }
-                }
-            }
+            let anchor_entities = anchors
+                .iter()
+                .filter_map(|(doc_u32, _)| self.tables.entities(*doc_u32))
+                .flatten()
+                .filter(|key| !key.is_empty())
+                .collect::<HashSet<_>>();
             if !anchor_entities.is_empty() {
                 let candidate_doc_ids = ranked_docs
                     .iter()
@@ -1138,10 +1079,10 @@ impl MemoryIndex {
                     let Some(entry) = candidates.get_mut(&doc_u32) else {
                         continue;
                     };
-                    let Some(keys) = self.doc_key_entities.get(doc_u32) else {
+                    let Some(keys) = self.tables.entities(doc_u32) else {
                         continue;
                     };
-                    let overlap = keys.iter().filter(|k| anchor_entities.contains(*k)).count();
+                    let overlap = keys.filter(|key| anchor_entities.contains(key)).count();
                     if overlap > 0 {
                         let delta = (ENTITY_GRAPH_WEIGHT * overlap as f32)
                             .min(GRAPH_MAX_BOOST - entry.breakdown.entity_graph_score);
@@ -1164,43 +1105,10 @@ impl MemoryIndex {
         let skip_sequence_rerank = query_routing_intent.is_some() && !has_explicit_temporal;
         if !skip_sequence_rerank && !q_terms.is_empty() {
             for doc_u32 in rerank_window {
-                let Some(candidate_token_ids) = cached_doc_rerank_tokens(self, doc_u32) else {
-                    let Some(doc_id) = self.doc_u32_to_id.get(doc_u32) else {
-                        continue;
-                    };
-                    let Some(doc) = self.docs.get(doc_id) else {
-                        continue;
-                    };
-                    let fallback_text = normalize_for_index(&candidate_rerank_text(doc));
-                    let owned_tokens = tokenize_query_terms(&fallback_text);
-                    if owned_tokens.is_empty() {
-                        continue;
-                    }
-                    let token_overlap = token_overlap_ratio(&q_terms, &owned_tokens);
-                    let mut delta = TEXT_RERANK_WEIGHT * token_overlap;
-                    if self.text_rerank_ngram {
-                        let ngram_overlap =
-                            ngram_overlap_ratio(&q_terms, &owned_tokens, TEXT_RERANK_NGRAM_SIZE);
-                        delta += TEXT_RERANK_NGRAM_WEIGHT * ngram_overlap;
-                    }
-                    if self.text_rerank_lcs {
-                        let lcs_overlap = lcs_ratio(&q_terms, &owned_tokens);
-                        delta += TEXT_RERANK_LCS_WEIGHT * lcs_overlap;
-                    }
-                    if delta <= 0.0 {
-                        continue;
-                    }
-                    if let Some(entry) = candidates.get_mut(&doc_u32) {
-                        entry.score += delta;
-                        entry.breakdown.sequence_rerank_score += delta;
-                    }
+                let Some(candidate_tokens) = self.tables.text_words(doc_u32) else {
                     continue;
                 };
-                let candidate_tokens = candidate_token_ids
-                    .iter()
-                    .filter_map(|token_id| self.rerank_token_lexicon.get(*token_id as usize))
-                    .map(AsRef::<str>::as_ref)
-                    .collect::<Vec<_>>();
+                let candidate_tokens = candidate_tokens.collect::<Vec<_>>();
                 if candidate_tokens.is_empty() {
                     continue;
                 }
@@ -1725,7 +1633,7 @@ impl MemoryIndex {
     ) -> Option<EvidenceFeatures> {
         let doc_id = self.doc_u32_to_id.get(doc_u32)?;
         let doc = self.docs.get(doc_id)?;
-        let normalized = cached_doc_rerank_text(self, doc_u32)?;
+        let normalized = self.tables.text(doc_u32)?;
         let has_participation_claim =
             evidence_requirements.relation == Some(QueryEvidenceRelation::PersonalParticipation)
                 && doc.top_claims().any(|claim| {
@@ -1740,27 +1648,12 @@ impl MemoryIndex {
             return None;
         }
 
-        let doc_terms: HashSet<String> = cached_doc_rerank_tokens(self, doc_u32)
-            .map(|tokens| {
-                tokens
-                    .iter()
-                    .filter_map(|token_id| {
-                        self.rerank_token_lexicon
-                            .get(*token_id as usize)
-                            .map(|token| token.to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| tokenize_query_terms(normalized).into_iter().collect());
+        let doc_terms = self.tables.text_words(doc_u32)?.collect::<HashSet<_>>();
         let matched_terms = content_terms
             .iter()
             .filter(|term| doc_terms.contains(term.as_str()))
             .count();
-        let has_number = self
-            .doc_has_number
-            .get(doc_u32)
-            .copied()
-            .unwrap_or_else(|| contains_number_like(normalized));
+        let has_number = self.tables.has_number(doc_u32)?;
         let has_unit = !unit_terms.is_empty()
             && unit_terms
                 .iter()

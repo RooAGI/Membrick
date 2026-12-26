@@ -1656,18 +1656,18 @@ pub(crate) fn add_local_frequency_candidates(
     query_terms: &HashSet<String>,
 ) {
     for source in query_terms {
-        let Some(term) = index.sorted_terms.get(source) else {
+        let Some(term) = index.tables.terms().find(source) else {
             continue;
         };
-        let documents = index.term_chunk_documents.get(term);
+        let documents = index.tables.term_chunk_documents(term);
         let source_document_count = documents.len().max(1) as f32;
-        for document in documents.iter().take(LOCAL_FREQUENCY_MAX_SOURCE_POSTINGS) {
-            let doc_id = &index.doc_u32_to_id[*document as usize];
+        for document in documents.take(LOCAL_FREQUENCY_MAX_SOURCE_POSTINGS) {
+            let doc_id = &index.doc_u32_to_id[document as usize];
             let Some(record) = index.docs.get(doc_id) else {
                 continue;
             };
             for target in record.important_terms() {
-                // `MemoryIndex.sorted_terms` and `DocRecord.important_terms` are
+                // The terms of `MemoryIndex.tables` and `DocRecord.important_terms` are
                 // populated from the normalized index vocabulary. Re-normalizing
                 // every co-occurring term here would turn local enrichment into
                 // a per-query stemming pass over the selected shards.

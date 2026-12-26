@@ -1,11 +1,17 @@
 # Lexical Expansion Data
 
-`membrick` uses compact JSON lexical subsets at:
+`membrick` has a built-in dictionary of related words, `data/lexical/word_relations.bin`. It is compiled in and read in place. It is made from compact JSON lexical subsets at:
 
-- `data/lexical/wordnet_subset.json`
-- `data/lexical/conceptnet_subset.json`
+- `data/lexical/wordnet_subset.json.gz`
+- `data/lexical/conceptnet_subset.json.gz`
 
-These files are intentionally small enough to check into the repo. They should be regenerated from upstream lexical resources instead of expanded through hardcoded Rust aliases.
+After changing a subset, compress it with `gzip` and make the dictionary again:
+
+```bash
+cargo test --lib write_word_relations -- --ignored
+```
+
+The subsets are intentionally small enough to check into the repo. They should be regenerated from upstream lexical resources instead of expanded through hardcoded Rust aliases.
 
 ## Upstream Sources
 
