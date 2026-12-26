@@ -330,6 +330,7 @@ fn opening_persistent_memory_removes_legacy_session_observations() {
     feature = "roo-runtime"
 ))]
 #[test]
+#[cfg_attr(windows, ignore = "open_regular_file reads no session files on Windows")]
 fn hook_session_pointer_is_written_through_memory_service() {
     let root = canonical_temp_dir("hook-session-service");
     let _ = std::fs::remove_dir_all(&root);
@@ -2450,6 +2451,7 @@ fn hook_query_uses_shared_search_and_contributes_follow_up_state() {
     feature = "roo-runtime"
 ))]
 #[test]
+#[cfg_attr(windows, ignore = "open_regular_file reads no session files on Windows")]
 fn at_path_persists_conversation_state_across_instances() {
     let dir = canonical_temp_dir("conv-state");
     std::fs::create_dir_all(&dir).unwrap();
@@ -2502,6 +2504,7 @@ fn at_path_persists_conversation_state_across_instances() {
     feature = "roo-runtime"
 ))]
 #[test]
+#[cfg_attr(windows, ignore = "open_regular_file reads no session files on Windows")]
 fn compose_segmented_preserves_provider_conversation_state() {
     // Regression: compose_segmented() must not replace the disk-backed
     // conversation-state store with a memory-only one. Hooks write the
@@ -4839,6 +4842,7 @@ fn review_search_keeps_partial_history_tail_pending() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "a replaced file can keep its creation time on Windows")]
 fn exact_search_absence_stays_pending_after_history_replacement() {
     let root = search_feedback_temp_dir("review-replaced-history");
     std::fs::create_dir_all(root.join(".membrick")).unwrap();
@@ -5559,8 +5563,7 @@ fn published_key_phrase_enrichment_changes_search_matching() {
 
     let record = service.record_by_id(&document.doc_id).unwrap();
     assert!(record
-        .key_entities
-        .iter()
+        .key_entities()
         .any(|entity| entity.text.eq_ignore_ascii_case("QZXVProtocol")));
     let direct = service.store.query("QZXVProtocol", 5).unwrap();
     assert!(
@@ -5674,7 +5677,7 @@ fn key_phrase_backfill_runs_inside_search_with_filters() {
     // Head-noun admission: the key entity is "phrase", not the whole
     // "canary phrase" (modifiers are not the thing denoted).
     let record = service.store.record_by_id("search-doc").unwrap();
-    assert!(record.key_entities.iter().any(|e| e.text == "phrase"));
+    assert!(record.key_entities().any(|e| e.text == "phrase"));
 }
 
 #[test]
@@ -5996,6 +5999,7 @@ fn open_scanned_workspace(root: &Path) -> MemoryService {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "file IDs use backslashes on Windows")]
 fn memory_service_indexes_the_whole_project_except_configured_ignore_paths() {
     let temp_base = std::env::temp_dir()
         .canonicalize()

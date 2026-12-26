@@ -351,9 +351,9 @@ fn record_memory_search(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    crate::memory_search_history::record_search(
+    state.search_history.record(
         &state.project_root,
-        &crate::memory_search_history::MemorySearchHistoryRecord {
+        crate::memory_search_history::MemorySearchHistoryRecord {
             search_id: search_id.clone(),
             user_id,
             request,
@@ -391,6 +391,7 @@ async fn review_memory_search(
     }
     let reviewed = match state.service.read() {
         Ok(service) => service.review_memory_search_record(
+            &state.search_history,
             &state.project_root,
             &request.search_id,
             &request.user_id,

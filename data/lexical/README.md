@@ -1,8 +1,17 @@
 # Lexical expansion data
 
-`wordnet_subset.json.gz` and `conceptnet_subset.json.gz` feed query-side synonym
-expansion in `src/query_expansion.rs` (loaded via `include_bytes!` + gzip, so the
-embedded vocabulary does not blow the crates.io package size limit).
+`word_relations.bin` is the dictionary behind query-side synonym expansion in
+`src/query_expansion.rs`. It is compiled into Membrick and read in place, in the
+FlatBuffers format of `schemas/word_relations.fbs`.
+
+It is made from `wordnet_subset.json.gz` and `conceptnet_subset.json.gz`. After
+changing either of them, or how words are normalized, write it again:
+
+```bash
+cargo test --lib write_word_relations -- --ignored
+```
+
+A test fails when the file does not match its sources.
 
 ## Provenance
 

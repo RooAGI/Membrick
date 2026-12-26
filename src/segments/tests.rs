@@ -58,6 +58,26 @@ fn catalog_cache_rebuilds_only_changed_segments_and_matches_a_full_build() {
     assert_eq!(std::fs::read(&path).unwrap(), written);
     assert_eq!(normalized_catalog(&reopened), normalized_catalog(&oracle));
     assert_eq!(reopened.generation, 3);
+
+    // The file of an older version is read, not built again, and replaced.
+    let mut marked = SegmentCatalog::from_segments(&second.segments, 2);
+    let mut summary = marked.summaries["kept"].as_ref().clone();
+    summary.terms.insert("only-in-the-old-file".into(), 1.0);
+    marked.summaries.insert("kept".into(), Arc::new(summary));
+    write_segment_catalog_cache_v2(&path, &second.segments, &marked);
+    for _ in 0..2 {
+        let upgraded = SegmentCatalog::load_or_build(&second.segments, 4, Some(&path));
+        assert!(upgraded.is_unique_to_segment("only-in-the-old-file", "kept"));
+        let expected = SegmentCatalog::from_parts(
+            &second.segments,
+            marked.summaries.clone(),
+            marked.connection_profiles.clone(),
+            4,
+        );
+        assert_eq!(normalized_catalog(&upgraded), normalized_catalog(&expected));
+        // The second time from the new file.
+        assert_eq!(std::fs::read(&path).unwrap()[0], 3);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -169,18 +189,68 @@ fn normalized_catalog(catalog: &SegmentCatalog) -> String {
         evidence.sort();
         parts.push(format!("{segment_id}|{terms:?}|{evidence:?}"));
     }
-    let mut term_map: Vec<(String, Vec<String>)> = catalog
-        .term_to_segments
-        .iter()
-        .map(|(term, ids)| {
-            let mut sorted_ids = ids.clone();
-            sorted_ids.sort();
-            (term.clone(), sorted_ids)
-        })
-        .collect();
-    term_map.sort();
-    parts.push(format!("{term_map:?}"));
+    parts.push(format!("{:?}", catalog.derived_maps_snapshot()));
     parts.join("\n")
+}
+
+/// A composed view reads the postings of its stores. It has to answer like a
+/// catalog built from all their segments.
+#[test]
+fn a_composed_catalog_answers_like_one_built_from_all_segments() {
+    let store = |docs: &[(&str, &str, &str, &[&str])]| {
+        let records = docs
+            .iter()
+            .map(|(id, group, text, terms)| record(id, group, text, terms))
+            .collect::<Vec<_>>();
+        SegmentedMemoryIndex::from_records_by_group_id(&records)
+    };
+    let workspace = store(&[
+        ("w1", "one", "Alice moved the gateway", &["gateway", "alpha"]),
+        ("w2", "two", "Alice kept the gateway", &["gateway"]),
+    ]);
+    let provider = store(&[
+        // The same session name as in the other store.
+        ("p1", "one", "Bob repaired the gateway", &["gateway", "beta"]),
+        ("p2", "three", "Alice repaired a lamp", &["lamp"]),
+    ]);
+    let empty = SegmentedMemoryIndex::from_segments_with_generation(Vec::new(), 0).unwrap();
+    for (left, right) in [
+        (&workspace, Some(&provider)),
+        (&empty, Some(&provider)),
+        (&workspace, Some(&empty)),
+        (&workspace, None),
+    ] {
+        let composed = SegmentedMemoryIndex::compose(left, right, 1).unwrap().catalog;
+        let built = SegmentCatalog::from_parts(
+            &SegmentedMemoryIndex::compose(left, right, 1).unwrap().segments,
+            composed.summaries.clone(),
+            composed.connection_profiles.clone(),
+            1,
+        );
+        assert_eq!(normalized_catalog(&composed), normalized_catalog(&built));
+        let terms = ["gateway", "alpha", "beta", "lamp", "absent"];
+        for term in terms {
+            assert_eq!(composed.idf(term).to_bits(), built.idf(term).to_bits());
+            for id in &built.ordered_segment_ids {
+                assert_eq!(
+                    composed.is_unique_to_segment(term, id),
+                    built.is_unique_to_segment(term, id),
+                    "{term} in {id}"
+                );
+            }
+        }
+        let query = terms.map(str::to_string).into_iter().collect();
+        assert_eq!(
+            composed.bounded_candidate_segment_ids(&query),
+            built.bounded_candidate_segment_ids(&query)
+        );
+        for profile in built.connection_profiles.values() {
+            assert_eq!(
+                composed.typed_candidate_segment_ids(profile),
+                built.typed_candidate_segment_ids(profile)
+            );
+        }
+    }
 }
 
 #[test]
@@ -838,17 +908,17 @@ fn record_with_phrases(
     phrases: &[(&str, &str)],
 ) -> DocRecord {
     let mut rec = record(doc_id, group_id, content, terms);
-    rec.key_entities
-        .extend(phrases.iter().map(|(text, kind)| Tier1Entity {
-            text: (*text).into(),
-            label: (*kind).into(),
-            start: 0,
-            end: 0,
-            // Score 2.0 matches assemble_doc_record: grammar-accepted mentions
-            // are higher precision than heuristic NER.
-            score: Some(2.0),
-            source: BEHOOD_NP_ENTITY_SOURCE.into(),
-        }));
+    let phrases = phrases.iter().map(|(text, kind)| Tier1Entity {
+        text: (*text).into(),
+        label: (*kind).into(),
+        start: 0,
+        end: 0,
+        // Score 2.0 matches assemble_doc_record: grammar-accepted mentions
+        // are higher precision than heuristic NER.
+        score: Some(2.0),
+        source: BEHOOD_NP_ENTITY_SOURCE.into(),
+    });
+    rec.edit_details(|details| details.key_entities.extend(phrases));
     rec
 }
 
@@ -1550,7 +1620,9 @@ fn segment_enriched_query_reports_temporal_local_context() {
         &["appointment", "doctor"],
     );
     older.timestamp = Some("2024-05-01".to_string());
-    older.temporal_terms = vec!["date 2024-05-01".into(), "last week".into()];
+    older.edit_details(|details| {
+        details.temporal_terms = vec!["date 2024-05-01".into(), "last week".into()]
+    });
     let mut current = record(
         "doc-b",
         "session-b",
@@ -1558,7 +1630,9 @@ fn segment_enriched_query_reports_temporal_local_context() {
         &["appointment", "doctor"],
     );
     current.timestamp = Some("2024-05-10".to_string());
-    current.temporal_terms = vec!["date 2024-05-10".into(), "today".into()];
+    current.edit_details(|details| {
+        details.temporal_terms = vec!["date 2024-05-10".into(), "today".into()]
+    });
     let segmented = SegmentedMemoryIndex::from_records_by_group_id(&[older, current]);
 
     let (_output, enrichment) = segmented
@@ -1597,7 +1671,7 @@ fn temporal_path_enrichment_expands_to_nearby_before_segment() {
         &["doctor", "appointment", "clinic"],
     );
     anchor.timestamp = Some("2024-05-10".to_string());
-    anchor.temporal_terms = vec!["date 2024-05-10".into()];
+    anchor.edit_details(|details| details.temporal_terms = vec!["date 2024-05-10".into()]);
     let mut before = record(
         "doc-before",
         "session-before",
@@ -1605,7 +1679,9 @@ fn temporal_path_enrichment_expands_to_nearby_before_segment() {
         &["toothpaste", "visit"],
     );
     before.timestamp = Some("2024-05-09".to_string());
-    before.temporal_terms = vec!["date 2024-05-09".into(), "before".into()];
+    before.edit_details(|details| {
+        details.temporal_terms = vec!["date 2024-05-09".into(), "before".into()]
+    });
     let mut unrelated = record(
         "doc-unrelated",
         "session-unrelated",

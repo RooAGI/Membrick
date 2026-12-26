@@ -641,13 +641,13 @@ pub(crate) fn export_ontology_json(
             });
         }
 
-        for chunk in &doc.section_chunks {
+        for chunk in doc.section_chunks() {
             let chunk_node_id = format!("chunk:{}", chunk.chunk_id);
             if node_ids.insert(chunk_node_id.clone()) {
                 nodes.push(OntologyNode {
                     id: chunk_node_id.clone(),
                     node_type: "chunk".to_string(),
-                    label: chunk.heading.clone(),
+                    label: chunk.heading.to_string(),
                     metadata: serde_json::json!({
                         "chunk_id": chunk.chunk_id,
                         "doc_id": doc.doc_id,
@@ -666,7 +666,7 @@ pub(crate) fn export_ontology_json(
             });
 
             let mut canonical_in_chunk: Vec<String> = Vec::new();
-            for ent in &chunk.key_entities {
+            for ent in chunk.key_entities() {
                 let eid = canonical_entity_id(ent);
                 entity_aliases
                     .entry(eid.clone())

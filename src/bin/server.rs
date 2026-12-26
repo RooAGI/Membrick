@@ -191,6 +191,8 @@ struct AppState {
     identity: Option<Arc<server_identity::Identity>>,
     tenant_id: Option<Arc<str>>,
     telemetry: OperationalTelemetry,
+    /// Searches kept for review, shared with the teams' states.
+    search_history: Arc<crate::memory_search_history::MemorySearchHistory>,
     project_root: PathBuf,
     workspace_index_root: PathBuf,
     workspace_watcher: Option<Arc<crate::pipeline::WorkspaceWatcher>>,
@@ -1055,6 +1057,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
                 .tenant_id
                 .map(|s| Arc::<str>::from(s.trim().to_owned())),
             telemetry: OperationalTelemetry::new(),
+            search_history: Arc::default(),
             project_root,
             workspace_index_root,
             workspace_watcher,
@@ -1288,6 +1291,8 @@ pub(crate) async fn main() -> anyhow::Result<()> {
             .await
             .map_err(|status| anyhow::anyhow!("shutdown flush failed: {status}"))?;
     }
+    let search_history = Arc::clone(&state.search_history);
+    tokio::task::spawn_blocking(move || search_history.finish()).await?;
     crate::extension_host::shutdown()
         .map_err(|error| anyhow::anyhow!("extension shutdown failed: {error}"))?;
     tracing::info!("shutdown complete; pending writes flushed");
@@ -2549,6 +2554,7 @@ mod tests {
             identity: None,
             tenant_id: None,
             telemetry: OperationalTelemetry::new(),
+            search_history: Arc::default(),
             project_root: root.to_path_buf(),
             workspace_index_root: root.to_path_buf(),
             workspace_watcher: None,
@@ -4402,7 +4408,7 @@ mod tests {
         // publishes the endpoint, and the full suite loads the machine.
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
-                if crate::local_ipc::socket_path(&root).is_ok() {
+                if crate::local_ipc::read_resident_record(&root).is_ok() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -4742,6 +4748,7 @@ mod tests {
             identity: None,
             tenant_id: None,
             telemetry: OperationalTelemetry::new(),
+            search_history: Arc::default(),
             project_root: std::env::current_dir().unwrap(),
             workspace_index_root: std::env::current_dir()
                 .unwrap()

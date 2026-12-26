@@ -1,0 +1,127 @@
+// How Membrick stores memory records.
+//
+// After a change, regenerate the Rust code with flatc 26.12.11, the same
+// version as the `flatbuffers` crate in Cargo.toml:
+//
+//   flatc --rust --gen-all -o src/generated schemas/record_format.fbs
+//
+// Files written by older versions must stay readable. Only add fields at the
+// end of a table, never remove or reorder one, and never change its type.
+
+namespace membrick.record_format;
+
+table Entity {
+  text: string (required);
+  label: string (required);
+  start: ulong;
+  end: ulong;
+  score: float = null;
+  source: string (required);
+}
+
+table Term {
+  term: string (required);
+  score: float;
+  source: string (required);
+}
+
+// The chunk's text is `text_start..text_end` of the record's text. A chunk
+// that is not an exact piece of it carries its own text instead.
+table Chunk {
+  chunk_id: string (required);
+  heading: string (required);
+  text_start: ulong;
+  text_end: ulong;
+  own_text: string;
+  start_line: ulong;
+  end_line: ulong;
+  timestamp: string;
+  key_entities: [string] (required);
+  important_terms: [string] (required);
+}
+
+enum KeyPhraseOrigin : ubyte { Unknown, Extractor, ProviderEnrichment, SemanticTag }
+
+table KeyPhrase {
+  text: string (required);
+  kind: string (required);
+  origin: KeyPhraseOrigin;
+}
+
+enum ClaimStatus : ubyte { Unknown, Planned, Ongoing, Completed, Negated }
+
+table ClaimEvidence {
+  source_document_id: string (required);
+  source: string (required);
+  source_turn_id: string;
+  source_chunk_id: string;
+  text: string (required);
+  start_byte: ulong = null;
+  end_byte: ulong = null;
+}
+
+table Claim {
+  subject: string (required);
+  predicate: string (required);
+  object: string (required);
+  confidence: float;
+  status: ClaimStatus;
+  event_time: string;
+  evidence: ClaimEvidence;
+}
+
+table Provenance {
+  source: string (required);
+  timestamp: string;
+  ner_provider: string (required);
+  term_ranker: string (required);
+  index_version: string (required);
+}
+
+// What the index derives from one document.
+table Details {
+  temporal_terms: [string] (required);
+  key_entities: [Entity] (required);
+  important_terms: [Term] (required);
+  chunks: [Chunk] (required);
+  key_phrases: [KeyPhrase] (required);
+  embedding: [float];
+  claims: [Claim] (required);
+  provenance: Provenance (required);
+  semantic_tags: [string] (required);
+}
+
+table Filter {
+  name: string (required);
+  value: string (required);
+}
+
+// One record in a file: the fields every search reads, and where the rest is.
+table RecordEntry {
+  doc_id: string (required);
+  source: string (required);
+  group_id: string;
+  timestamp: string;
+  author_agent: string;
+  doc_length: ulong;
+  headings: [string] (required);
+  links: [string] (required);
+  filters: [Filter] (required);
+  probable_topic: string;
+  doc_type_guess: string;
+  key_phrase_extraction_hash: string (required);
+  content_hash: string (required);
+  // Byte ranges in the file.
+  details_offset: ulong;
+  details_len: ulong;
+  text_offset: ulong;
+  text_len: ulong;
+}
+
+table Directory {
+  schema_version: uint;
+  layout_version: string (required);
+  records: [RecordEntry] (required);
+}
+
+root_type Directory;

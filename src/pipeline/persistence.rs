@@ -1,17 +1,22 @@
+use super::json_records::read_json_records;
+use super::record_files::{
+    open_record_files, plan_record_files, write_record_files, RecordFilePlan, SavedRecords,
+};
 use super::{
     ChunkLifecycleMeta, IndexLocation, MemoryIndexLayout, MemoryIndexSegmentInspection,
-    MemoryIndexSnapshot, MemoryIndexSnapshotInspection, PersistedDocRecord,
-    PersistedSemanticRecords, PipelineOptions, StoreMetadata, StorePaths, CHUNK_LIFECYCLE_FILE,
-    SEGMENT_MANIFEST_FILE, SEMANTIC_CORE_FILE, SEMANTIC_RECORDS_FILE, SEMANTIC_RELATIONS_FILE,
-    STORE_LAYOUT_VERSION, STORE_SCHEMA_VERSION,
+    MemoryIndexSnapshot, MemoryIndexSnapshotInspection, PipelineOptions, StoreMetadata, StorePaths,
+    CHUNK_LIFECYCLE_FILE, JSON_LAYOUT_VERSION, SEGMENT_MANIFEST_FILE, SEMANTIC_CORE_FILE,
+    SEMANTIC_RELATIONS_FILE, STORE_LAYOUT_VERSION, STORE_SCHEMA_VERSION,
 };
-use crate::index::{DocRecord, MemoryIndex, QueryDiagnostics, QueryTimings, SearchResult};
+use crate::index::{
+    ChunkView, DocRecord, KeyPhraseView, MemoryIndex, QueryDiagnostics, QueryTimings, SearchResult,
+};
 use crate::query_plan::PreparedQuery;
 use crate::segments::SegmentManifest;
 use crate::semantic_relations::{SemanticRelationStore, SupersessionOptions};
 use crate::source::SourceDocument;
 use anyhow::Result;
-use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::fs::OpenOptions;
@@ -28,6 +33,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
     prepared: &PreparedQuery,
     top_k: usize,
     filters: &std::collections::BTreeMap<String, String>,
+    // Stored documents that already match `filters`.
     additional_allowed_doc_ids: Option<&HashSet<String>>,
 ) -> Result<(Vec<SearchResult>, QueryTimings, QueryDiagnostics)> {
     let profile = std::env::var_os("MEMBRICK_QUERY_TIMINGS").is_some();
@@ -68,8 +74,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                 let (key, value) = filters.first_key_value().expect("one filter");
                 index
                     .doc_bitmap_for_single_filter(key, value)
-                    .map(|posting| {
-                        let mut allowed = posting.clone();
+                    .map(|mut allowed| {
                         allowed -= index
                             .doc_bitmap_for_id_iter(semantic_relations.superseded_document_ids());
                         allowed
@@ -84,8 +89,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                 let index = &segmented.segments[0].index;
                 index
                     .doc_bitmap_for_single_filter(key, value)
-                    .map(|posting| {
-                        let mut allowed = posting.clone();
+                    .map(|mut allowed| {
                         allowed -= index
                             .doc_bitmap_for_id_iter(semantic_relations.superseded_document_ids());
                         allowed
@@ -94,23 +98,10 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
             _ => None,
         }
     };
-    let filter_allowed = if let Some(additional_allowed) = additional_allowed_doc_ids {
-        Some(
-            source_docs
-                .iter()
-                .filter(|(doc_id, document)| {
-                    additional_allowed.contains(*doc_id)
-                        && filters.iter().all(|(key, value)| {
-                            document
-                                .filters
-                                .get(key)
-                                .is_some_and(|actual| actual == value)
-                        })
-                })
-                .map(|(doc_id, _)| doc_id.clone())
-                .collect::<HashSet<_>>(),
-        )
-    } else if filters.is_empty() || effective_filter_bitmap.is_some() {
+    let filter_allowed = if additional_allowed_doc_ids.is_some()
+        || filters.is_empty()
+        || effective_filter_bitmap.is_some()
+    {
         None
     } else if let MemoryIndexSnapshot::Segmented(segmented) = snapshot {
         // Build the routing scope from the per-segment bitmap postings. This
@@ -198,6 +189,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
     // document IDs are never read, and neither are they when a filter already
     // names the allowed documents. Avoid cloning every ID for those queries.
     let document_ids = if !needs_semantic_visibility
+        || additional_allowed_doc_ids.is_some()
         || effective_filter_bitmap.is_some()
         || filter_allowed.is_some()
     {
@@ -205,8 +197,29 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
     } else {
         source_docs.keys().cloned().collect::<Vec<_>>()
     };
-    let allowed_doc_ids =
-        prepared.semantic_allowed_doc_ids(filter_allowed, semantic_relations, &document_ids);
+    let allowed_doc_ids = match additional_allowed_doc_ids {
+        // A caller's list is often every memory, so copy it only when
+        // something in it has to go.
+        Some(allowed)
+            if needs_semantic_visibility
+                && semantic_relations
+                    .superseded_document_ids()
+                    .any(|doc_id| allowed.contains(doc_id)) =>
+        {
+            Some(Cow::Owned(
+                allowed
+                    .iter()
+                    .filter(|doc_id| !semantic_relations.is_superseded(doc_id))
+                    .cloned()
+                    .collect::<HashSet<_>>(),
+            ))
+        }
+        Some(allowed) => Some(Cow::Borrowed(allowed)),
+        None => prepared
+            .semantic_allowed_doc_ids(filter_allowed, semantic_relations, &document_ids)
+            .map(Cow::Owned),
+    };
+    let allowed_doc_ids = allowed_doc_ids.as_deref();
 
     let (results, timings, diagnostics) = match snapshot {
         MemoryIndexSnapshot::Segmented(segmented) => {
@@ -227,7 +240,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                 };
             let mut context = prepared.temporal_context();
             context.freshness_policy = options.freshness_policy;
-            context.allowed_doc_ids = allowed_doc_ids.as_ref();
+            context.allowed_doc_ids = allowed_doc_ids;
             context.allowed_doc_bitmap = filter_bitmap.as_ref();
             context.allowed_segment_doc_bitmaps = filter_segment_bitmaps.as_ref();
             let started = std::time::Instant::now();
@@ -237,7 +250,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                     .as_ref()
                     .and_then(|maps| maps.values().next())
                     .or(effective_filter_bitmap.as_ref())
-                    .or(single_segment_filter_bitmap);
+                    .or(single_segment_filter_bitmap.as_ref());
                 let mut local_context = context;
                 if allowed_doc_ids.is_some() {
                     // The ID allow-list is materialized (field filters,
@@ -331,7 +344,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
         MemoryIndexSnapshot::Single(index) => {
             let mut context = prepared.temporal_context();
             context.freshness_policy = options.freshness_policy;
-            context.allowed_doc_ids = allowed_doc_ids.as_ref();
+            context.allowed_doc_ids = allowed_doc_ids;
             context.allowed_doc_bitmap = effective_filter_bitmap
                 .as_ref()
                 .or_else(|| filter_bitmap.as_ref().filter(|_| allowed_doc_ids.is_none()));
@@ -411,7 +424,7 @@ fn index_location_name(index_location: &IndexLocation) -> String {
     }
 }
 
-fn current_store_metadata(options: &PipelineOptions) -> StoreMetadata {
+pub(crate) fn current_store_metadata(options: &PipelineOptions) -> StoreMetadata {
     StoreMetadata {
         schema_version: STORE_SCHEMA_VERSION,
         layout_version: STORE_LAYOUT_VERSION.to_string(),
@@ -426,6 +439,15 @@ fn load_store_metadata(metadata_path: &Path) -> Result<Option<StoreMetadata>> {
     }
     let contents = fs::read_to_string(metadata_path)?;
     Ok(Some(serde_json::from_str(&contents)?))
+}
+
+/// Whether an older version, which kept records as JSON, wrote the store last.
+pub(crate) fn store_layout_is_json(store_paths: &StorePaths) -> Result<bool> {
+    let Some(metadata_path) = store_paths.metadata_path.as_ref() else {
+        return Ok(false);
+    };
+    let metadata = load_store_metadata(metadata_path)?;
+    Ok(metadata.is_some_and(|metadata| metadata.layout_version == JSON_LAYOUT_VERSION))
 }
 
 pub(crate) fn persist_store_metadata(
@@ -460,7 +482,10 @@ pub(crate) fn ensure_store_metadata(
                 current.schema_version
             );
         }
-        if existing.layout_version != current.layout_version {
+        // `upgrade_json_store` converts the older layout.
+        if existing.layout_version != current.layout_version
+            && existing.layout_version != JSON_LAYOUT_VERSION
+        {
             anyhow::bail!(
                 "index layout mismatch at {}: found {}, expected {}",
                 metadata_path.display(),
@@ -476,13 +501,6 @@ pub(crate) fn ensure_store_metadata(
 pub(crate) fn is_directory_empty(dir: &Path) -> Result<bool> {
     let mut entries = fs::read_dir(dir)?;
     Ok(entries.next().is_none())
-}
-
-fn semantic_records_path(store_paths: &StorePaths) -> Option<PathBuf> {
-    store_paths
-        .semantic_dir
-        .as_ref()
-        .map(|dir| dir.join(SEMANTIC_RECORDS_FILE))
 }
 
 fn semantic_core_path(store_paths: &StorePaths) -> Option<PathBuf> {
@@ -523,14 +541,14 @@ pub(crate) fn persist_segment_manifest(
     Ok(())
 }
 
-fn chunk_lifecycle_path(store_paths: &StorePaths) -> Option<PathBuf> {
+pub(crate) fn chunk_lifecycle_path(store_paths: &StorePaths) -> Option<PathBuf> {
     store_paths
         .semantic_dir
         .as_ref()
         .map(|dir| dir.join(CHUNK_LIFECYCLE_FILE))
 }
 
-pub(crate) fn chunk_lineage_key(doc_id: &str, chunk: &crate::index::SectionChunk) -> String {
+pub(crate) fn chunk_lineage_key(doc_id: &str, chunk: ChunkView<'_>) -> String {
     format!(
         "{}::{}::{}::{}",
         doc_id,
@@ -582,7 +600,10 @@ pub(crate) fn source_document_from_record(record: &DocRecord) -> SourceDocument 
         // reopened index knows which documents are already done (an empty
         // phrase list with a matching stamp is a legitimate empty result,
         // not a document still waiting for extraction).
-        key_phrases: record.key_phrases.clone(),
+        key_phrases: record
+            .all_key_phrases()
+            .map(KeyPhraseView::to_key_phrase)
+            .collect(),
         key_phrase_extraction_hash: record.key_phrase_extraction_hash.clone(),
     }
 }
@@ -777,130 +798,19 @@ pub(crate) fn load_semantic_relations(
     (cached.fingerprint == fingerprint).then_some(cached.store)
 }
 
-/// Records are split across this many files by a hash of their doc id, so a
-/// checkpoint rewrites only the files that hold a changed record.
-const RECORD_SHARD_COUNT: usize = 64;
-const RECORD_SHARD_DIR: &str = "records-shards";
-/// Names the file that holds each shard. A checkpoint writes its changed shards
-/// under new names and then replaces this file, so a checkpoint that stops
-/// partway leaves the previous set whole. Until it exists, the store still
-/// loads the single legacy `records.json`.
-const RECORD_SHARD_MANIFEST_FILE: &str = "manifest.json";
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct RecordShardManifest {
-    schema_version: u32,
-    layout_version: String,
-    generation: u64,
-    /// The file for each shard, or `None` for a shard with no records.
-    files: Vec<Option<String>>,
-}
-
-fn record_shard_dir(store_paths: &StorePaths) -> Option<PathBuf> {
-    store_paths
-        .semantic_dir
-        .as_ref()
-        .map(|dir| dir.join(RECORD_SHARD_DIR))
-}
-
-fn record_shard_file_name(shard: usize, generation: u64) -> String {
-    format!("{shard:02}-{generation}.json")
-}
-
-fn read_record_shard_manifest(shard_dir: &Path) -> Result<Option<RecordShardManifest>> {
-    let manifest_path = shard_dir.join(RECORD_SHARD_MANIFEST_FILE);
-    let text = match fs::read_to_string(&manifest_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let manifest: RecordShardManifest = serde_json::from_str(&text)?;
-    anyhow::ensure!(
-        manifest.schema_version == STORE_SCHEMA_VERSION
-            && manifest.layout_version == STORE_LAYOUT_VERSION
-            && manifest.files.len() == RECORD_SHARD_COUNT
-            && manifest.files.iter().flatten().all(|name| {
-                Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
-                    && name != RECORD_SHARD_MANIFEST_FILE
-            }),
-        "unsupported record shard manifest at {}",
-        manifest_path.display()
-    );
-    Ok(Some(manifest))
-}
-
-/// FNV-1a, so a record keeps its shard across processes and platforms.
-fn record_shard(doc_id: &str) -> usize {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in doc_id.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    (hash % RECORD_SHARD_COUNT as u64) as usize
-}
-
-fn read_semantic_records(path: &Path) -> Result<PersistedSemanticRecords> {
-    // Parsing from memory is faster than parsing from a stream.
-    let persisted: PersistedSemanticRecords = serde_json::from_slice(&fs::read(path)?)?;
-    if persisted.schema_version != STORE_SCHEMA_VERSION {
-        anyhow::bail!(
-            "semantic record schema mismatch at {}: found {}, expected {}",
-            path.display(),
-            persisted.schema_version,
-            STORE_SCHEMA_VERSION
-        );
-    }
-    if persisted.layout_version != STORE_LAYOUT_VERSION {
-        anyhow::bail!(
-            "semantic record layout mismatch at {}: found {}, expected {}",
-            path.display(),
-            persisted.layout_version,
-            STORE_LAYOUT_VERSION
-        );
-    }
-    Ok(persisted)
-}
-
-/// Records and chunk lifecycle from a complete shard set, or `None` when the
-/// store has none yet.
-fn read_record_shards(
-    store_paths: &StorePaths,
-) -> Result<Option<(Vec<PersistedDocRecord>, Vec<ChunkLifecycleMeta>)>> {
-    let Some(shard_dir) = record_shard_dir(store_paths) else {
-        return Ok(None);
-    };
-    let Some(manifest) = read_record_shard_manifest(&shard_dir)? else {
-        return Ok(None);
-    };
-    // Shards are independent. Collecting keeps the manifest's order.
-    let shards = manifest
-        .files
-        .par_iter()
-        .flatten()
-        .map(|name| Ok(read_semantic_records(&shard_dir.join(name))?.records))
-        .collect::<Result<Vec<_>>>()?;
-    let records = shards.into_iter().flatten().collect();
-    let lifecycle = match chunk_lifecycle_path(store_paths) {
-        Some(path) if path.exists() => serde_json::from_str(&fs::read_to_string(path)?)?,
-        _ => Vec::new(),
-    };
-    Ok(Some((records, lifecycle)))
-}
-
-/// Every persisted record in a semantic directory, from its shard set or the
-/// legacy single file.
+/// Every record saved in a semantic directory. Only reads: a store that still
+/// has JSON files is not converted. Empty when nothing is saved.
 pub(crate) fn load_persisted_records(semantic_dir: &Path) -> Result<Vec<DocRecord>> {
-    let paths = StorePaths {
-        root: None,
-        semantic_dir: Some(semantic_dir.to_path_buf()),
-        lexical_dir: None,
-        metadata_path: None,
+    if let Some(json) = read_json_records(semantic_dir)? {
+        return Ok(json.records);
+    }
+    let Some(saved) = open_record_files(semantic_dir)? else {
+        return Ok(Vec::new());
     };
-    let records = match read_record_shards(&paths)? {
-        Some((records, _)) => records,
-        None => read_semantic_records(&semantic_dir.join(SEMANTIC_RECORDS_FILE))?.records,
-    };
-    Ok(records.into_iter().map(Into::into).collect())
+    Ok(Arc::unwrap_or_clone(saved.records)
+        .into_values()
+        .map(Arc::unwrap_or_clone)
+        .collect())
 }
 
 type SemanticState = (
@@ -908,23 +818,21 @@ type SemanticState = (
     HashMap<String, Arc<DocRecord>>,
     HashMap<String, ChunkLifecycleMeta>,
     Option<MemoryIndex>,
-    // Whether the records came from a shard set, so they match the files on
-    // disk and a checkpoint may rewrite only the shards that change.
-    bool,
+    // The records as they are on disk, so a checkpoint writes only changes.
+    Option<SavedRecords>,
 );
 
 pub(crate) fn load_semantic_state(
     store_paths: &StorePaths,
     layout: &MemoryIndexLayout,
 ) -> Result<SemanticState> {
-    let empty = || Ok((HashMap::new(), HashMap::new(), HashMap::new(), None, false));
-    let Some(records_path) = semantic_records_path(store_paths) else {
+    let empty = || Ok((HashMap::new(), HashMap::new(), HashMap::new(), None, None));
+    let Some(semantic_dir) = store_paths.semantic_dir.as_deref() else {
         return empty();
     };
-    let sharded = read_record_shards(store_paths)?;
-    if sharded.is_none() && !records_path.exists() {
+    let Some(saved) = open_record_files(semantic_dir)? else {
         return empty();
-    }
+    };
     let core_path = semantic_core_path(store_paths);
     if matches!(layout, MemoryIndexLayout::Single)
         && !core_path.as_ref().is_some_and(|p| p.exists())
@@ -932,21 +840,17 @@ pub(crate) fn load_semantic_state(
         return empty();
     }
 
-    let from_shards = sharded.is_some();
-    let (persisted_records, persisted_lifecycle) = match sharded {
-        Some(shards) => shards,
-        None => {
-            let persisted = read_semantic_records(&records_path)?;
-            (persisted.records, persisted.chunk_lifecycle)
-        }
+    let persisted_lifecycle: Vec<ChunkLifecycleMeta> = match chunk_lifecycle_path(store_paths) {
+        Some(path) if path.exists() => serde_json::from_str(&fs::read_to_string(path)?)?,
+        _ => Vec::new(),
     };
-    let restored_records = persisted_records
-        .into_iter()
-        .map(Into::into)
-        .collect::<Vec<DocRecord>>();
     let snapshot = match layout {
         MemoryIndexLayout::Single => Some(MemoryIndex::load_with_binary_core(
-            restored_records.clone(),
+            saved
+                .records
+                .values()
+                .map(|record| record.as_ref().clone())
+                .collect(),
             core_path
                 .as_ref()
                 .expect("single layout requires a core path"),
@@ -955,20 +859,19 @@ pub(crate) fn load_semantic_state(
         )?),
         MemoryIndexLayout::Segmented { .. } | MemoryIndexLayout::AdaptiveSegmented { .. } => None,
     };
-    let mut source_docs = HashMap::new();
-    let mut records = HashMap::new();
-    for record in restored_records {
-        source_docs.insert(record.doc_id.clone(), record.document.clone());
-        records.insert(record.doc_id.clone(), Arc::new(record));
-    }
+    let records = saved.records.as_ref().clone();
+    let source_docs = records
+        .iter()
+        .map(|(doc_id, record)| (doc_id.clone(), record.document.clone()))
+        .collect();
     let mut chunk_lifecycle = persisted_lifecycle
         .into_iter()
         .map(|meta| (meta.chunk_id.clone(), meta))
         .collect::<HashMap<_, _>>();
     if chunk_lifecycle.is_empty() {
         for record in records.values().map(AsRef::as_ref) {
-            for chunk in &record.section_chunks {
-                let chunk_id = chunk.chunk_id.clone();
+            for chunk in record.section_chunks() {
+                let chunk_id = chunk.chunk_id.to_string();
                 chunk_lifecycle.insert(
                     chunk_id.clone(),
                     ChunkLifecycleMeta {
@@ -984,156 +887,45 @@ pub(crate) fn load_semantic_state(
                 );
             }
         }
-    } else if let Some(chunk_lifecycle_path) = chunk_lifecycle_path(store_paths) {
-        if !chunk_lifecycle_path.exists() {
-            write_text_file_atomic(
-                &chunk_lifecycle_path,
-                &serde_json::to_string_pretty(
-                    &chunk_lifecycle.values().cloned().collect::<Vec<_>>(),
-                )?,
-            )?;
-        }
     }
-    Ok((source_docs, records, chunk_lifecycle, snapshot, from_shards))
+    Ok((source_docs, records, chunk_lifecycle, snapshot, Some(saved)))
 }
 
 pub(crate) struct PreparedSemanticState {
-    // Internal transport only; each shard on disk remains ordinary JSON.
-    // `None` is a shard left with no records, which gets no file.
-    shards: Vec<(usize, Option<Vec<u8>>)>,
-    /// Every shard is included, so the set can be marked complete and the
-    /// legacy single file retired.
-    complete: bool,
+    files: RecordFilePlan,
     lifecycle: String,
     core: Option<Vec<u8>>,
 }
 
-/// One shard's records as compressed JSON.
-fn encode_record_shard(mut records: Vec<&DocRecord>) -> Result<Vec<u8>> {
-    #[derive(serde::Serialize)]
-    struct RecordRef<'a> {
-        #[serde(flatten)]
-        record: &'a DocRecord,
-        // DocRecord skips this field in its public serialization. The existing
-        // persistent format includes it, so restore it without cloning it.
-        content: &'a str,
-    }
-    #[derive(serde::Serialize)]
-    struct RecordsRef<'a> {
-        schema_version: u32,
-        layout_version: &'a str,
-        records: Vec<RecordRef<'a>>,
-    }
-    records.sort_by(|a, b| a.doc_id.cmp(&b.doc_id));
-    let payload = RecordsRef {
-        schema_version: STORE_SCHEMA_VERSION,
-        layout_version: STORE_LAYOUT_VERSION,
-        records: records
-            .into_iter()
-            .map(|record| RecordRef {
-                record,
-                content: &record.content,
-            })
-            .collect(),
-    };
-    // Stream directly into the encoder: never materialize the uncompressed
-    // JSON in a second heap buffer while the immutable records live.
-    let encoder = zstd::stream::write::Encoder::new(Vec::new(), 1)?;
-    let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, encoder);
-    serde_json::to_writer(&mut buffered, &payload)?;
-    let encoder = buffered.into_inner().map_err(|error| error.into_error())?;
-    Ok(encoder.finish()?)
-}
-
-/// Serialize a matching generation without touching the filesystem.
+/// Collect a matching generation without touching the filesystem. Records
+/// never change once they are built, so holding them is enough.
 ///
-/// `persisted` is the record map whose shards are already on disk. Only
-/// shards holding an added, changed or removed record are serialized; with
-/// no map, every shard is.
+/// `saved` is what is on disk already, see [`plan_record_files`].
 pub(crate) fn prepare_semantic_state(
     snapshot: Option<&MemoryIndex>,
-    records_map: &HashMap<String, Arc<DocRecord>>,
+    records: &Arc<HashMap<String, Arc<DocRecord>>>,
     chunk_lifecycle_map: &HashMap<String, ChunkLifecycleMeta>,
-    persisted: Option<&HashMap<String, Arc<DocRecord>>>,
+    saved: Option<&SavedRecords>,
 ) -> Result<PreparedSemanticState> {
-    let mut changed = vec![persisted.is_none(); RECORD_SHARD_COUNT];
-    if let Some(persisted) = persisted {
-        for (doc_id, record) in records_map {
-            if !persisted
-                .get(doc_id)
-                .is_some_and(|previous| Arc::ptr_eq(previous, record))
-            {
-                changed[record_shard(doc_id)] = true;
-            }
-        }
-        for doc_id in persisted.keys() {
-            if !records_map.contains_key(doc_id) {
-                changed[record_shard(doc_id)] = true;
-            }
-        }
-    }
-    let mut grouped = vec![Vec::new(); RECORD_SHARD_COUNT];
-    for (doc_id, record) in records_map {
-        let shard = record_shard(doc_id);
-        if changed[shard] {
-            grouped[shard].push(record.as_ref());
-        }
-    }
-    let shards = grouped
-        .into_iter()
-        .enumerate()
-        .filter(|(shard, _)| changed[*shard])
-        .map(|(shard, records)| {
-            let bytes = (!records.is_empty())
-                .then(|| encode_record_shard(records))
-                .transpose()?;
-            Ok((shard, bytes))
-        })
-        .collect::<Result<Vec<_>>>()?;
     let mut lifecycle = chunk_lifecycle_map.values().collect::<Vec<_>>();
     lifecycle.sort_by(|a, b| a.chunk_id.cmp(&b.chunk_id));
     Ok(PreparedSemanticState {
-        shards,
-        complete: persisted.is_none(),
+        files: plan_record_files(records, saved),
         lifecycle: serde_json::to_string(&lifecycle)?,
         core: snapshot.map(MemoryIndex::to_bytes).transpose()?,
     })
 }
 
+/// Write what [`prepare_semantic_state`] collected. Returns what is on disk
+/// afterwards, or `None` for a store that is only in memory.
 pub(crate) fn persist_prepared_semantic_state(
     paths: &StorePaths,
     prepared: &PreparedSemanticState,
-) -> Result<()> {
+) -> Result<Option<SavedRecords>> {
     let Some(semantic_dir) = paths.semantic_dir.as_ref() else {
-        return Ok(());
+        return Ok(None);
     };
-    let shard_dir = record_shard_dir(paths).expect("shard dir");
-    fs::create_dir_all(&shard_dir)?;
-    let previous = read_record_shard_manifest(&shard_dir)?;
-    anyhow::ensure!(
-        prepared.complete || previous.is_some(),
-        "partial checkpoint without a record shard manifest at {}",
-        shard_dir.display()
-    );
-    let generation = previous.as_ref().map_or(0, |manifest| manifest.generation) + 1;
-    let mut files = match previous {
-        Some(manifest) if !prepared.complete => manifest.files,
-        _ => vec![None; RECORD_SHARD_COUNT],
-    };
-    for (shard, bytes) in &prepared.shards {
-        files[*shard] = match bytes {
-            Some(bytes) => {
-                let name = record_shard_file_name(*shard, generation);
-                write_file_atomic_with(&shard_dir.join(&name), false, |file| {
-                    let mut decoder = zstd::stream::read::Decoder::new(bytes.as_slice())?;
-                    std::io::copy(&mut decoder, file)?;
-                    Ok(())
-                })?;
-                Some(name)
-            }
-            None => None,
-        };
-    }
+    let written = write_record_files(semantic_dir, &prepared.files)?;
     write_text_file_atomic(
         &chunk_lifecycle_path(paths).expect("lifecycle path"),
         &prepared.lifecycle,
@@ -1141,60 +933,20 @@ pub(crate) fn persist_prepared_semantic_state(
     if let Some(core) = &prepared.core {
         write_bytes_file_atomic(&semantic_core_path(paths).expect("core path"), core)?;
     }
-    let manifest = RecordShardManifest {
-        schema_version: STORE_SCHEMA_VERSION,
-        layout_version: STORE_LAYOUT_VERSION.to_string(),
-        generation,
-        files,
-    };
-    write_text_file_atomic(
-        &shard_dir.join(RECORD_SHARD_MANIFEST_FILE),
-        &serde_json::to_string(&manifest)?,
-    )?;
-    // Shards the manifest no longer names, including any left by a checkpoint
-    // that stopped before its manifest was written.
-    let referenced = manifest
-        .files
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .collect::<std::collections::HashSet<_>>();
-    for entry in fs::read_dir(&shard_dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.ends_with(".json")
-            && name != RECORD_SHARD_MANIFEST_FILE
-            && !referenced.contains(name)
-        {
-            match fs::remove_file(entry.path()) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-    if prepared.complete {
-        match fs::remove_file(semantic_dir.join(SEMANTIC_RECORDS_FILE)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
+    written.commit().map(Some)
 }
 
 pub(crate) fn persist_semantic_state(
     paths: &StorePaths,
     snapshot: Option<&MemoryIndex>,
-    records: &HashMap<String, Arc<DocRecord>>,
+    records: &Arc<HashMap<String, Arc<DocRecord>>>,
     lifecycle: &HashMap<String, ChunkLifecycleMeta>,
-    persisted: Option<&HashMap<String, Arc<DocRecord>>>,
-) -> Result<()> {
+    saved: Option<&SavedRecords>,
+) -> Result<Option<SavedRecords>> {
     if paths.semantic_dir.is_none() {
-        return Ok(());
+        return Ok(None);
     }
-    let prepared = prepare_semantic_state(snapshot, records, lifecycle, persisted)?;
+    let prepared = prepare_semantic_state(snapshot, records, lifecycle, saved)?;
     persist_prepared_semantic_state(paths, &prepared)
 }
 
@@ -1338,87 +1090,47 @@ fn write_file_atomic_with(
 }
 
 #[cfg(test)]
-mod checkpoint_buffer_tests {
+mod record_checkpoint_tests {
+    use super::super::json_records::upgrade_json_store;
+    use super::super::record_files::record_file_dir;
     use super::*;
 
-    /// Allocation regression: retained checkpoint bytes must compress repeated
-    /// captured text. Round-trip assertions cover the unchanged on-disk format.
-    #[test]
-    fn prepared_checkpoint_does_not_retain_another_full_json_copy() {
-        let content = "quoted \" text\n café ☃ ".repeat(200_000);
-        let record: DocRecord = serde_json::from_value(serde_json::json!({
-            "doc_id":"large", "source":"test://large", "content":content,
-            "timestamp":null, "doc_length":content.len(), "author_agent":null,
-            "group_id":null, "probable_topic":null, "doc_type_guess":null,
-            "headings":[], "key_entities":[], "important_terms":[],
-            "section_chunks":[], "embedding":null, "top_claims":[],
-            "provenance":{"source":"test://large", "timestamp":null,
-                "ner_provider":"heuristic", "term_ranker":"yake", "index_version":"test"}
-        }))
-        .unwrap();
-        let records = HashMap::from([("large".to_string(), Arc::new(record))]);
-        let mut prepared = prepare_semantic_state(None, &records, &HashMap::new(), None).unwrap();
-        let retained = prepared
-            .shards
-            .iter()
-            .flat_map(|(_, bytes)| bytes.as_ref().map(Vec::len))
-            .sum::<usize>();
-        assert!(
-            retained < content.len() / 10,
-            "checkpoint retained {retained} bytes for {} bytes of repeated source text",
-            content.len()
-        );
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("mb-checkpoint-buffer-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let paths = StorePaths {
-            root: Some(root.clone()),
-            semantic_dir: Some(root.clone()),
-            lexical_dir: None,
-            metadata_path: None,
+    type Records = Arc<HashMap<String, Arc<DocRecord>>>;
+
+    fn records(count: usize, content: &str) -> Records {
+        let record = |i| {
+            let doc_id = format!("doc-{i}");
+            let record = record(&doc_id, content);
+            (doc_id, record)
         };
-        persist_prepared_semantic_state(&paths, &prepared).unwrap();
-        let shard_dir = record_shard_dir(&paths).unwrap();
-        let manifest = read_record_shard_manifest(&shard_dir).unwrap().unwrap();
-        assert_eq!(
-            manifest.files.iter().flatten().count(),
-            1,
-            "a shard with no records got a file"
-        );
-        let shard_path = shard_dir.join(manifest.files[record_shard("large")].as_ref().unwrap());
-        let payload: serde_json::Value =
-            serde_json::from_reader(fs::File::open(&shard_path).unwrap()).unwrap();
-        assert_eq!(
-            payload["records"][0]["content"].as_str(),
-            Some(content.as_str())
-        );
-        assert_eq!(payload["schema_version"], STORE_SCHEMA_VERSION);
-        assert_eq!(payload["layout_version"], STORE_LAYOUT_VERSION);
-        assert_eq!(
-            fs::read_to_string(chunk_lifecycle_path(&paths).unwrap()).unwrap(),
-            "[]"
-        );
-        let prior = fs::read(&shard_path).unwrap();
-        let (_, bytes) = prepared
-            .shards
-            .iter_mut()
-            .find(|(shard, _)| *shard == record_shard("large"))
-            .unwrap();
-        bytes.as_mut().unwrap().truncate(8);
-        assert!(persist_prepared_semantic_state(&paths, &prepared).is_err());
-        assert_eq!(
-            fs::read(&shard_path).unwrap(),
-            prior,
-            "failed streaming write replaced a valid checkpoint"
-        );
-        assert_eq!(
-            fs::read_dir(&shard_dir).unwrap().count(),
-            2,
-            "failed streaming write left a temporary output file"
-        );
-        fs::remove_dir_all(root).unwrap();
+        Arc::new((0..count).map(record).collect())
+    }
+
+    fn save(paths: &StorePaths, records: &Records, saved: Option<&SavedRecords>) -> SavedRecords {
+        persist_semantic_state(paths, None, records, &HashMap::new(), saved)
+            .unwrap()
+            .unwrap()
+    }
+
+    fn files_on_disk(paths: &StorePaths) -> Vec<String> {
+        let dir = record_file_dir(paths.semantic_dir.as_deref().unwrap());
+        let mut names = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "manifest.json")
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    fn names(saved: &SavedRecords) -> Vec<String> {
+        let mut names = saved
+            .files
+            .iter()
+            .map(|file| file.name.clone())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
     }
 
     fn record(doc_id: &str, content: &str) -> Arc<DocRecord> {
@@ -1451,8 +1163,8 @@ mod checkpoint_buffer_tests {
         }
     }
 
-    fn loaded_contents(paths: &StorePaths) -> (HashMap<String, String>, bool) {
-        let (_, records, _, _, from_shards) = load_semantic_state(
+    fn loaded_contents(paths: &StorePaths) -> (HashMap<String, String>, SavedRecords) {
+        let (_, records, _, _, saved) = load_semantic_state(
             paths,
             &MemoryIndexLayout::Segmented {
                 query_top_n: 4,
@@ -1464,163 +1176,264 @@ mod checkpoint_buffer_tests {
             .into_iter()
             .map(|(doc_id, record)| (doc_id, record.content.to_string()))
             .collect();
-        (contents, from_shards)
+        (contents, saved.expect("record files"))
+    }
+
+    /// Large enough that a few hundred records fill several files.
+    fn long(word: &str) -> String {
+        word.repeat(200_000 / word.len())
     }
 
     #[test]
-    fn checkpoint_rewrites_only_the_shards_that_changed() {
-        let paths = temp_paths("checkpoint-shards");
-        let persisted = (0..200)
-            .map(|i| (format!("doc-{i}"), record(&format!("doc-{i}"), "first")))
-            .collect::<HashMap<_, _>>();
-        persist_semantic_state(&paths, None, &persisted, &HashMap::new(), None).unwrap();
+    fn a_checkpoint_keeps_the_files_without_changes() {
+        let paths = temp_paths("checkpoint-files");
+        let first = records(200, &long("first "));
+        let saved = save(&paths, &first, None);
+        assert!(saved.files.len() > 3);
 
-        let mut records = persisted.clone();
-        records.insert("doc-7".into(), record("doc-7", "second"));
-        records.remove("doc-42");
-        records.insert("doc-new".into(), record("doc-new", "added"));
-        let prepared =
-            prepare_semantic_state(None, &records, &HashMap::new(), Some(&persisted)).unwrap();
-
-        let mut written = prepared
-            .shards
+        // Loading gives new values, so continue from what a restart sees.
+        let (_, saved) = loaded_contents(&paths);
+        let mut changed = saved.records.as_ref().clone();
+        changed.insert("doc-7".into(), record("doc-7", "second"));
+        changed.remove("doc-42");
+        changed.insert("doc-new".into(), record("doc-new", "added"));
+        let touched = |file: &crate::pipeline::record_files::SavedFile| {
+            file.doc_ids
+                .iter()
+                .any(|doc_id| *doc_id == "doc-7" || *doc_id == "doc-42")
+        };
+        let untouched = saved
+            .files
             .iter()
-            .map(|(shard, _)| *shard)
+            .filter(|file| !touched(file) && file.record_bytes > 4 * 1024 * 1024)
+            .map(|file| file.name.clone())
             .collect::<Vec<_>>();
-        written.sort();
-        let mut expected = vec![
-            record_shard("doc-7"),
-            record_shard("doc-42"),
-            record_shard("doc-new"),
-        ];
-        expected.sort();
-        expected.dedup();
-        assert_eq!(written, expected, "checkpoint rewrote unchanged shards");
-        assert!(!prepared.complete);
+        assert!(!untouched.is_empty());
+        let after = save(&paths, &Arc::new(changed), Some(&saved));
+        for name in &untouched {
+            assert!(names(&after).contains(name), "{name} was written again");
+        }
+        for file in saved.files.iter().filter(|file| touched(file)) {
+            assert!(!names(&after).contains(&file.name));
+        }
+        assert_eq!(files_on_disk(&paths), names(&after));
 
-        persist_prepared_semantic_state(&paths, &prepared).unwrap();
-        let (contents, from_shards) = loaded_contents(&paths);
-        assert!(from_shards);
+        let (contents, _) = loaded_contents(&paths);
         assert_eq!(contents.len(), 200);
         assert_eq!(contents["doc-7"], "second");
         assert_eq!(contents["doc-new"], "added");
         assert!(!contents.contains_key("doc-42"));
+        // Records read from a file that was deleted meanwhile stay readable.
+        assert_eq!(saved.records["doc-42"].content, long("first "));
         fs::remove_dir_all(paths.root.unwrap()).unwrap();
     }
 
-    /// A checkpoint that stops after writing some of its shards must leave the
-    /// previous checkpoint whole, not a mix of new and old shards.
+    #[test]
+    fn many_small_checkpoints_leave_few_files() {
+        let paths = temp_paths("checkpoint-small");
+        let mut current = HashMap::new();
+        let mut saved = None;
+        for i in 0..200 {
+            let doc_id = format!("doc-{i}");
+            current.insert(doc_id.clone(), record(&doc_id, "small"));
+            saved = Some(save(&paths, &Arc::new(current.clone()), saved.as_ref()));
+        }
+        assert!(files_on_disk(&paths).len() <= 10, "{:?}", files_on_disk(&paths));
+        assert_eq!(loaded_contents(&paths).0.len(), 200);
+
+        // Removing everything leaves no files.
+        save(&paths, &Arc::default(), saved.as_ref());
+        assert!(files_on_disk(&paths).is_empty());
+        assert!(loaded_contents(&paths).0.is_empty());
+        fs::remove_dir_all(paths.root.unwrap()).unwrap();
+    }
+
+    /// A checkpoint that stops after writing some of its files must leave the
+    /// previous checkpoint whole, not a mix of new and old files.
     #[test]
     fn checkpoint_stopped_partway_keeps_the_previous_records() {
         let paths = temp_paths("checkpoint-partial");
-        let persisted = (0..200)
-            .map(|i| (format!("doc-{i}"), record(&format!("doc-{i}"), "first")))
-            .collect::<HashMap<_, _>>();
-        persist_semantic_state(&paths, None, &persisted, &HashMap::new(), None).unwrap();
-
-        let records = persisted
-            .keys()
-            .map(|doc_id| (doc_id.clone(), record(doc_id, "second")))
-            .collect::<HashMap<_, _>>();
-        let mut prepared =
-            prepare_semantic_state(None, &records, &HashMap::new(), Some(&persisted)).unwrap();
-        assert!(prepared.shards.len() > 1);
-        // The last shard fails to write, after the others are on disk.
-        let (_, bytes) = prepared.shards.last_mut().unwrap();
-        bytes.as_mut().unwrap().truncate(8);
-        assert!(persist_prepared_semantic_state(&paths, &prepared).is_err());
-
-        let (contents, from_shards) = loaded_contents(&paths);
-        assert!(from_shards);
+        let saved = save(&paths, &records(200, &long("first ")), None);
+        let second = records(200, &long("second "));
+        // One new file cannot be written, while the others can.
+        let blocked =
+            record_file_dir(paths.semantic_dir.as_deref().unwrap()).join("2-1.records");
+        fs::create_dir(&blocked).unwrap();
+        let stopped =
+            persist_semantic_state(&paths, None, &second, &HashMap::new(), Some(&saved));
+        assert!(stopped.is_err());
+        assert!(files_on_disk(&paths).len() > saved.files.len() + 1);
+        let (contents, _) = loaded_contents(&paths);
         assert_eq!(contents.len(), 200);
-        assert!(
-            contents.values().all(|content| content == "first"),
-            "a stopped checkpoint mixed new shards into the previous one"
-        );
+        assert!(contents.values().all(|content| *content == long("first ")));
 
         // The next checkpoint completes and removes what the stopped one left.
-        let prepared =
-            prepare_semantic_state(None, &records, &HashMap::new(), Some(&persisted)).unwrap();
-        persist_prepared_semantic_state(&paths, &prepared).unwrap();
+        fs::remove_dir(&blocked).unwrap();
+        let saved = save(&paths, &second, Some(&saved));
         let (contents, _) = loaded_contents(&paths);
-        assert!(contents.values().all(|content| content == "second"));
-        let shard_dir = record_shard_dir(&paths).unwrap();
-        let manifest = read_record_shard_manifest(&shard_dir).unwrap().unwrap();
-        assert_eq!(
-            fs::read_dir(&shard_dir).unwrap().count(),
-            manifest.files.iter().flatten().count() + 1,
-            "unreferenced shard files were left behind"
-        );
+        assert!(contents.values().all(|content| *content == long("second ")));
+        assert_eq!(files_on_disk(&paths), names(&saved));
         fs::remove_dir_all(paths.root.unwrap()).unwrap();
     }
 
     #[test]
-    fn one_damaged_shard_fails_the_load_instead_of_dropping_its_records() {
-        let paths = temp_paths("damaged-shard");
-        let records = (0..200)
-            .map(|i| (format!("doc-{i}"), record(&format!("doc-{i}"), "kept")))
-            .collect::<HashMap<_, _>>();
-        persist_semantic_state(&paths, None, &records, &HashMap::new(), None).unwrap();
+    fn a_damaged_file_fails_the_load_instead_of_dropping_its_records() {
+        let paths = temp_paths("damaged-file");
+        let saved = save(&paths, &records(200, "kept"), None);
         assert_eq!(loaded_contents(&paths).0.len(), 200);
+        let semantic_dir = paths.semantic_dir.as_deref().unwrap();
+        let path = record_file_dir(semantic_dir).join(&saved.files[0].name);
+        let whole = fs::read(&path).unwrap();
 
-        let shard_dir = record_shard_dir(&paths).unwrap();
-        let manifest = read_record_shard_manifest(&shard_dir).unwrap().unwrap();
-        let name = manifest.files.iter().flatten().last().unwrap();
-        let bytes = fs::read(shard_dir.join(name)).unwrap();
-        fs::write(shard_dir.join(name), &bytes[..bytes.len() / 2]).unwrap();
-        assert!(read_record_shards(&paths).is_err());
+        let error = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            format!("{:#}", open_record_files(semantic_dir).unwrap_err())
+        };
+        assert!(error(&whole[..whole.len() / 2]).contains("not a complete record file"));
+        assert!(error(b"").contains("not a complete record file"));
+        // One changed bit anywhere is noticed.
+        for at in [8, whole.len() / 3, whole.len() / 2, whole.len() - 25] {
+            let mut bytes = whole.clone();
+            bytes[at] ^= 1;
+            assert!(error(&bytes).contains(&saved.files[0].name), "byte {at}");
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(open_record_files(semantic_dir).is_err());
+        fs::write(&path, &whole).unwrap();
+        assert_eq!(loaded_contents(&paths).0.len(), 200);
+        fs::remove_dir_all(paths.root.unwrap()).unwrap();
+    }
+
+    fn json_records(records: &[&Arc<DocRecord>]) -> String {
+        serde_json::json!({
+            "schema_version": STORE_SCHEMA_VERSION,
+            "layout_version": JSON_LAYOUT_VERSION,
+            "records": records.iter().map(|record| {
+                serde_json::to_value(crate::pipeline::PersistedDocRecord::from(
+                    record.as_ref().clone(),
+                ))
+                .unwrap()
+            }).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    /// The layout version 0.7.0 to 0.13.0 wrote.
+    fn write_json_shards(paths: &StorePaths, records: &Records) {
+        let dir = paths.semantic_dir.as_ref().unwrap().join("records-shards");
+        fs::create_dir_all(&dir).unwrap();
+        let all = records.values().collect::<Vec<_>>();
+        let (left, right) = all.split_at(all.len() / 2);
+        fs::write(dir.join("00-1.json"), json_records(left)).unwrap();
+        fs::write(dir.join("01-1.json"), json_records(right)).unwrap();
+        let mut files = vec![None; 64];
+        files[0] = Some("00-1.json");
+        files[1] = Some("01-1.json");
+        let manifest = serde_json::json!({
+            "schema_version": STORE_SCHEMA_VERSION,
+            "layout_version": JSON_LAYOUT_VERSION,
+            "generation": 1,
+            "files": files,
+        });
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    }
+
+    fn with_metadata(mut paths: StorePaths) -> StorePaths {
+        let path = paths.root.as_ref().unwrap().join("metadata.json");
+        let mut metadata = current_store_metadata(&PipelineOptions::default());
+        metadata.layout_version = JSON_LAYOUT_VERSION.into();
+        fs::write(&path, serde_json::to_string(&metadata).unwrap()).unwrap();
+        paths.metadata_path = Some(path);
+        paths
+    }
+
+    fn layout(path: &Path) -> String {
+        load_store_metadata(path).unwrap().unwrap().layout_version
+    }
+
+    #[test]
+    fn a_json_store_is_converted_once_and_kept_as_a_backup() {
+        let options = PipelineOptions::default();
+        for single_file in [false, true] {
+            let paths = with_metadata(temp_paths(&format!("json-store-{single_file}")));
+            let dir = paths.semantic_dir.clone().unwrap();
+            let old = records(20, "Le café 東京");
+            let moved = if single_file {
+                let all = old.values().collect::<Vec<_>>();
+                fs::write(dir.join("records.json"), json_records(&all)).unwrap();
+                "records.json"
+            } else {
+                write_json_shards(&paths, &old);
+                "records-shards"
+            };
+            // Looking at a store does not convert it.
+            assert_eq!(load_persisted_records(&dir).unwrap().len(), 20);
+            assert!(dir.join(moved).exists());
+
+            upgrade_json_store(&paths, &options).unwrap();
+            assert!(!dir.join(moved).exists());
+            assert_eq!(layout(paths.metadata_path.as_ref().unwrap()), STORE_LAYOUT_VERSION);
+            let (contents, _) = loaded_contents(&paths);
+            assert_eq!(contents.len(), 20);
+            assert!(contents.values().all(|content| content == "Le café 東京"));
+
+            // A second start has nothing to do.
+            let files = files_on_disk(&paths);
+            upgrade_json_store(&paths, &options).unwrap();
+            assert_eq!(files_on_disk(&paths), files);
+
+            // The backup is a store an older version can read.
+            let backup = dir.join("json-backup");
+            assert_eq!(layout(&backup.join("metadata.json")), JSON_LAYOUT_VERSION);
+            assert_eq!(
+                read_json_records(&backup).unwrap().unwrap().records.len(),
+                20
+            );
+            fs::remove_dir_all(paths.root.unwrap()).unwrap();
+        }
+    }
+
+    /// Until the JSON is moved it is the truth, whatever is there already.
+    #[test]
+    fn a_conversion_that_stopped_partway_is_done_again() {
+        let paths = with_metadata(temp_paths("json-stopped"));
+        save(&paths, &records(5, "from a stopped conversion"), None);
+        write_json_shards(&paths, &records(20, "json"));
+        upgrade_json_store(&paths, &PipelineOptions::default()).unwrap();
+        let (contents, saved) = loaded_contents(&paths);
+        assert_eq!(contents.len(), 20);
+        assert!(contents.values().all(|content| content == "json"));
+        assert_eq!(files_on_disk(&paths), names(&saved));
         fs::remove_dir_all(paths.root.unwrap()).unwrap();
     }
 
     #[test]
-    fn first_checkpoint_moves_a_legacy_records_file_into_shards() {
-        let paths = temp_paths("checkpoint-legacy");
-        let records = (0..20)
-            .map(|i| (format!("doc-{i}"), record(&format!("doc-{i}"), "legacy")))
-            .collect::<HashMap<_, _>>();
-        let legacy = serde_json::json!({
-            "schema_version": STORE_SCHEMA_VERSION,
-            "layout_version": STORE_LAYOUT_VERSION,
-            "records": records.values().map(|record| {
-                let mut value = serde_json::to_value(record.as_ref()).unwrap();
-                value["content"] = serde_json::Value::String(record.content.to_string());
-                value
-            }).collect::<Vec<_>>(),
-        });
-        let legacy_path = semantic_records_path(&paths).unwrap();
-        fs::write(&legacy_path, legacy.to_string()).unwrap();
-
-        let (contents, from_shards) = loaded_contents(&paths);
-        assert!(!from_shards, "a legacy file is not a shard set");
-        assert_eq!(contents.len(), 20);
-
-        persist_semantic_state(&paths, None, &records, &HashMap::new(), None).unwrap();
-        assert!(!legacy_path.exists(), "the legacy file outlived its shards");
-        let (contents, from_shards) = loaded_contents(&paths);
-        assert!(from_shards);
-        assert_eq!(contents.len(), 20);
-        assert!(contents.values().all(|content| content == "legacy"));
+    fn a_damaged_json_store_is_left_as_it_is() {
+        let paths = with_metadata(temp_paths("json-damaged"));
+        write_json_shards(&paths, &records(20, "json"));
+        let dir = paths.semantic_dir.clone().unwrap();
+        fs::write(dir.join("records-shards/01-1.json"), "{").unwrap();
+        assert!(upgrade_json_store(&paths, &PipelineOptions::default()).is_err());
+        assert!(dir.join("records-shards/manifest.json").exists());
+        assert!(!dir.join("json-backup").exists());
+        assert_eq!(layout(paths.metadata_path.as_ref().unwrap()), JSON_LAYOUT_VERSION);
         fs::remove_dir_all(paths.root.unwrap()).unwrap();
     }
 }
 
-/// Every persisted record as JSON, from the shard set or the legacy file.
+/// Every persisted record as JSON, text included.
 #[cfg(test)]
 pub(crate) fn persisted_record_values(semantic_dir: &Path) -> Vec<serde_json::Value> {
-    let read = |path: &Path| -> serde_json::Value {
-        serde_json::from_reader(fs::File::open(path).unwrap()).unwrap()
-    };
-    let shard_dir = semantic_dir.join(RECORD_SHARD_DIR);
-    let mut records = Vec::new();
-    if let Some(manifest) = read_record_shard_manifest(&shard_dir).unwrap() {
-        for name in manifest.files.iter().flatten() {
-            let payload = read(&shard_dir.join(name));
-            records.extend(payload["records"].as_array().unwrap().iter().cloned());
-        }
-    } else {
-        let payload = read(&semantic_dir.join(SEMANTIC_RECORDS_FILE));
-        records.extend(payload["records"].as_array().unwrap().iter().cloned());
-    }
+    let mut records = load_persisted_records(semantic_dir)
+        .unwrap()
+        .into_iter()
+        .map(|record| {
+            let record = crate::pipeline::PersistedDocRecord::from(record);
+            // Through text, which is how JSON rounds the scores.
+            serde_json::from_str::<serde_json::Value>(&serde_json::to_string(&record).unwrap())
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
     records.sort_by(|a, b| a["doc_id"].as_str().cmp(&b["doc_id"].as_str()));
     records
 }

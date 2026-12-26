@@ -126,32 +126,7 @@ local distinctiveness had a 15 ms warm-search median; gated coverage-local
 took about 700 ms. That gated strategy is distinct from the coverage-local
 default. Other routing values remain selectable for controlled comparisons.
 
-Before the single-writer consolidation, on 2026-10-11 a release server
-opened the existing 13,974-document workspace
-in 5.53 s and returned the first Codex MCP search in 177 ms (5 results); total
-process start to first results was 5.71 s. This is a cold process with the
-persistent index caches already populated. The provider MCP latency harness
-then ran 20 requests per concurrency after three warm-ups. At concurrency 1,
-median/p99 was 101.85/103.89 ms (9.84 requests/s); at concurrency 10,
-median/p99 was 239.86/333.70 ms (37.16 requests/s). These measurements include
-session handling and response serialization. The resident write-visibility
-checks also passed: provider and hook writes were searchable through the
-published view after their write routes completed. Raw route results are in
-the [provider MCP latency report](https://github.com/RooAGI/Membrick/blob/main/comparison/results/provider-mcp-latency-refactor-2026-10-11.json).
-
-The release query harness seeded 13,974 synthetic workspace records in 14
-session groups, then ran 100 requests after 10 warm-ups. `/search` measured
-478.63 requests/s at concurrency 1 (p50 2.054 ms, p99 2.457 ms) and 1,134.28
-requests/s at concurrency 10 (p50 8.554 ms, p99 18.182 ms). The separate
-write harness used the same seed size and two 3-second repetitions. For
-single-record `/add/batch`, median accepted/published throughput was
-126.97/71.67 records/s with 3.474 ms p50 latency. For 128-record batches,
-throughput was 10,899.67/3,351.03 records/s with 3.987 ms p50 latency. Each
-cell's final written record was searchable after flush. These synthetic
-harnesses test the workspace `/search` and `/add/batch` paths; the provider MCP
-latency harness above measures its route separately. Reports:
-[query](https://github.com/RooAGI/Membrick/blob/main/comparison/results/throughput-query-refactor-2026-10-11.json),
-[writes](https://github.com/RooAGI/Membrick/blob/main/comparison/results/throughput-write-only-refactor-2026-10-11.json).
+For measured speed, see [HTTP server benchmarks](http-server-benchmarks.md).
 
 By default the server binds to loopback, such as `127.0.0.1:8080` or
 `[::1]:8080`. To bind another network interface, set
@@ -357,7 +332,7 @@ through that owner; do not run multiple server processes against the same
 workspace. The resident serializes mutations and publishes immutable search
 snapshots, allowing searches to continue on the last published generation
 while updates are applied. See [Index concurrency](index-concurrency.md) for
-the ownership and publication model, and [HTTP server benchmarks](http-server-benchmarks.md#single-writer-consolidation-verification-2026-10-11)
+the ownership and publication model, and [Server speed history](throughput-history.md#single-writer-consolidation-verification-2026-10-11)
 for the dated correctness checks and paired measurements.
 
 Codex, Claude Code, Gemini, Agy, Muse, OpenClaw, and Hermes MCP memory tools

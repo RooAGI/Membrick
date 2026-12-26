@@ -320,6 +320,7 @@ impl Identity {
             identity: None,
             tenant_id: None,
             telemetry: OperationalTelemetry::new(),
+            search_history: Arc::clone(&state.search_history),
             project_root: root,
             workspace_index_root: runtime.workspace_index_root.clone(),
             workspace_watcher: None,

@@ -47,3 +47,19 @@ jobs:
 
       - name: Check no-default-features compiles
         run: cargo check --no-default-features --lib
+
+  # Windows does not let a program delete or replace a file that is mapped, so
+  # the code that stores and reads memories has to be tested there too.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Compile the server and command line
+        run: cargo build --bins --features agent-integrations
+
+      - name: Test storage, index and search
+        run: >-
+          cargo test --lib --features agent-integrations --
+          index:: segments:: pipeline:: memory_api:: mapped_file:: memory_search_history::

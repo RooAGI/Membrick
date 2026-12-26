@@ -567,13 +567,15 @@ impl MemoryService {
 
     pub(crate) fn review_memory_search_record(
         &self,
+        history: &crate::memory_search_history::MemorySearchHistory,
         project_root: &Path,
         search_id: &str,
         user_id: &str,
     ) -> anyhow::Result<SearchReviewResponse> {
         anyhow::ensure!(!search_id.trim().is_empty(), "search_id must not be blank");
         anyhow::ensure!(!user_id.trim().is_empty(), "user_id must not be blank");
-        let record = crate::memory_search_history::read_search(project_root, search_id)?
+        let record = history
+            .read(project_root, search_id)?
             .ok_or_else(|| anyhow::anyhow!("search record not found"))?;
         anyhow::ensure!(
             record.user_id == user_id,

@@ -391,7 +391,7 @@ fn aggregate_text(doc: &crate::index::DocRecord) -> String {
     let mut parts = vec![doc.headings.join(" ")];
     parts.push(doc.probable_topic.clone().unwrap_or_default());
     parts.push(doc.doc_type_guess.clone().unwrap_or_default());
-    parts.push(doc.temporal_terms.join(" "));
+    parts.push(doc.temporal_terms().collect::<Vec<_>>().join(" "));
     parts.push(doc.content.to_string());
     parts.join("\n")
 }

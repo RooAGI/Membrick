@@ -498,15 +498,37 @@ Persistent stores now use `.membrick/semantic/` for semantic state.
 
 Current files:
 
-- `records-shards/`
-  - persisted semantic document records, split into 64 files by a hash of
-    the doc id, so a checkpoint rewrites only the files that hold a changed
-    record
-  - `manifest.json` names the file for each shard. A checkpoint writes its
-    changed shards under new names and replaces the manifest last, so a
-    checkpoint that stops partway leaves the previous one whole
-  - a store with the older single `records.json` still loads it, and its
-    next checkpoint moves the records into shards and removes the file
+- `record-files/`
+  - the saved records, many per file, in the FlatBuffers format described in
+    `schemas/record_format.fbs`. Files are the same on every system
+  - a start checks every file once (checksum, structure and text). After that
+    the text and derived lists are read in place from the memory-mapped file,
+    so the system can drop them from memory and load them again when needed.
+    A damaged file fails the start with an error that names it
+  - a file never changes after it is written. A checkpoint writes new and
+    changed records to new files, replaces the files that held a changed or
+    removed record, and merges small files. `manifest.json` names the files in
+    use and is replaced last, so a checkpoint that stops partway leaves the
+    previous one whole
+  - `membrick inspect-index <PATH> --view records` and `--view source-documents`
+    print the records as JSON
+- `../segment-lexical/<segment>/search-<fingerprint>.tables`
+  - what a search looks up in one segment, packed into one FlatBuffers block
+    described in `schemas/search_tables.fbs`. A start maps it, so segments that
+    no longer change take little memory. A segment that changes keeps its block
+    in memory until the next start, and a checkpoint saves it
+  - the fingerprint covers the segment's records and how this version reads
+    them. A file that is missing, damaged or no longer fits is made again from
+    the records
+- `json-backup/`
+  - only in stores that an older version wrote with JSON records
+    (`records-shards/`, or a single `records.json`). The first start converts
+    the store once and moves the JSON files here. Membrick never deletes this
+    folder; remove it when you no longer need to go back
+  - an older version refuses the converted store. To go back, stop Membrick,
+    move `chunk_lifecycle.json` and the records from this folder to
+    `semantic/`, and move its `metadata.json` to the folder above. Memories
+    added after the conversion are not in the backup
 - `core.bin`
   - binary semantic core used to rebuild the semantic `MemoryIndex`
 

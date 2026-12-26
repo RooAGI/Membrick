@@ -1,4 +1,4 @@
-use crate::index::{Claim, ClaimEvidence, ClaimStatus, DocRecord, SectionChunk};
+use crate::index::{Claim, ClaimEvidence, ClaimStatus, RecordDraft, SectionChunk};
 use crate::reasoning_rules::reasoning_rules;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -9,7 +9,7 @@ pub struct ExtractedClaims {
 }
 
 pub trait ClaimExtractor {
-    fn extract(&self, record: &DocRecord) -> ExtractedClaims;
+    fn extract(&self, record: &RecordDraft) -> ExtractedClaims;
     fn name(&self) -> &'static str;
 }
 
@@ -18,9 +18,9 @@ pub struct ConservativeClaimExtractor;
 
 /// Native event relationships are always built as part of the standard
 /// record pipeline. This stays separate from optional generic claim scoring.
-pub(crate) fn extract_native_event_claims(record: &DocRecord) -> Vec<Claim> {
+pub(crate) fn extract_native_event_claims(record: &RecordDraft) -> Vec<Claim> {
     let mut claims = Vec::new();
-    for chunk in &record.section_chunks {
+    for chunk in &record.details.section_chunks {
         let mut event_claims = extract_event_relations(&chunk.content);
         event_claims.extend(extract_acquisition_relations(&chunk.content));
         event_claims.extend(personal_claims_for_chunk(record, chunk));
@@ -47,9 +47,10 @@ pub(crate) fn extract_native_event_claims(record: &DocRecord) -> Vec<Claim> {
 }
 
 impl ConservativeClaimExtractor {
-    fn from_existing_claims(record: &DocRecord, out: &mut Vec<Claim>) {
+    fn from_existing_claims(record: &RecordDraft, out: &mut Vec<Claim>) {
         out.extend(
             record
+                .details
                 .top_claims
                 .iter()
                 .filter(|claim| is_valid_claim(claim))
@@ -57,15 +58,15 @@ impl ConservativeClaimExtractor {
         );
     }
 
-    fn from_chunks(record: &DocRecord, out: &mut Vec<Claim>) {
-        for chunk in &record.section_chunks {
+    fn from_chunks(record: &RecordDraft, out: &mut Vec<Claim>) {
+        for chunk in &record.details.section_chunks {
             out.extend(chunk_claims(record, chunk));
         }
     }
 }
 
 impl ClaimExtractor for ConservativeClaimExtractor {
-    fn extract(&self, record: &DocRecord) -> ExtractedClaims {
+    fn extract(&self, record: &RecordDraft) -> ExtractedClaims {
         let mut claims = Vec::new();
         Self::from_existing_claims(record, &mut claims);
         Self::from_chunks(record, &mut claims);
@@ -78,7 +79,7 @@ impl ClaimExtractor for ConservativeClaimExtractor {
     }
 }
 
-fn chunk_claims(record: &DocRecord, chunk: &SectionChunk) -> Vec<Claim> {
+fn chunk_claims(record: &RecordDraft, chunk: &SectionChunk) -> Vec<Claim> {
     let mut out = Vec::new();
 
     out.extend(extract_event_relations(&chunk.content));
@@ -152,7 +153,7 @@ fn chunk_claims(record: &DocRecord, chunk: &SectionChunk) -> Vec<Claim> {
     out
 }
 
-fn personal_claims_for_chunk(record: &DocRecord, chunk: &SectionChunk) -> Vec<Claim> {
+fn personal_claims_for_chunk(record: &RecordDraft, chunk: &SectionChunk) -> Vec<Claim> {
     extract_personal_claim_spans(&chunk.content)
         .into_iter()
         .map(|span| {
@@ -170,7 +171,7 @@ fn personal_claims_for_chunk(record: &DocRecord, chunk: &SectionChunk) -> Vec<Cl
 }
 
 fn claim_evidence(
-    record: &DocRecord,
+    record: &RecordDraft,
     chunk: &SectionChunk,
     text: &str,
     start_byte: Option<usize>,
@@ -704,7 +705,7 @@ fn dedupe_claims(claims: &mut Vec<Claim>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{Claim, Provenance, SectionChunk};
+    use crate::index::{Claim, DocRecord, Provenance, SectionChunk};
     use crate::tier1::{RankedTerm, Tier1Entity};
 
     fn sample_record() -> DocRecord {
@@ -771,7 +772,7 @@ mod tests {
     #[test]
     fn conservative_extractor_uses_existing_claims_and_chunk_signals() {
         let extractor = ConservativeClaimExtractor;
-        let record = sample_record();
+        let record = sample_record().to_draft();
         let extracted = extractor.extract(&record);
         assert!(extracted
             .claims

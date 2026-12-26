@@ -339,13 +339,7 @@ pub(crate) fn build_memory_index_segment_with_shared_records(
     let lexical_dir =
         lexical_root.map(|root| SegmentLexicalDir::hold(segment_lexical_dir(root, &segment_id)));
     let index = if let Some(lexical_dir) = lexical_dir.as_deref() {
-        MemoryIndex::from_shared_records_with_lexical_dir(
-            segment_records,
-            Some(lexical_dir.path()),
-            false,
-            false,
-            false,
-        )
+        MemoryIndex::for_saved_segment(segment_records, lexical_dir.path())
     } else {
         MemoryIndex::from_shared_records_with_lexical_dir(
             segment_records,
@@ -354,8 +348,9 @@ pub(crate) fn build_memory_index_segment_with_shared_records(
             false,
             false,
         )
+        .release_data_search_never_reads()
     };
-    let index = Arc::new(index.release_data_search_never_reads());
+    let index = Arc::new(index);
     MemoryIndexSegment {
         segment_id,
         doc_ids,
@@ -544,7 +539,7 @@ impl MemoryIndexSegment {
         self.index
             .docs
             .values()
-            .any(|record| record.timestamp.is_some() || !record.temporal_terms.is_empty())
+            .any(|record| record.timestamp.is_some() || record.temporal_terms().len() > 0)
     }
 
     pub(crate) fn enriched_query(

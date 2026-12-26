@@ -235,21 +235,6 @@ impl MemoryService {
             .collect()
     }
 
-    pub(crate) fn is_visible(&self, doc: &SourceDocument) -> bool {
-        let not_superseded = self.superseded_ids.is_empty()
-            || doc
-                .filters
-                .get(USER_FILTER)
-                .map(|user| (user.clone(), doc.doc_id.clone()))
-                .is_none_or(|key| !self.superseded_ids.contains(&key));
-        let not_expired = doc
-            .filters
-            .get("expires_at_ms")
-            .and_then(|value| value.parse::<u64>().ok())
-            .is_none_or(|expires_at| expires_at > unix_time_ms());
-        not_superseded && not_expired && !crate::source::is_rejected(&doc.filters)
-    }
-
     pub(super) fn requires_visibility_allow_list(&self) -> bool {
         // Keep expired and API-superseded documents out before ranking when
         // either lifecycle feature is present. Ordinary stores can use the
@@ -258,27 +243,6 @@ impl MemoryService {
             || self.has_session_observations
             || !self.superseded_ids.is_empty()
             || !self.rejected_values.is_empty()
-    }
-
-    fn visible_doc_ids_matching(&self, filters: &BTreeMap<String, String>) -> HashSet<String> {
-        use rayon::prelude::*;
-        let documents = self.store.unordered_source_documents().collect::<Vec<_>>();
-        documents
-            .into_par_iter()
-            .filter(|document| {
-                self.is_visible(document)
-                    && !is_session_observation(document)
-                    && filters.iter().all(|(key, value)| {
-                        document
-                            .filters
-                            .get(key)
-                            .is_some_and(|actual| actual == value)
-                    })
-            })
-            .map(|document| document.doc_id.clone())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect()
     }
 
     /// The single search implementation. ALL retrieval goes through this
@@ -404,9 +368,8 @@ impl MemoryService {
                     let overlap = self
                         .record_by_id(&result.doc_id)
                         .map(|r| {
-                            r.semantic_tags
-                                .iter()
-                                .filter(|t| query_tags.contains(&t.as_str()))
+                            r.semantic_tags()
+                                .filter(|t| query_tags.contains(t))
                                 .count()
                         })
                         .unwrap_or(0);
@@ -456,15 +419,15 @@ impl MemoryService {
                         continue;
                     }
                 }
-                for tag in &record.semantic_tags {
+                for tag in record.semantic_tags() {
                     tag_to_docs
-                        .entry(tag.clone())
+                        .entry(tag.to_string())
                         .or_default()
                         .push(result.doc_id.clone());
                     doc_to_tags
                         .entry(result.doc_id.clone())
                         .or_default()
-                        .push(tag.clone());
+                        .push(tag.to_string());
                 }
             }
         }
@@ -675,7 +638,7 @@ impl MemoryService {
             .or(additional_allowed_doc_ids);
         let visible = (given.is_none() && self.requires_visibility_allow_list())
             .then(|| self.visible_doc_ids_matching(filters));
-        let additional_allowed_doc_ids = given.or(visible.as_ref());
+        let additional_allowed_doc_ids = given.or(visible.as_deref());
         let reference_date =
             reference_date.or_else(|| as_of.map(|view| view.reference_date.as_str()));
         // Prepare the question once. Session follow-ups must be resolved from
@@ -860,7 +823,7 @@ impl MemoryService {
             lexical = self.store.rank_whole_conversations(
                 query,
                 lexical,
-                additional_allowed_doc_ids.or(matching.as_ref()),
+                additional_allowed_doc_ids.or(matching.as_deref()),
             );
         }
         // Structured-fact path: dependency-parse relation evidence blends
@@ -1243,7 +1206,7 @@ fn native_relationship_results(
         {
             continue;
         }
-        let claim = record.top_claims.iter().find(|claim| {
+        let claim = record.top_claims().find(|claim| {
             claim.predicate == predicate
                 && claim.confidence >= 0.35
                 && (is_participation || claim.status == Some(ClaimStatus::Completed))
@@ -1254,13 +1217,12 @@ fn native_relationship_results(
         let event_of = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "event_of" && edge.subject == claim.object)
             })
             .flatten();
         let relative_edge = event_of.and_then(|event_of| {
-            record.top_claims.iter().find(|claim| {
+            record.top_claims().find(|claim| {
                 claim.predicate == "relative_of"
                     && claim.subject == event_of.object
                     && claim.object == "user"
@@ -1284,24 +1246,21 @@ fn native_relationship_results(
         let role = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "participant_role" && edge.subject == "user")
             })
             .flatten();
         let event_type = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "event_type" && edge.subject == claim.object)
             })
             .flatten();
         let event_time = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "event_time" && edge.subject == claim.object)
             })
             .flatten();
@@ -1336,7 +1295,7 @@ fn native_relationship_results(
             group_id: record.group_id.clone(),
             score: 100.0 + claim.confidence * 10.0 + recency,
             score_breakdown: crate::index::ScoreBreakdown::default(),
-            matched_entities: vec![claim.object.clone()],
+            matched_entities: vec![claim.object.to_string()],
             matched_terms: Vec::new(),
             probable_topic: record.probable_topic.clone(),
             doc_type_guess: record.doc_type_guess.clone(),

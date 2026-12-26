@@ -401,7 +401,7 @@ fn print_indexed_bekind_tags(service: &MemoryService, answer_session_ids: &[Stri
         }
         let tags = tags_by_session.entry(session_id.to_string()).or_default();
         if let Some(record) = service.record_by_id(&document.doc_id) {
-            tags.extend(record.semantic_tags.iter().cloned());
+            tags.extend(record.semantic_tags().map(str::to_string));
         }
     }
 
@@ -425,8 +425,7 @@ fn print_indexed_bekind_tags(service: &MemoryService, answer_session_ids: &[Stri
                 evidence_inputs.push((session_id.clone(), record.content.clone()));
                 evidence.extend(
                     record
-                        .top_claims
-                        .iter()
+                        .top_claims()
                         .filter(|claim| {
                             claim.predicate == "bekind:participated_in"
                                 || claim.predicate == "participated_in"
@@ -466,9 +465,9 @@ fn print_indexed_native_claims(service: &MemoryService, answer_session_ids: &[St
             }
             if let Some(record) = service.record_by_id(&document.doc_id) {
                 timestamp = timestamp.or_else(|| record.timestamp.clone());
-                claims.extend(record.top_claims.iter().filter(|claim| {
+                claims.extend(record.top_claims().filter(|claim| {
                     matches!(
-                        claim.predicate.as_str(),
+                        claim.predicate,
                         "participated_in"
                             | "participant_role"
                             | "event_type"

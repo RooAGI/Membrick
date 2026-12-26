@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Run the complete cold-start layout throughput harness."""
+"""Measure search throughput several times, for both search modes, and report medians."""
 import argparse
+import hashlib
 import json
+import platform
 import statistics
 import subprocess
 import sys
@@ -15,6 +17,8 @@ parser.add_argument("--server-bin", type=Path, default=ROOT / "target/release/se
 parser.add_argument("--features", default="agent-integrations")
 parser.add_argument("--skip-build", action="store_true")
 parser.add_argument("--records", type=int, default=23366)
+parser.add_argument("--sessions", type=int, default=23,
+                    help="seed records across this many sessions")
 parser.add_argument("--requests", type=int, default=100)
 parser.add_argument("--warmup-requests", type=int, default=0)
 parser.add_argument("--repetitions", type=int, default=5)
@@ -31,7 +35,7 @@ if not args.skip_build:
         build.extend(["--features", args.features])
     subprocess.run(build, check=True, cwd=ROOT)
 
-results = {"single": [], "global": [], "segment": []}
+results = {"default": [], "routed": []}
 run_number = 0
 for mode in results:
     for repetition in range(1, args.repetitions + 1):
@@ -45,6 +49,8 @@ for mode in results:
             mode,
             "--records",
             str(args.records),
+            "--sessions",
+            str(args.sessions),
             "--requests",
             str(args.requests),
             "--warmup-requests",
@@ -84,11 +90,20 @@ for mode, runs in results.items():
                 ),
                 3,
             ),
+            "p99_median_ms": round(
+                statistics.median(
+                    run["measurements"][index]["p99_ms"] for run in runs
+                ),
+                3,
+            ),
         }
 
 report = {
-    "benchmark": "layout-throughput-harness",
+    "benchmark": "search-throughput-harness",
+    "platform": platform.platform(),
+    "server_binary_sha256": hashlib.sha256(args.server_bin.read_bytes()).hexdigest(),
     "records": args.records,
+    "sessions": args.sessions,
     "requests_per_cell": args.requests,
     "warmup_requests_per_cell": args.warmup_requests,
     "repetitions": args.repetitions,

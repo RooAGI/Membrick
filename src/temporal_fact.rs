@@ -1,4 +1,4 @@
-use crate::index::{Claim, DocRecord};
+use crate::index::{ClaimView, DocRecord};
 use crate::pipeline::ChunkLifecycleMeta;
 use crate::temporal::parse_temporal_date;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -152,7 +152,7 @@ impl TemporalFactStore {
         for (_, record) in ordered {
             let (source_chunk_id, source_chunk_version, chunk_timestamp) =
                 best_source_chunk(record, chunk_lifecycle);
-            for claim in &record.top_claims {
+            for claim in record.top_claims() {
                 store.ingest_claim(
                     record,
                     claim,
@@ -172,7 +172,7 @@ impl TemporalFactStore {
     pub fn ingest_claim(
         &mut self,
         record: &DocRecord,
-        claim: &Claim,
+        claim: ClaimView<'_>,
         source_chunk_id: Option<&str>,
         source_chunk_version: u32,
         chunk_timestamp: Option<&str>,
@@ -181,9 +181,9 @@ impl TemporalFactStore {
             fact_id: make_fact_id(
                 &record.doc_id,
                 source_chunk_id.unwrap_or(&record.doc_id),
-                &claim.subject,
-                &claim.predicate,
-                claim.object.as_str(),
+                claim.subject,
+                claim.predicate,
+                claim.object,
                 record.group_id.as_deref(),
             ),
             subject: claim.subject.trim().to_string(),
@@ -553,10 +553,9 @@ fn best_source_chunk(
     chunk_lifecycle: &HashMap<String, ChunkLifecycleMeta>,
 ) -> (Option<String>, u32, Option<String>) {
     let chosen = record
-        .section_chunks
-        .iter()
+        .section_chunks()
         .find(|chunk| chunk.timestamp.is_some())
-        .or_else(|| record.section_chunks.first());
+        .or_else(|| record.section_chunks().next());
     let Some(chunk) = chosen else {
         return (
             None,
@@ -565,7 +564,7 @@ fn best_source_chunk(
         );
     };
     let version = chunk_lifecycle
-        .get(&chunk.chunk_id)
+        .get(chunk.chunk_id)
         .map(|meta| meta.version)
         .unwrap_or(1);
     let timestamp = record
@@ -573,10 +572,10 @@ fn best_source_chunk(
         .map(|record_timestamp| {
             chunk
                 .timestamp
-                .clone()
-                .unwrap_or_else(|| record_timestamp.to_string())
+                .unwrap_or(record_timestamp)
+                .to_string()
         });
-    (Some(chunk.chunk_id.clone()), version, timestamp)
+    (Some(chunk.chunk_id.to_string()), version, timestamp)
 }
 
 #[cfg(test)]
@@ -701,13 +700,7 @@ mod tests {
 
         store.ingest_claim(
             &record1,
-            &Claim {
-                subject: "Alice".to_string(),
-                predicate: "works_at".to_string(),
-                object: "Acme".to_string(),
-                confidence: 0.9,
-                ..Default::default()
-            },
+            record1.top_claims().next().unwrap(),
             Some("doc-1::chunk-0"),
             1,
             Some("2024-01-01"),

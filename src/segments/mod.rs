@@ -7,6 +7,7 @@ mod model;
 mod query;
 pub mod relations;
 mod routing;
+mod routing_postings;
 mod segmented;
 
 #[cfg(test)]

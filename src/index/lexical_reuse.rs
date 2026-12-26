@@ -27,7 +27,7 @@ const LEXICAL_INDEX_VERSION: &str = "membrick-lexical-index-1";
 /// Text in every script the tokenizer treats differently. Its tokens are part
 /// of the fingerprint, so a tokenizer change rebuilds stored indexes. Editing
 /// the text does too.
-const TOKENIZER_PROBE: &str =
+pub(super) const TOKENIZER_PROBE: &str =
     "Rebuilt weekends x1.2.3 snake_case kebab-case niño İstanbul 我毕业于清华大学 학교에 갔다 a1";
 
 /// The texts of one document, exactly as they are written to the index. The
@@ -44,28 +44,27 @@ pub(super) struct LexicalDocTexts {
 
 impl LexicalDocTexts {
     pub(super) fn new(doc: &DocRecord, tags: &[String]) -> Self {
-        let chunks = &doc.section_chunks;
         Self {
             doc_id: doc.doc_id.clone(),
             content: super::build::lexical_content_text(doc),
-            headings: chunks
-                .iter()
-                .map(|chunk| chunk.heading.as_str())
+            headings: doc
+                .section_chunks()
+                .map(|chunk| chunk.heading)
                 .collect::<Vec<_>>()
                 .join(" "),
-            terms: chunks
-                .iter()
-                .flat_map(|chunk| chunk.important_terms.iter().map(|term| term.as_str()))
+            terms: doc
+                .section_chunks()
+                .flat_map(|chunk| chunk.important_terms())
                 .collect::<Vec<_>>()
                 .join(" "),
-            entities: chunks
-                .iter()
-                .flat_map(|chunk| chunk.key_entities.iter().map(|entity| entity.as_str()))
+            entities: doc
+                .section_chunks()
+                .flat_map(|chunk| chunk.key_entities())
                 .collect::<Vec<_>>()
                 .join(" "),
             // Tags stay in their own field: categories ("leisure", "travel")
             // in the content would let unrelated documents match.
-            temporal: doc.temporal_terms.join(" "),
+            temporal: doc.temporal_terms().collect::<Vec<_>>().join(" "),
             tags: tags.join(" "),
         }
     }

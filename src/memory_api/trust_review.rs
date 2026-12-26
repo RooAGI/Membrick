@@ -259,7 +259,7 @@ impl MemoryService {
 
     /// Recompute what rejected memories hide after one of them changed.
     pub(super) fn rebuild_lifecycle_state(&mut self) {
-        self.superseded_ids = superseded_ids(self.store.source_documents());
+        self.superseded_ids = Arc::new(superseded_ids(self.store.source_documents()));
         self.rejected_values = rejected_values(self.store.source_documents());
     }
 }

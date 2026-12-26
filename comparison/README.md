@@ -35,16 +35,16 @@ Keep the read and write workloads separate when quoting throughput:
 
 | Workload | Endpoint | Median rate | Conditions |
 |---|---|---:|---|
-| Read only | `/search` | 2,246.69 searches/s | C=10, 23,366 records, Tantivy 0.25.0; five-run measurement. |
-| Single-record write | `/add` | 222.52 accepted / 212.36 completed records/s | Latest direct-endpoint run: three 65-second repetitions, no 429s. |
-| Batched write | `/add/batch`, 128 records/call | 2,528.46 accepted / 1,977.12 completed records/s | Three 65-second repetitions; rejected 25.5k–26.7k requests per run, so this is burst throughput. |
-| Sparse mixed load | 10 readers, one `/add` per second | 1,248.69 searches/s during writes; 1,209.01 without writes | Three paired runs; all writes visible after flush, no 429s. |
+| Read only | `/search` | 417.40 searches/s | Membrick 0.14.0, default search, C=10, 23,366 records; five-run measurement. |
+| Single-record write | `/add` | 132.45 accepted / 120.19 completed records/s | Three 65-second repetitions, no 429s. |
+| Batched write | `/add/batch`, 128 records/call | 2,735.26 accepted / 2,070.41 completed records/s | Three 65-second repetitions; rejected 72.0k–79.0k requests per run, so this is burst throughput. |
+| Sparse mixed load | 10 readers, one `/add` per second | 378.74 searches/s during writes; 412.54 without writes | Three paired runs; all writes visible after flush, no 429s. |
 
 “Accepted” means the durable journal acknowledged the record. “Completed”
 includes final flush time. The batch result is not a sustainable rate because
 the bounded pending-write queue rejected excess load. Full workload details,
-latencies, mixed read/write results, and artifacts are in the
-[throughput documentation](../docs/comparison.md#http-throughput-at-a-glance-2026-10-05).
+latencies, mixed read/write results, and artifacts are in
+[HTTP server benchmarks](../docs/http-server-benchmarks.md).
 
 ## Latency comparison
 
@@ -72,52 +72,40 @@ batch; the API caps each request at 1,024 messages):
 python3 comparison/seed_membrick.py --count 23366 --batch-size 1024 --bulk
 ```
 
-### Layout throughput comparison
+### Search throughput
 
-The reusable `throughput_harness.py` builds the release server, runs all three
-layouts five times, and reports median results. It uses a cold-start C=1/C=10
-HTTP workload of 100 requests per cell by default. Warm-up is opt-in with
-`--warmup-requests`; increase the measured workload with `--requests` when
-measuring steady-state behavior.
-
-Run the full cold-start harness and optionally save its JSON report:
+`throughput_harness.py` builds the release server, seeds a fresh index for each
+run, measures both search modes five times with 1 and 10 concurrent clients,
+and reports medians. The published numbers use 1,000 requests per measurement
+after 100 warm-up requests:
 
 ```bash
 mkdir -p .benchmark-tmp
 TMPDIR="$PWD/.benchmark-tmp" uv run --no-project python comparison/throughput_harness.py \
-  --output comparison/results/throughput-layout-latest.json
+  --requests 1000 --warmup-requests 100 \
+  --output comparison/results/search-throughput-latest.json
 ```
 
-Use `--skip-build` when the release binary is already built. Use
-`--repetitions`, `--requests`, and `--warmup-requests` to control the workload.
-The lower-level `throughput.py` remains available for testing one layout.
-Both `throughput.py` and `write_only.py` allow a longer cold server startup via
-`--startup-timeout-seconds` (default 120); this matters when the resident server
-loads a large workspace before it opens its listener.
+- `default` ranks every session, as the server does out of the box.
+- `routed` starts the server with `--no-fuse-global`, which ranks only the
+  sessions the router picks. It can miss results that `default` finds.
 
-On macOS, run the Python benchmark through `uv` and provide a real temporary
-directory. Some macOS environments expose `/tmp` through a symlink, while the
-server deliberately rejects symlinked index paths.
+The records are spread over 23 sessions; change that with `--sessions`. Use
+`--skip-build` when the release binary is already built.
+
+To measure one mode once, run `throughput.py`:
 
 ```bash
-mkdir -p .benchmark-tmp
-TMPDIR="$PWD/.benchmark-tmp" uv run python comparison/throughput.py \
-  --mode single --no-cache
+TMPDIR="$PWD/.benchmark-tmp" uv run --no-project python comparison/throughput.py \
+  --mode default --sessions 23 --requests 1000 --warmup-requests 100
 ```
 
-Repeat the command with `--mode global` and `--mode segment`. The benchmark
-does not require third-party Python packages, but `uv run` keeps the execution
-environment reproducible.
+Both `throughput.py` and `write_only.py` accept `--startup-timeout-seconds`
+(default 120) for a server that needs longer to start.
 
-```bash
-python3 comparison/throughput.py --mode single --no-cache
-python3 comparison/throughput.py --mode global --no-cache
-python3 comparison/throughput.py --mode segment --no-cache
-```
-
-`single` uses one global Tantivy index, `global` stores segmented data but
-queries every segment, and `segment` uses routed segmented execution. The
-three modes use separate temporary indexes and never share persisted state.
+On macOS, use a real temporary directory as shown. Some environments expose
+`/tmp` through a symlink, and the server rejects symlinked index paths. The
+scripts need no third-party Python packages.
 
 ### Mixed HTTP read/write load
 

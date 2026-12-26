@@ -1,7 +1,9 @@
 use super::helpers::*;
 use super::model::*;
+use super::search_tables::{SearchTableParts, SearchTables};
 
 use crate::query_expansion::normalize_for_index;
+use std::sync::Arc;
 
 #[test]
 fn text_overlap_prefers_matching_candidate() {
@@ -14,6 +16,40 @@ fn text_overlap_prefers_matching_candidate() {
     assert!(token_overlap_ratio(&query, &good) > token_overlap_ratio(&query, &bad));
     assert!(ngram_overlap_ratio(&query, &good, 2) > ngram_overlap_ratio(&query, &bad, 2));
     assert!(lcs_ratio(&query, &good) > lcs_ratio(&query, &bad));
+}
+
+#[test]
+fn term_chunk_documents_list_what_term_to_docs_lists() {
+    let records = (0..6)
+        .map(|i| {
+            let mut record = lexical_test_doc(&format!("doc-{i}"), "Alpha gateway notes");
+            record.edit_details(|details| {
+                let chunk = &mut details.section_chunks[0];
+                // A word counts more in a chunk's terms than in its heading.
+                chunk.heading = if i % 2 == 0 { "Gateway" } else { "Notes" }.into();
+                chunk.important_terms = vec!["alpha".into()];
+                if i % 3 == 0 {
+                    chunk.important_terms.push("gateway".into());
+                }
+            });
+            record
+        })
+        .collect::<Vec<_>>();
+    let index = MemoryIndex::from_records(records);
+    assert!(!index.term_to_docs.is_empty());
+    for (term, expected) in &index.term_to_docs {
+        let term_u32 = index.tables.terms().find(term).unwrap();
+        let documents = index
+            .tables
+            .term_chunk_documents(term_u32)
+            .map(|document| index.doc_u32_to_id[document as usize].as_str())
+            .collect::<Vec<_>>();
+        let expected = expected
+            .iter()
+            .map(|posting| posting.doc_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(documents, expected, "{term}");
+    }
 }
 
 #[test]
@@ -99,8 +135,170 @@ fn lexical_test_doc(doc_id: &str, content: &str) -> DocRecord {
     .into()
 }
 
+/// Everything a search can read from the tables, as text to compare.
+fn tables_as_text(index: &MemoryIndex) -> String {
+    let tables = &index.tables;
+    let mut out = String::new();
+    for document in 0..index.doc_u32_to_id.len() + 1 {
+        let words = [
+            tables.text_words(document),
+            tables.entities(document),
+            tables.topic_words(document),
+            tables.type_words(document),
+        ]
+        .map(|words| words.map(|words| words.collect::<Vec<_>>()));
+        out += &format!(
+            "{document} {:?} {:?} {words:?}\n",
+            tables.text(document),
+            tables.has_number(document),
+        );
+    }
+    for term in ["alpha", "gateway", "notes"] {
+        let at = tables.terms().find(term).unwrap();
+        out += &format!(
+            "{term} {:?} {:?}\n",
+            tables.term_postings(at).collect::<Vec<_>>(),
+            tables.term_chunk_documents(at).collect::<Vec<_>>(),
+        );
+    }
+    let entity = tables.entity_terms().find(&normalize_for_index("Acme")).unwrap();
+    out += &format!("{:?}\n", tables.entity_postings(entity).collect::<Vec<_>>());
+    for value in ["ana", "ben", "nobody"] {
+        out += &format!("{value} {:?}\n", tables.labelled("user", value));
+    }
+    out + &format!("{:?}", tables.labelled("group_id", "s1"))
+}
+
+fn table_test_records(count: usize) -> Vec<Arc<DocRecord>> {
+    (0..count)
+        .map(|i| {
+            let mut record: crate::pipeline::PersistedDocRecord =
+                lexical_test_doc(&format!("doc-{i}"), &format!("Alpha gateway notes {i}")).into();
+            record.probable_topic = (i % 2 == 0).then(|| "Release planning".to_string());
+            record.doc_type_guess = Some("meeting".to_string());
+            record.group_id = Some("s1".to_string());
+            let user = if i % 3 == 0 { "ana" } else { "ben" };
+            record.filters = [("user".to_string(), user.to_string())].into();
+            record.section_chunks[0].heading = "Notes".to_string();
+            record.section_chunks[0].important_terms = vec!["alpha".into(), "gateway".into()];
+            record.section_chunks[0].key_entities = vec!["Acme".into()];
+            Arc::new(record.into())
+        })
+        .collect()
+}
+
+fn saved_tables(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with("search-")
+        })
+        .collect::<Vec<_>>();
+    found.sort();
+    found
+}
+
 #[test]
-fn sorted_lexicon_finds_words_and_completes_the_shortest_first() {
+fn a_start_reads_saved_search_tables_and_repairs_them() {
+    let root = std::env::temp_dir().join(format!(
+        "membrick-search-tables-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("segment");
+    let answers = |index: &MemoryIndex| {
+        serde_json::to_string(&index.query("alpha gateway notes at Acme", 5)).unwrap()
+    };
+    let records = table_test_records(7);
+    let in_memory = MemoryIndex::from_shared_records_with_lexical_dir(
+        records.clone(),
+        None,
+        false,
+        false,
+        false,
+    );
+    let expected = tables_as_text(&in_memory);
+    assert!(expected.contains("ana Some(RoaringBitmap<[0, 3, 6]>)"), "{expected}");
+    assert!(expected.contains("nobody None"), "{expected}");
+
+    // The first start makes the file and already reads from it.
+    let first = MemoryIndex::for_saved_segment(records.clone(), &dir);
+    let file = saved_tables(&dir);
+    assert_eq!(file.len(), 1);
+    assert!(first.tables.is_mapped());
+    assert_eq!(tables_as_text(&first), expected);
+    let expected_answers = answers(&first);
+
+    // The next one uses it as it is.
+    let written = std::fs::metadata(&file[0]).unwrap().modified().unwrap();
+    let second = MemoryIndex::for_saved_segment(records.clone(), &dir);
+    assert!(second.tables.is_mapped());
+    assert_eq!(tables_as_text(&second), expected);
+    assert_eq!(answers(&second), expected_answers);
+    assert_eq!(std::fs::metadata(&file[0]).unwrap().modified().unwrap(), written);
+    drop((first, second));
+
+    // A damaged or cut file is made again.
+    let whole = std::fs::read(&file[0]).unwrap();
+    let mut damaged = whole.clone();
+    damaged[whole.len() / 2] ^= 1;
+    for bad in [&damaged[..], &whole[..whole.len() - 9], &[]] {
+        std::fs::write(&file[0], bad).unwrap();
+        let repaired = MemoryIndex::for_saved_segment(records.clone(), &dir);
+        assert_eq!(tables_as_text(&repaired), expected);
+        assert_eq!(std::fs::read(&file[0]).unwrap(), whole);
+    }
+
+    // Other records get another file, and the old one goes.
+    let more = MemoryIndex::for_saved_segment(table_test_records(8), &dir);
+    assert_eq!(more.tables.labelled("user", "ben").unwrap().len(), 5);
+    let replaced = saved_tables(&dir);
+    assert_eq!(replaced.len(), 1);
+    assert_ne!(replaced, file);
+    drop(more);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn search_tables_fit_only_the_records_they_were_made_from() {
+    let fingerprint = |change: &dyn Fn(&mut crate::pipeline::PersistedDocRecord)| {
+        let root = std::env::temp_dir().join(format!(
+            "membrick-tables-fit-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut record: crate::pipeline::PersistedDocRecord =
+            Arc::unwrap_or_clone(table_test_records(1).remove(0)).into();
+        change(&mut record);
+        MemoryIndex::for_saved_segment(vec![Arc::new(record.into())], &root);
+        let name = saved_tables(&root).remove(0).file_name().unwrap().to_owned();
+        let _ = std::fs::remove_dir_all(&root);
+        name
+    };
+    let original = fingerprint(&|_| {});
+    assert_eq!(fingerprint(&|_| {}), original);
+    let changes: [&dyn Fn(&mut crate::pipeline::PersistedDocRecord); 9] = [
+        &|record| record.doc_id = "other".into(),
+        &|record| record.content = "Alpha gateway notes 1".into(),
+        &|record| record.headings.push("More".into()),
+        &|record| record.probable_topic = None,
+        &|record| record.doc_type_guess = Some("report".into()),
+        &|record| record.group_id = Some("s2".into()),
+        &|record| record.filters = [("user".to_string(), "ben".to_string())].into(),
+        &|record| record.section_chunks[0].heading = "Other".into(),
+        &|record| record.temporal_terms.push("friday".into()),
+    ];
+    for (number, change) in changes.into_iter().enumerate() {
+        assert_ne!(fingerprint(change), original, "change {number}");
+    }
+}
+
+#[test]
+fn packed_words_are_found_and_completed_shortest_first() {
     let words = [
         "deployment",
         "deploys",
@@ -119,20 +317,34 @@ fn sorted_lexicon_finds_words_and_completes_the_shortest_first() {
         .enumerate()
         .map(|(id, word)| (word.to_string(), id as u32))
         .collect();
-    let sorted = super::model::SortedLexicon::from_ids(&lexicon);
+    // Each word is posted under its own number, so the numbers tell them apart.
+    let tables = SearchTables::pack(SearchTableParts {
+        terms: Some(&lexicon),
+        term_postings: (0..words.len() as u32).map(|id| vec![(id, 0.5)]).collect(),
+        ..Default::default()
+    });
+    let numbers = |found: Vec<u32>| {
+        found
+            .into_iter()
+            .flat_map(|at| tables.term_postings(at).map(|(id, _)| id))
+            .collect::<Vec<_>>()
+    };
+    let sorted = tables.terms();
     for (id, word) in words.iter().enumerate() {
-        assert_eq!(sorted.get(word), Some(id as u32), "{word}");
+        assert_eq!(numbers(sorted.find(word).into_iter().collect()), [id as u32], "{word}");
     }
     for missing in ["", "deploy", "deploysz", "zzz"] {
-        assert_eq!(sorted.get(missing), None, "{missing}");
+        assert_eq!(sorted.find(missing), None, "{missing}");
     }
-    assert_eq!(sorted.prefix_ids("deploy", 1), [1]);
-    assert_eq!(sorted.prefix_ids("deploy", 3), [1, 2, 3]);
-    assert_eq!(sorted.prefix_ids("deploy", 10), [1, 2, 3, 4, 5, 0]);
-    assert_eq!(sorted.prefix_ids("caf", 10), [6, 7]);
-    assert_eq!(sorted.prefix_ids("\u{6771}", 1), [9]);
-    assert!(sorted.prefix_ids("missing", 1).is_empty());
-    assert!(super::model::SortedLexicon::default().prefix_ids("a", 1).is_empty());
+    assert_eq!(numbers(sorted.starting_with("deploy", 1)), [1]);
+    assert_eq!(numbers(sorted.starting_with("deploy", 3)), [1, 2, 3]);
+    assert_eq!(numbers(sorted.starting_with("deploy", 10)), [1, 2, 3, 4, 5, 0]);
+    assert_eq!(numbers(sorted.starting_with("caf", 10)), [6, 7]);
+    assert_eq!(numbers(sorted.starting_with("\u{6771}", 1)), [9]);
+    assert!(sorted.starting_with("missing", 1).is_empty());
+    let empty = SearchTables::pack(SearchTableParts::default());
+    assert!(empty.terms().starting_with("a", 1).is_empty());
+    assert!(empty.text(0).is_none() && empty.labelled("a", "b").is_none());
 }
 
 #[test]
@@ -234,10 +446,12 @@ fn extracted_terms_and_names_do_not_count_as_text_but_still_find_the_record() {
         score: Some(1.0),
         source: "test".into(),
     };
-    labelled.important_terms = vec![term];
-    labelled.key_entities = vec![entity];
-    labelled.section_chunks[0].important_terms = vec!["pineapple".into()];
-    labelled.section_chunks[0].key_entities = vec!["pineapple".into()];
+    labelled.edit_details(|details| {
+        details.important_terms = vec![term];
+        details.key_entities = vec![entity];
+        details.section_chunks[0].important_terms = vec!["pineapple".into()];
+        details.section_chunks[0].key_entities = vec!["pineapple".into()];
+    });
     let index = MemoryIndex::from_records(vec![
         labelled,
         lexical_test_doc("written", "pineapple canning notes"),
@@ -528,21 +742,27 @@ mod lexical_reuse {
         type Change = (&'static str, fn(&mut Vec<DocRecord>));
         let changes: [Change; 7] = [
             ("content", |docs| {
-                docs[0].section_chunks[0].content = "mango harvest schedule".into()
+                docs[0].edit_details(|details| {
+                    details.section_chunks[0].content = "mango harvest schedule".into()
+                })
             }),
             ("heading", |docs| {
-                docs[0].section_chunks[0].heading = "Mango".into()
+                docs[0].edit_details(|details| details.section_chunks[0].heading = "Mango".into())
             }),
             ("terms", |docs| {
-                docs[0].section_chunks[0]
-                    .important_terms
-                    .push("mango".into())
+                docs[0].edit_details(|details| {
+                    details.section_chunks[0]
+                        .important_terms
+                        .push("mango".into())
+                })
             }),
             ("entities", |docs| {
-                docs[0].section_chunks[0].key_entities.push("mango".into())
+                docs[0].edit_details(|details| {
+                    details.section_chunks[0].key_entities.push("mango".into())
+                })
             }),
             ("temporal", |docs| {
-                docs[0].temporal_terms.push("mango".into())
+                docs[0].edit_details(|details| details.temporal_terms.push("mango".into()))
             }),
             ("added", |docs| {
                 docs.push(lexical_test_doc("doc-c", "mango crates"))
@@ -581,10 +801,12 @@ mod lexical_reuse {
             before,
             "the content hash is not indexed"
         );
-        tagged[0].key_phrases.push(crate::source::KeyPhrase {
-            text: "mango".into(),
-            kind: "semantic_tag".into(),
-            origin: None,
+        tagged[0].edit_details(|details| {
+            details.key_phrases.push(crate::source::KeyPhrase {
+                text: "mango".into(),
+                kind: "semantic_tag".into(),
+                origin: None,
+            })
         });
         let reopened = build(tagged, &root.dir());
         assert_ne!(state(&root.dir()), before);

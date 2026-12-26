@@ -1,9 +1,9 @@
 use crate::lang::Lang;
+use crate::word_relations::{root_as_word_relations, WordRelations};
 use deunicode::deunicode;
 use regex::Regex;
 use rust_stemmers::{Algorithm, Stemmer};
-use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
@@ -17,41 +17,47 @@ pub struct ExpandedQuery {
     pub unexpanded_non_english_terms: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct Entry {
-    term: String,
-    related: Vec<Related>,
-}
+/// FlatBuffers reads numbers in place, so they have to be aligned.
+#[repr(C, align(8))]
+struct Aligned<T: ?Sized>(T);
 
-#[derive(Debug, Clone, Deserialize)]
-struct Related {
-    term: String,
-    relation: String,
-    confidence: f32,
-}
-
-#[derive(Debug, Default)]
-struct LexicalStore {
-    by_term: HashMap<String, Vec<Related>>,
-}
-
-static WORDNET_DATA: &[u8] = include_bytes!("../data/lexical/wordnet_subset.json.gz");
-static CONCEPTNET_DATA: &[u8] = include_bytes!("../data/lexical/conceptnet_subset.json.gz");
-static STORE: OnceLock<Option<LexicalStore>> = OnceLock::new();
+/// Related words from WordNet and ConceptNet, read in place from the program
+/// file. See `schemas/word_relations.fbs`.
+static WORD_RELATIONS: &Aligned<[u8]> =
+    &Aligned(*include_bytes!("../data/lexical/word_relations.bin"));
+static DICTIONARY: OnceLock<WordRelations<'static>> = OnceLock::new();
 static STEMMER: OnceLock<Stemmer> = OnceLock::new();
 static NORMALIZE_RE: OnceLock<Regex> = OnceLock::new();
 const MAX_EXPANSIONS_PER_TERM: usize = 3;
-const CONCEPTNET_MIN_CONFIDENCE: f32 = 0.82;
 
-/// Eagerly load the WordNet/ConceptNet lexical expansion store.
-///
-/// The store is a process-wide `OnceLock` that is lazily initialized on the
-/// first query that needs expansion (cost: ~2s to decompress + parse 2.3MB
-/// of gzipped JSON). Call this at startup (e.g. MemoryService creation or
-/// binary main) to move that cost out of the query hot path. Idempotent:
-/// subsequent calls return immediately.
-pub fn preload_lexical_store() {
-    let _ = STORE.get_or_init(load_store);
+/// The words related to a normalized word, best first.
+fn related_words(term: &str) -> Option<impl Iterator<Item = &'static str>> {
+    let dictionary = DICTIONARY.get_or_init(|| {
+        root_as_word_relations(&WORD_RELATIONS.0).expect("the built-in dictionary is valid")
+    });
+    let start_of = |ends: flatbuffers::Vector<'static, u32>, at: usize| {
+        at.checked_sub(1).map_or(0, |before| ends.get(before)) as usize
+    };
+    let word = move |id: u32| {
+        let (ends, id) = (dictionary.word_ends(), id as usize);
+        &dictionary.text()[start_of(ends, id)..ends.get(id) as usize]
+    };
+    let keys = dictionary.keys();
+    let (mut low, mut high) = (0, keys.len());
+    while low < high {
+        let middle = (low + high) / 2;
+        match word(keys.get(middle)).cmp(term) {
+            std::cmp::Ordering::Less => low = middle + 1,
+            std::cmp::Ordering::Greater => high = middle,
+            std::cmp::Ordering::Equal => {
+                let ends = dictionary.related_ends();
+                let related = dictionary.related();
+                let list = start_of(ends, middle)..ends.get(middle) as usize;
+                return Some(list.map(move |at| word(related.get(at))));
+            }
+        }
+    }
+    None
 }
 
 /// Expand query terms with lexical relations (synonyms, hypernyms, ...).
@@ -82,14 +88,6 @@ pub fn expand_query_terms(input_terms: &[String], lang: Lang) -> ExpandedQuery {
         };
     }
 
-    let Some(store) = STORE.get_or_init(load_store).as_ref() else {
-        return ExpandedQuery {
-            original_terms,
-            expanded_terms: Vec::new(),
-            unexpanded_non_english_terms: Vec::new(),
-        };
-    };
-
     let original_set: HashSet<String> = original_terms.iter().cloned().collect();
     let mut expanded = Vec::new();
     let mut unexpanded_non_english = Vec::new();
@@ -115,19 +113,18 @@ pub fn expand_query_terms(input_terms: &[String], lang: Lang) -> ExpandedQuery {
             continue;
         }
         let mut count = 0usize;
-        if let Some(related) = store.by_term.get(term) {
-            for rel in related {
+        if let Some(related) = related_words(term) {
+            for candidate in related {
                 if count >= MAX_EXPANSIONS_PER_TERM {
                     break;
                 }
-                let candidate = normalize_for_index(&rel.term);
                 if candidate.is_empty()
-                    || original_set.contains(&candidate)
-                    || expanded.contains(&candidate)
+                    || original_set.contains(candidate)
+                    || expanded.iter().any(|word: &String| word == candidate)
                 {
                     continue;
                 }
-                expanded.push(candidate);
+                expanded.push(candidate.to_string());
                 count += 1;
             }
         } else if term
@@ -146,81 +143,6 @@ pub fn expand_query_terms(input_terms: &[String], lang: Lang) -> ExpandedQuery {
         expanded_terms: expanded,
         unexpanded_non_english_terms: unexpanded_non_english,
     }
-}
-
-fn load_store() -> Option<LexicalStore> {
-    let mut store = LexicalStore::default();
-    let wn: Vec<Entry> = serde_json::from_slice(&decompress_gzip(WORDNET_DATA)?).ok()?;
-    let cn: Vec<Entry> = serde_json::from_slice(&decompress_gzip(CONCEPTNET_DATA)?).ok()?;
-
-    for e in wn {
-        let key = normalize_for_index(&e.term);
-        if key.is_empty() {
-            continue;
-        }
-        for rel in e.related {
-            if !matches!(rel.relation.as_str(), "Synonym" | "SimilarTo") {
-                continue;
-            }
-            add_related(&mut store, &key, rel);
-        }
-    }
-
-    for e in cn {
-        let key = normalize_for_index(&e.term);
-        if key.is_empty() {
-            continue;
-        }
-        for rel in e.related {
-            if !matches!(rel.relation.as_str(), "Synonym" | "SimilarTo" | "RelatedTo") {
-                continue;
-            }
-            if rel.relation == "RelatedTo" && rel.confidence < CONCEPTNET_MIN_CONFIDENCE {
-                continue;
-            }
-            add_related(&mut store, &key, rel);
-        }
-    }
-
-    for rels in store.by_term.values_mut() {
-        rels.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    }
-    Some(store)
-}
-
-/// The lexical files are stored gzip-compressed so the embedded vocabulary
-/// does not blow the crates.io package size limit; decompress at load.
-fn decompress_gzip(data: &[u8]) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut decoder = libflate::gzip::Decoder::new(data).ok()?;
-    let mut out = Vec::new();
-    decoder.read_to_end(&mut out).ok()?;
-    Some(out)
-}
-
-fn add_related(store: &mut LexicalStore, key: &str, rel: Related) {
-    let related_key = normalize_for_index(&rel.term);
-    store
-        .by_term
-        .entry(key.to_string())
-        .or_default()
-        .push(rel.clone());
-
-    if related_key.is_empty() || related_key == key {
-        return;
-    }
-    if !matches!(rel.relation.as_str(), "Synonym" | "SimilarTo") {
-        return;
-    }
-    store.by_term.entry(related_key).or_default().push(Related {
-        term: key.to_string(),
-        relation: rel.relation,
-        confidence: rel.confidence,
-    });
 }
 
 pub fn normalize_for_index(input: &str) -> String {

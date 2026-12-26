@@ -1,0 +1,26 @@
+// The built-in dictionary of related words, used to widen a search.
+//
+// It is compiled into Membrick and read in place, so any layout change only
+// needs both of these again:
+//
+//   flatc --rust --gen-all -o src/generated schemas/word_relations.fbs
+//   cargo test --lib write_word_relations -- --ignored
+
+namespace membrick.word_relations;
+
+table WordRelations {
+  // Every word once, one after the other.
+  text: string (required);
+  // Where each word ends in `text`; it starts where the previous one ends.
+  word_ends: [uint] (required);
+  // The words that have related ones, in text order, as positions in
+  // `word_ends`.
+  keys: [uint] (required);
+  // Where the list of each key ends in `related`; it starts where the
+  // previous one ends.
+  related_ends: [uint] (required);
+  // Related words, best first, as positions in `word_ends`.
+  related: [uint] (required);
+}
+
+root_type WordRelations;

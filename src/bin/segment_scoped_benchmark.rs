@@ -1270,8 +1270,8 @@ fn evidence_profile_for_sessions(
         if !sessions.contains(group_id) {
             continue;
         }
-        for entity in &record.key_entities {
-            let terms = normalized_tokens(&entity.text);
+        for entity in record.key_entities() {
+            let terms = normalized_tokens(entity.text);
             let label = entity.label.to_ascii_lowercase();
             if label.contains("person") || label == "per" {
                 profile.people.extend(terms.clone());
@@ -1284,8 +1284,8 @@ fn evidence_profile_for_sessions(
         for heading in &record.headings {
             profile.subjects.extend(normalized_tokens(heading));
         }
-        for term in &record.important_terms {
-            for token in normalized_tokens(&term.term) {
+        for term in record.important_terms() {
+            for token in normalized_tokens(term.term) {
                 if looks_like_benchmark_action(&token) {
                     profile.actions.insert(token);
                 } else {
@@ -1303,7 +1303,7 @@ fn evidence_profile_for_sessions(
                 .times
                 .insert(timestamp.get(..10).unwrap_or(timestamp).to_string());
         }
-        for temporal in &record.temporal_terms {
+        for temporal in record.temporal_terms() {
             profile.times.extend(normalized_tokens(temporal));
         }
     }
@@ -1451,7 +1451,7 @@ fn connection_diagnostics(
         if !selected_set.contains(session_id) {
             continue;
         }
-        if record.timestamp.is_some() || !record.temporal_terms.is_empty() {
+        if record.timestamp.is_some() || record.temporal_terms().len() > 0 {
             time_signal = true;
         }
         for term in record_connection_terms(record) {
@@ -1604,16 +1604,16 @@ fn local_memory_terms(diagnostics: &SegmentQueryDiagnostics) -> Vec<String> {
 
 fn record_connection_terms(record: &crate::index::DocRecord) -> HashSet<String> {
     let mut terms = HashSet::new();
-    for term in &record.important_terms {
-        terms.extend(normalized_tokens(&term.term));
+    for term in record.important_terms() {
+        terms.extend(normalized_tokens(term.term));
     }
-    for entity in &record.key_entities {
-        terms.extend(normalized_tokens(&entity.text));
+    for entity in record.key_entities() {
+        terms.extend(normalized_tokens(entity.text));
     }
     if let Some(topic) = &record.probable_topic {
         terms.extend(normalized_tokens(topic));
     }
-    for temporal in &record.temporal_terms {
+    for temporal in record.temporal_terms() {
         terms.extend(normalized_tokens(temporal));
     }
     terms

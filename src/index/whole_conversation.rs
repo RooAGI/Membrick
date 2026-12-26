@@ -22,11 +22,17 @@ const K1: f32 = 1.2;
 const B: f32 = 0.75;
 const MAX_QUESTION_WORDS: usize = 32;
 
-/// Which conversation each document of a lexical index belongs to.
+/// Marks a Tantivy document that this index does not know.
+const UNKNOWN_DOCUMENT: u32 = u32::MAX;
+
+/// Which memory and conversation each document of a lexical index belongs to.
 #[derive(Debug, Default)]
 pub(crate) struct ConversationMap {
-    /// By Tantivy segment and document. `None` for text that does not count.
-    documents: Vec<Vec<Option<(u32, u32)>>>,
+    /// Our document number, by Tantivy segment and document.
+    numbers: Vec<Vec<u32>>,
+    /// Place in `conversations`, by Tantivy segment and document. `None` for
+    /// text that does not count.
+    places: Vec<Vec<Option<u32>>>,
     /// Key and number of words of each conversation.
     conversations: Vec<(String, u32)>,
 }
@@ -51,21 +57,49 @@ fn counts_as_topic(content: &str) -> bool {
 }
 
 impl MemoryIndex {
-    fn conversation_map(&self, lexical: &LexicalIndex) -> tantivy::Result<ConversationMap> {
+    /// The memory behind a keyword hit. Tantivy also stores the ID, but reads
+    /// it from a compressed block that all searches share one lock for.
+    pub(super) fn doc_id_at(
+        &self,
+        lexical: &LexicalIndex,
+        address: tantivy::DocAddress,
+    ) -> tantivy::Result<Option<&str>> {
+        let number = self
+            .conversation_map(lexical)?
+            .numbers
+            .get(address.segment_ord as usize)
+            .and_then(|numbers| numbers.get(address.doc_id as usize))
+            .copied()
+            .unwrap_or(UNKNOWN_DOCUMENT);
+        Ok(self.doc_u32_to_id.get(number as usize).map(String::as_str))
+    }
+
+    /// Made by the first search that needs it.
+    fn conversation_map<'a>(
+        &self,
+        lexical: &'a LexicalIndex,
+    ) -> tantivy::Result<&'a ConversationMap> {
+        if let Some(map) = lexical.conversations.get() {
+            return Ok(map);
+        }
+        let built = self.build_conversation_map(lexical)?;
+        Ok(lexical.conversations.get_or_init(|| built))
+    }
+
+    fn build_conversation_map(&self, lexical: &LexicalIndex) -> tantivy::Result<ConversationMap> {
         let searcher = lexical.reader.searcher();
         let mut map = ConversationMap::default();
         let mut places: HashMap<String, u32> = HashMap::new();
         for segment in searcher.segment_readers() {
+            let mut numbers = vec![UNKNOWN_DOCUMENT; segment.max_doc() as usize];
             let mut documents = vec![None; segment.max_doc() as usize];
             let ids = segment.inverted_index(lexical.doc_id_f)?;
             let lengths = segment.get_fieldnorms_reader(lexical.content_f)?;
             for (number, id) in self.doc_u32_to_id.iter().enumerate() {
-                let Some(doc) = self.docs.get(id) else {
-                    continue;
-                };
-                if !counts_as_topic(&doc.content) {
-                    continue;
-                }
+                let doc = self
+                    .docs
+                    .get(id)
+                    .filter(|doc| counts_as_topic(&doc.content));
                 let term = tantivy::Term::from_field_text(lexical.doc_id_f, id);
                 let Some(mut found) = ids.read_postings(&term, IndexRecordOption::Basic)? else {
                     continue;
@@ -73,18 +107,22 @@ impl MemoryIndex {
                 while found.doc() != TERMINATED {
                     let at = found.doc();
                     if !segment.is_deleted(at) {
+                        numbers[at as usize] = number as u32;
+                    }
+                    if let Some(doc) = doc.filter(|_| !segment.is_deleted(at)) {
                         let key = conversation_key(doc.group_id.as_deref(), id);
                         let place = *places.entry(key).or_insert_with_key(|key| {
                             map.conversations.push((key.clone(), 0));
                             (map.conversations.len() - 1) as u32
                         });
                         map.conversations[place as usize].1 += lengths.fieldnorm(at);
-                        documents[at as usize] = Some((place, number as u32));
+                        documents[at as usize] = Some(place);
                     }
                     found.advance();
                 }
             }
-            map.documents.push(documents);
+            map.numbers.push(numbers);
+            map.places.push(documents);
         }
         Ok(map)
     }
@@ -98,13 +136,7 @@ impl MemoryIndex {
         let Some(lexical) = self.lexical.as_ref() else {
             return Ok(Vec::new());
         };
-        let map = match lexical.conversations.get() {
-            Some(map) => map,
-            None => {
-                let built = self.conversation_map(lexical)?;
-                lexical.conversations.get_or_init(|| built)
-            }
-        };
+        let map = self.conversation_map(lexical)?;
         let mut counts: Vec<(&str, Counts)> = map
             .conversations
             .iter()
@@ -114,8 +146,12 @@ impl MemoryIndex {
             })
             .collect();
         let searcher = lexical.reader.searcher();
-        for (segment, documents) in searcher.segment_readers().iter().zip(&map.documents) {
+        let documents = map.places.iter().zip(&map.numbers);
+        for (segment, (places, numbers)) in searcher.segment_readers().iter().zip(documents) {
             let index = segment.inverted_index(lexical.content_f)?;
+            // A document can hold several words of the question. Look it up in
+            // `allowed` once.
+            let mut checked: Vec<Option<bool>> = vec![None; places.len()];
             for (word, stem) in stems.iter().enumerate() {
                 // Stemming can change the last letter: "happy" and "happi".
                 let mut start = stem.as_str();
@@ -135,9 +171,12 @@ impl MemoryIndex {
                     let mut found = index
                         .read_postings_from_terminfo(terms.value(), IndexRecordOption::WithFreqs)?;
                     while found.doc() != TERMINATED {
-                        if let Some((place, number)) = documents[found.doc() as usize] {
+                        let at = found.doc() as usize;
+                        if let Some(place) = places[at] {
                             let visible = allowed.is_none_or(|allowed| {
-                                allowed.contains(&self.doc_u32_to_id[number as usize])
+                                *checked[at].get_or_insert_with(|| {
+                                    allowed.contains(&self.doc_u32_to_id[numbers[at] as usize])
+                                })
                             });
                             if visible {
                                 let entry = &mut counts[place as usize].1.found;

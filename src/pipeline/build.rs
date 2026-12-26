@@ -8,7 +8,7 @@ use crate::chunking::{
 use crate::claim_extractor::{
     extract_native_event_claims, ClaimExtractor, ConservativeClaimExtractor,
 };
-use crate::index::{DocRecord, MemoryIndex, Provenance};
+use crate::index::{DocRecord, MemoryIndex, Provenance, RecordDetails, RecordDraft};
 use crate::source::SourceDocument;
 use crate::temporal::extract_temporal_terms;
 use crate::tier1::{
@@ -25,9 +25,8 @@ use std::sync::Arc;
 /// semantic-tag layers judge.
 fn record_content_text(record: &DocRecord) -> String {
     record
-        .section_chunks
-        .iter()
-        .map(|c| c.content.as_str())
+        .section_chunks()
+        .map(|c| c.content)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -309,14 +308,14 @@ pub fn build_doc_records(
 
     attach_bekind_evidence_claims(&mut records);
 
-    Ok(records)
+    Ok(records.into_iter().map(RecordDraft::finish).collect())
 }
 
 /// Attach Bekind's explicit source-grounded relations to the existing
 /// persisted `top_claims` field. The batch call keeps this optional NLP work
 /// out of the per-document loop. No SourceDocument schema extension is
 /// needed: the claim points to evidence in the persisted document content.
-pub(crate) fn attach_bekind_evidence_claims(records: &mut [DocRecord]) {
+pub(crate) fn attach_bekind_evidence_claims(records: &mut [RecordDraft]) {
     if records.is_empty() || !crate::behood_query::is_enabled() {
         return;
     }
@@ -371,7 +370,7 @@ pub(crate) fn attach_bekind_evidence_claims(records: &mut [DocRecord]) {
                 start_byte: Some(signal.start_byte),
                 end_byte: Some(signal.end_byte),
             };
-            if let Some(claim) = record.top_claims.iter_mut().find(|claim| {
+            if let Some(claim) = record.details.top_claims.iter_mut().find(|claim| {
                 claim.subject == subject
                     && claim.predicate == predicate
                     && claim.object == signal.object
@@ -386,7 +385,7 @@ pub(crate) fn attach_bekind_evidence_claims(records: &mut [DocRecord]) {
                 claim.confidence = claim.confidence.max(signal.confidence);
                 continue;
             }
-            record.top_claims.push(crate::index::Claim {
+            record.details.top_claims.push(crate::index::Claim {
                 subject,
                 predicate,
                 object: signal.object,
@@ -407,7 +406,7 @@ pub(crate) fn build_doc_record_with_entities(
     doc: &Tier1DocInput,
     key_entities: Vec<Tier1Entity>,
     options: &PipelineOptions,
-) -> Result<DocRecord> {
+) -> Result<RecordDraft> {
     let term_ranker = select_term_ranker(&options.term_ranker);
     let important_terms = term_ranker.rank_terms(doc);
     let (ner_provider_name, term_ranker_name) = extraction_identity(options);
@@ -498,7 +497,7 @@ fn assemble_doc_record(
     ner_provider_name: &str,
     term_ranker_name: &str,
     options: &PipelineOptions,
-) -> DocRecord {
+) -> RecordDraft {
     // Grammar-accepted entity mentions (behood noun-phrase layer) join the
     // key entities with full score and provenance. The segment summary
     // indexes their literal (unstemmed) tokens in the entity channel, which
@@ -588,39 +587,41 @@ fn assemble_doc_record(
     // Use the enriched SourceDocument's key_phrases for the DocRecord.
     // DocRecord is a deterministic view of SourceDocument; no second way.
     let key_phrases = enriched_source.key_phrases.clone();
-    let mut record = DocRecord {
+    let mut record = RecordDraft {
         // Share the source document instead of copying its fields.
         document: Arc::clone(source_doc),
         probable_topic,
         doc_type_guess: guess_doc_type(&doc.headings, &doc.content),
-        temporal_terms,
-        key_entities,
-        important_terms,
-        section_chunks,
-        // Carry the source-level key phrases (and their extraction stamp)
-        // into the record so they survive a persist/reload round-trip.
-        key_phrases,
-        key_phrase_extraction_hash: source_doc.key_phrase_extraction_hash.clone(),
-        embedding: None,
-        top_claims: Vec::new(),
-        provenance: Provenance {
-            source: doc.source.clone(),
-            timestamp: source_doc.timestamp.clone(),
-            ner_provider: ner_provider_name.to_string(),
-            term_ranker: term_ranker_name.to_string(),
-            index_version: "v1-memory-hybrid".to_string(),
-        },
         // Stamped here so both build paths (single + batch) agree with the
         // cheap pre-build hash by construction.
         content_hash: doc_record_content_hash(source_doc, options),
-        semantic_tags,
+        key_phrase_extraction_hash: source_doc.key_phrase_extraction_hash.clone(),
+        details: RecordDetails {
+            temporal_terms,
+            key_entities,
+            important_terms,
+            section_chunks,
+            // Carry the source-level key phrases (and their extraction stamp)
+            // into the record so they survive a persist/reload round-trip.
+            key_phrases,
+            embedding: None,
+            top_claims: Vec::new(),
+            provenance: Provenance {
+                source: doc.source.clone(),
+                timestamp: source_doc.timestamp.clone(),
+                ner_provider: ner_provider_name.to_string(),
+                term_ranker: term_ranker_name.to_string(),
+                index_version: "v1-memory-hybrid".to_string(),
+            },
+            semantic_tags,
+        },
     };
     record.share_chunk_text();
 
     // Native event relations are a core part of the write path, independent
     // of the optional generic claim extractor. They are cheap clause rules
     // and make the same relationship evidence available to every query path.
-    record.top_claims = if options.claim_extraction {
+    record.details.top_claims = if options.claim_extraction {
         let extractor = ConservativeClaimExtractor;
         extractor.extract(&record).claims
     } else {

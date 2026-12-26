@@ -47,6 +47,7 @@ mod staged;
 #[cfg(test)]
 mod tests;
 mod trust_review;
+mod visible_documents;
 
 pub use as_of_search::SearchAsOf;
 pub(crate) use as_of_search::{document_times, valid_from_millis, AsOfView};
@@ -54,6 +55,7 @@ use key_phrases::KeyPhraseEnrichment;
 pub use mem0_filter::{Mem0FilterExpr, Mem0FilterOperator};
 use review::{SearchHistoryIndex, SearchReviewStateIndex};
 use search::RelationsCache;
+use visible_documents::VisibleDocumentsCache;
 pub use staged::StagedAddResponse;
 pub use trust_review::{
     ReviewMemoryRequest, ReviewMemoryResponse, ReviewQueueItem, ReviewQueuePage,
@@ -575,7 +577,11 @@ pub struct MemoryService {
     /// The owner and HTTP writer retain the same handle so searches never
     /// need to reopen or recompose either backing store.
     published_search_view: Option<Arc<std::sync::RwLock<Arc<MemoryService>>>>,
-    superseded_ids: HashSet<(String, String)>,
+    /// Shared with published views, and changed only through `Arc::make_mut`
+    /// or by replacing it, which is how `visible_documents` notices.
+    superseded_ids: Arc<HashSet<(String, String)>>,
+    /// Which memories the latest searches could show.
+    visible_documents: Mutex<VisibleDocumentsCache>,
     /// Text a person rejected, so writing it again does not bring it back.
     rejected_values: HashSet<String>,
     has_expiring_documents: bool,
@@ -866,21 +872,32 @@ impl MemoryService {
         request_id: Option<&str>,
         memory_ids: &[String],
     ) -> anyhow::Result<()> {
-        let Some(receipts_path) = self.receipts_path.as_ref() else {
-            return Ok(());
-        };
-        let record = MutationAuditRecord {
+        self.append_mutation_audits(&[MutationAuditRecord {
             recorded_at_ms: unix_time_ms(),
             action,
             user_id,
             request_id,
             memory_ids,
+        }])
+    }
+
+    /// Append one event per record with a single sync, so a batch does not
+    /// wait for the disk once per memory.
+    fn append_mutation_audits(&self, records: &[MutationAuditRecord]) -> anyhow::Result<()> {
+        let Some(receipts_path) = self.receipts_path.as_ref() else {
+            return Ok(());
         };
+        if records.is_empty() {
+            return Ok(());
+        }
         let result = (|| -> std::io::Result<()> {
             use std::io::Write;
             let path = receipts_path.with_file_name("mutations.jsonl");
-            let mut line = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
-            line.push(b'\n');
+            let mut lines = Vec::new();
+            for record in records {
+                serde_json::to_writer(&mut lines, record).map_err(std::io::Error::other)?;
+                lines.push(b'\n');
+            }
             let mut options = std::fs::OpenOptions::new();
             options.create(true).append(true);
             #[cfg(unix)]
@@ -889,7 +906,7 @@ impl MemoryService {
                 options.mode(0o600);
             }
             let mut file = options.open(path)?;
-            file.write_all(&line)?;
+            file.write_all(&lines)?;
             file.sync_all()
         })();
         result.map_err(|error| {
@@ -918,11 +935,6 @@ impl MemoryService {
     pub(crate) fn new(store: IndexStore) -> Self {
         crate::extension_host::initialize()
             .expect("compiled-in extensions must initialize successfully");
-        // Eagerly load the WordNet/ConceptNet lexical expansion store at
-        // service creation, not on the first query. The store is a
-        // process-wide OnceLock; lazy init costs ~2s (decompress + parse
-        // 2.3MB gzipped JSON) on the first query's hot path.
-        crate::preload_lexical_store();
         let source_documents = store.source_documents();
         let has_expiring_documents = source_documents
             .iter()
@@ -930,7 +942,9 @@ impl MemoryService {
         let has_session_observations = source_documents
             .iter()
             .any(|doc| is_session_observation(doc));
-        let superseded_ids = trust_review::superseded_ids(source_documents.iter().copied());
+        let superseded_ids = Arc::new(trust_review::superseded_ids(
+            source_documents.iter().copied(),
+        ));
         let rejected_values = trust_review::rejected_values(source_documents.iter().copied());
         let request_fingerprints = source_documents
             .into_iter()
@@ -958,6 +972,7 @@ impl MemoryService {
             workspace_store: None,
             published_search_view: None,
             superseded_ids,
+            visible_documents: Mutex::default(),
             rejected_values,
             has_expiring_documents,
             has_session_observations,
@@ -1072,16 +1087,19 @@ impl MemoryService {
             self.attach_receipt(response, request_key, &doc_ids);
         }
         self.persist_receipts(&new_receipt_keys);
-        for (response, (_, doc_ids)) in responses.iter().zip(audit_inputs.iter()) {
-            if !doc_ids.is_empty() {
-                self.append_mutation_audit(
-                    "add",
-                    &response.user_id,
-                    Some(&response.request_id),
-                    doc_ids,
-                )?;
-            }
-        }
+        let audits: Vec<_> = responses
+            .iter()
+            .zip(&audit_inputs)
+            .filter(|(_, (_, doc_ids))| !doc_ids.is_empty())
+            .map(|(response, (_, doc_ids))| MutationAuditRecord {
+                recorded_at_ms: unix_time_ms(),
+                action: "add",
+                user_id: &response.user_id,
+                request_id: Some(&response.request_id),
+                memory_ids: doc_ids,
+            })
+            .collect();
+        self.append_mutation_audits(&audits)?;
         Ok(responses)
     }
 
@@ -1565,7 +1583,7 @@ impl MemoryService {
             let replaces = doc.filters.get("supersedes_id").cloned();
             self.upsert(doc);
             if let Some(old_id) = replaces.filter(|_| !self.is_stored_as_rejected(&doc_id)) {
-                self.superseded_ids
+                Arc::make_mut(&mut self.superseded_ids)
                     .insert((request.user_id.clone(), old_id));
             }
         }
@@ -1803,7 +1821,11 @@ impl MemoryService {
                 .as_ref()
                 .is_some_and(|service| service.has_session_observations);
         if let Some(provider) = &provider_memory {
-            superseded_ids.extend(provider.superseded_ids.iter().cloned());
+            if superseded_ids.is_empty() {
+                superseded_ids = Arc::clone(&provider.superseded_ids);
+            } else {
+                Arc::make_mut(&mut superseded_ids).extend(provider.superseded_ids.iter().cloned());
+            }
             rejected_values.extend(provider.rejected_values.iter().cloned());
             request_fingerprints.extend(
                 provider
@@ -1818,13 +1840,13 @@ impl MemoryService {
         )?;
         let mut composed = composed;
         composed.set_published_generation(provider_generation);
-        crate::preload_lexical_store();
         Ok(Self {
             store: composed,
             workspace_owner_lock: None,
             workspace_store: None,
             published_search_view: None,
             superseded_ids,
+            visible_documents: Mutex::default(),
             rejected_values,
             has_expiring_documents,
             has_session_observations,
@@ -2406,7 +2428,7 @@ impl MemoryService {
         replacement
             .filters
             .insert("supersedes_id".to_string(), old_id.to_string());
-        self.superseded_ids
+        Arc::make_mut(&mut self.superseded_ids)
             .insert((user_id.to_string(), old_id.to_string()));
         // Metadata-only touch: the content is unchanged, so the store is
         // written directly without re-queuing key-phrase enrichment.

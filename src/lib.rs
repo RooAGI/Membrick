@@ -69,6 +69,7 @@ mod interned_text;
 mod integrations;
 mod lang;
 mod logging;
+mod mapped_file;
 /// Agent-facing search-result shaping, shared by the MCP `search` tools and
 /// the retrieval benchmark so both present hits identically.
 pub mod memory_api;
@@ -114,8 +115,43 @@ mod filters;
 mod graph;
 #[cfg(feature = "experimental")]
 mod ownership;
+#[allow(
+    clippy::all,
+    deprecated,
+    dead_code,
+    unused_imports,
+    unsafe_op_in_unsafe_fn,
+    mismatched_lifetime_syntaxes
+)]
+#[rustfmt::skip]
+#[path = "generated/record_format_generated.rs"]
+mod record_format_generated;
+use record_format_generated::membrick::record_format;
+#[allow(
+    clippy::all,
+    dead_code,
+    unused_imports,
+    unsafe_op_in_unsafe_fn,
+    mismatched_lifetime_syntaxes
+)]
+#[rustfmt::skip]
+#[path = "generated/word_relations_generated.rs"]
+mod word_relations_generated;
+use word_relations_generated::membrick::word_relations;
+#[allow(
+    clippy::all,
+    dead_code,
+    unused_imports,
+    unsafe_op_in_unsafe_fn,
+    mismatched_lifetime_syntaxes
+)]
+#[rustfmt::skip]
+#[path = "generated/search_tables_generated.rs"]
+mod search_tables_generated;
+use search_tables_generated::membrick::search_tables;
+#[cfg(test)]
+mod word_relations_builder;
 mod query_expansion;
-pub(crate) use query_expansion::preload_lexical_store;
 mod porter_stemmer;
 mod query_semantics;
 mod question_focus;

@@ -12,6 +12,7 @@ use super::diagnostics::*;
 use super::model::*;
 use super::query::*;
 use super::routing::*;
+use super::routing_postings::CatalogPostings;
 
 pub struct SegmentedMemoryIndex {
     pub segments: Vec<MemoryIndexSegment>,
@@ -145,9 +146,11 @@ impl SegmentedMemoryIndex {
         let mut segments = Vec::new();
         let mut summaries = HashMap::new();
         let mut connection_profiles = HashMap::new();
+        let mut postings = CatalogPostings::default();
         for (namespace, index) in std::iter::once(("workspace", workspace))
             .chain(provider.map(|index| ("provider", index)))
         {
+            postings.add_store(namespace, &index.catalog.postings);
             for segment in &index.segments {
                 let old_id = segment.segment_id.as_str();
                 let next_id = format!("{namespace}:{old_id}");
@@ -167,8 +170,13 @@ impl SegmentedMemoryIndex {
             }
         }
         validate_segments(&segments)?;
-        let catalog =
-            SegmentCatalog::from_parts(&segments, summaries, connection_profiles, generation);
+        let catalog = SegmentCatalog::with_postings(
+            &segments,
+            summaries,
+            connection_profiles,
+            postings,
+            generation,
+        );
         let global_statistics = GlobalBm25Statistics::from_indexes_with_generation(
             segments.iter().map(|segment| segment.index.as_ref()),
             generation,
@@ -976,27 +984,25 @@ impl SegmentedMemoryIndex {
 /// in place and append only the new turn's document. Other edits still use the
 /// normal delete-and-add path when their indexed fields change.
 fn lexical_fields_match(left: &DocRecord, right: &DocRecord) -> bool {
-    left.temporal_terms == right.temporal_terms
-        && left.section_chunks.len() == right.section_chunks.len()
+    left.temporal_terms().eq(right.temporal_terms())
+        && left.section_chunks().len() == right.section_chunks().len()
         && left
-            .section_chunks
-            .iter()
-            .zip(&right.section_chunks)
+            .section_chunks()
+            .zip(right.section_chunks())
             .all(|(left, right)| {
                 left.heading == right.heading
                     && left.content == right.content
-                    && left.important_terms == right.important_terms
-                    && left.key_entities == right.key_entities
+                    && left.important_terms().eq(right.important_terms())
+                    && left.key_entities().eq(right.key_entities())
             })
         && semantic_tags(left) == semantic_tags(right)
 }
 
 fn semantic_tags(record: &DocRecord) -> Vec<&str> {
     let mut tags = record
-        .key_phrases
-        .iter()
+        .all_key_phrases()
         .filter(|phrase| phrase.kind == "semantic_tag")
-        .map(|phrase| phrase.text.as_str())
+        .map(|phrase| phrase.text)
         .collect::<Vec<_>>();
     tags.sort_unstable();
     tags.dedup();
