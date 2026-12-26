@@ -1,0 +1,275 @@
+{
+  "server_revision": "2026d3f6c5fec2c62d9836e3aa654015c88849c3",
+  "benchmark": "search-throughput-harness",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "server_binary_sha256": "8c0af0cb05ea793fe43299a68ee6a5a12e8bcece925be232518ea86dde67d8ab",
+  "records": 23366,
+  "sessions": 23,
+  "requests_per_cell": 1000,
+  "warmup_requests_per_cell": 100,
+  "repetitions": 5,
+  "cache": "default",
+  "server": "membrick-server 0.14.0, release build",
+  "summary": {
+    "default": {
+      "c1": {
+        "throughput_median_req_s": 93.15,
+        "p50_median_ms": 10.863,
+        "p99_median_ms": 14.01
+      },
+      "c10": {
+        "throughput_median_req_s": 263.03,
+        "p50_median_ms": 35.955,
+        "p99_median_ms": 71.8
+      }
+    },
+    "routed": {
+      "c1": {
+        "throughput_median_req_s": 111.65,
+        "p50_median_ms": 8.962,
+        "p99_median_ms": 11.988
+      },
+      "c10": {
+        "throughput_median_req_s": 381.55,
+        "p50_median_ms": 25.964,
+        "p99_median_ms": 41.531
+      }
+    }
+  },
+  "runs": {
+    "default": [
+      {
+        "run": 1,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 10.846,
+            "p90_ms": 11.066,
+            "p99_ms": 14.01,
+            "mean_ms": 10.625,
+            "throughput_per_s": 93.97
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 35.145,
+            "p90_ms": 54.661,
+            "p99_ms": 72.057,
+            "mean_ms": 37.53,
+            "throughput_per_s": 265.69
+          }
+        ]
+      },
+      {
+        "run": 2,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 10.931,
+            "p90_ms": 11.629,
+            "p99_ms": 14.053,
+            "mean_ms": 10.832,
+            "throughput_per_s": 92.17
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 35.471,
+            "p90_ms": 53.416,
+            "p99_ms": 71.8,
+            "mean_ms": 37.364,
+            "throughput_per_s": 266.52
+          }
+        ]
+      },
+      {
+        "run": 3,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 10.943,
+            "p90_ms": 11.993,
+            "p99_ms": 15.674,
+            "mean_ms": 10.931,
+            "throughput_per_s": 91.32
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 38.97,
+            "p90_ms": 59.704,
+            "p99_ms": 85.747,
+            "mean_ms": 41.986,
+            "throughput_per_s": 237.24
+          }
+        ]
+      },
+      {
+        "run": 4,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 10.057,
+            "p90_ms": 11.044,
+            "p99_ms": 13.982,
+            "mean_ms": 10.455,
+            "throughput_per_s": 95.49
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 36.788,
+            "p90_ms": 55.791,
+            "p99_ms": 71.523,
+            "mean_ms": 39.152,
+            "throughput_per_s": 254.7
+          }
+        ]
+      },
+      {
+        "run": 5,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 10.863,
+            "p90_ms": 11.463,
+            "p99_ms": 13.909,
+            "mean_ms": 10.718,
+            "throughput_per_s": 93.15
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 35.955,
+            "p90_ms": 54.21,
+            "p99_ms": 65.796,
+            "mean_ms": 37.892,
+            "throughput_per_s": 263.03
+          }
+        ]
+      }
+    ],
+    "routed": [
+      {
+        "run": 1,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 8.962,
+            "p90_ms": 9.094,
+            "p99_ms": 11.988,
+            "mean_ms": 8.882,
+            "throughput_per_s": 112.37
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 26.147,
+            "p90_ms": 33.116,
+            "p99_ms": 41.531,
+            "mean_ms": 26.332,
+            "throughput_per_s": 378.06
+          }
+        ]
+      },
+      {
+        "run": 2,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 8.842,
+            "p90_ms": 9.056,
+            "p99_ms": 10.011,
+            "mean_ms": 8.549,
+            "throughput_per_s": 116.77
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 25.964,
+            "p90_ms": 32.617,
+            "p99_ms": 38.922,
+            "mean_ms": 26.021,
+            "throughput_per_s": 382.56
+          }
+        ]
+      },
+      {
+        "run": 3,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 8.936,
+            "p90_ms": 9.215,
+            "p99_ms": 19.0,
+            "mean_ms": 9.446,
+            "throughput_per_s": 105.66
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 26.942,
+            "p90_ms": 34.912,
+            "p99_ms": 44.015,
+            "mean_ms": 27.04,
+            "throughput_per_s": 367.91
+          }
+        ]
+      },
+      {
+        "run": 4,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 8.985,
+            "p90_ms": 9.751,
+            "p99_ms": 12.012,
+            "mean_ms": 9.074,
+            "throughput_per_s": 110.0
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 25.934,
+            "p90_ms": 32.932,
+            "p99_ms": 41.246,
+            "mean_ms": 26.035,
+            "throughput_per_s": 381.55
+          }
+        ]
+      },
+      {
+        "run": 5,
+        "measurements": [
+          {
+            "concurrency": 1,
+            "requests": 1000,
+            "p50_ms": 8.978,
+            "p90_ms": 9.769,
+            "p99_ms": 11.797,
+            "mean_ms": 8.94,
+            "throughput_per_s": 111.65
+          },
+          {
+            "concurrency": 10,
+            "requests": 1000,
+            "p50_ms": 24.229,
+            "p90_ms": 33.068,
+            "p99_ms": 44.507,
+            "mean_ms": 25.18,
+            "throughput_per_s": 394.96
+          }
+        ]
+      }
+    ]
+  }
+}

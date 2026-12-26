@@ -1,0 +1,253 @@
+{
+  "server_revision": "2026d3f6c5fec2c62d9836e3aa654015c88849c3",
+  "benchmark": "matched-mcp-http-ipc-file-queue-read-write",
+  "binary": "membrick-server 0.14.0, release build",
+  "binary_sha256": "8c0af0cb05ea793fe43299a68ee6a5a12e8bcece925be232518ea86dde67d8ab",
+  "python": "3.9.6",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "configuration": {
+    "iterations_per_transport": 3,
+    "seconds_per_run": 10.0,
+    "search_readers": 4,
+    "writer_interval_s": 0.5,
+    "connections": "fresh connection per request; atomic file request/response for file-queue",
+    "search_query": "relay valve amber quartz sequence",
+    "seeded_markdown_documents": 100
+  },
+  "runs": [
+    {
+      "transport": "http",
+      "repetition": 1,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 330.517917,
+      "readers": 4,
+      "search_requests": 18754,
+      "search_requests_per_s": 1875.4,
+      "search_latency": {
+        "p50_ms": 1.6556044999997965,
+        "p95_ms": 4.335753950000451,
+        "p99_ms": 7.5844877599999885,
+        "mean_ms": 2.096035688866379
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 20.369458999999424,
+        "p95_ms": 31.824062800000398,
+        "p99_ms": 95.13201256000016,
+        "mean_ms": 25.373471473684127
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "ipc",
+      "repetition": 1,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 308.5377499999993,
+      "readers": 4,
+      "search_requests": 20410,
+      "search_requests_per_s": 2041.0,
+      "search_latency": {
+        "p50_ms": 1.570083500000763,
+        "p95_ms": 4.156268600000334,
+        "p99_ms": 6.431224280000052,
+        "mean_ms": 1.9229398317491508
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 20.20916700000086,
+        "p95_ms": 30.383687799999144,
+        "p99_ms": 87.66343755999961,
+        "mean_ms": 24.413875157894754
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "file-queue",
+      "repetition": 1,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 1022.8282079999999,
+      "readers": 4,
+      "search_requests": 3008,
+      "search_requests_per_s": 300.8,
+      "search_latency": {
+        "p50_ms": 12.816229000000234,
+        "p95_ms": 18.72575844999852,
+        "p99_ms": 32.296142940000266,
+        "mean_ms": 13.30079223204786
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 38.293541999998126,
+        "p95_ms": 78.75469109999958,
+        "p99_ms": 95.2923718200021,
+        "mean_ms": 42.25684878947415
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "file-queue",
+      "repetition": 2,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 1022.3944580000009,
+      "readers": 4,
+      "search_requests": 3034,
+      "search_requests_per_s": 303.4,
+      "search_latency": {
+        "p50_ms": 12.817291999997593,
+        "p95_ms": 19.174235299998433,
+        "p99_ms": 29.381410029997642,
+        "mean_ms": 13.185054846077746
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 37.737166999995964,
+        "p95_ms": 55.529629699994025,
+        "p99_ms": 91.64515873999706,
+        "mean_ms": 39.99824552631468
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "http",
+      "repetition": 2,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 269.20612500000374,
+      "readers": 4,
+      "search_requests": 19229,
+      "search_requests_per_s": 1922.9,
+      "search_latency": {
+        "p50_ms": 1.598125000001005,
+        "p95_ms": 4.133767000001849,
+        "p99_ms": 6.91486548000285,
+        "mean_ms": 2.0460560955327654
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 39.1157910000004,
+        "p95_ms": 64.4264124999999,
+        "p99_ms": 80.66808249999767,
+        "mean_ms": 40.53099999999993
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "ipc",
+      "repetition": 2,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 259.3090830000051,
+      "readers": 4,
+      "search_requests": 19488,
+      "search_requests_per_s": 1948.8,
+      "search_latency": {
+        "p50_ms": 1.4839374999979782,
+        "p95_ms": 4.2668567000013935,
+        "p99_ms": 8.93110346000157,
+        "mean_ms": 2.025650262110047
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 39.710708000001205,
+        "p95_ms": 77.14980469999861,
+        "p99_ms": 114.80379374000039,
+        "mean_ms": 42.5444669999994
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "ipc",
+      "repetition": 3,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 283.9177500000005,
+      "readers": 4,
+      "search_requests": 14019,
+      "search_requests_per_s": 1401.9,
+      "search_latency": {
+        "p50_ms": 1.6599169999977903,
+        "p95_ms": 6.650228899995625,
+        "p99_ms": 11.254047500000294,
+        "mean_ms": 2.8168119320207854
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 41.86383400001148,
+        "p95_ms": 84.26705890000076,
+        "p99_ms": 94.71587817999506,
+        "mean_ms": 45.754734789477126
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "file-queue",
+      "repetition": 3,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 1025.0700830000028,
+      "readers": 4,
+      "search_requests": 3027,
+      "search_requests_per_s": 302.7,
+      "search_latency": {
+        "p50_ms": 12.812250000010295,
+        "p95_ms": 18.056874900004487,
+        "p99_ms": 29.331530500009514,
+        "mean_ms": 13.210565172778434
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 37.621415999993246,
+        "p95_ms": 52.31410410000153,
+        "p99_ms": 96.26455361999633,
+        "mean_ms": 38.09337710526213
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    },
+    {
+      "transport": "http",
+      "repetition": 3,
+      "duration_s": 10.0,
+      "startup_to_ready_ms": 273.14995799999053,
+      "readers": 4,
+      "search_requests": 16330,
+      "search_requests_per_s": 1633.0,
+      "search_latency": {
+        "p50_ms": 1.669604499994648,
+        "p95_ms": 4.940916850000575,
+        "p99_ms": 10.892613500000152,
+        "mean_ms": 2.425244658848754
+      },
+      "write_requests": 19,
+      "write_requests_per_s": 1.9,
+      "write_latency": {
+        "p50_ms": 54.5217909999991,
+        "p95_ms": 105.59546219999862,
+        "p99_ms": 144.18389243999712,
+        "mean_ms": 54.07368857894531
+      },
+      "errors": [],
+      "last_acknowledged_write": "write-19",
+      "last_write_visible_after_ack": true
+    }
+  ]
+}

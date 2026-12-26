@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Run a reproducible HTTP throughput comparison for index layouts.
+"""Measure HTTP search throughput on a freshly seeded server.
 
 Examples:
-  python3 comparison/throughput.py --mode single
-  python3 comparison/throughput.py --mode global
-  python3 comparison/throughput.py --mode segment
+  python3 comparison/throughput.py --mode default
+  python3 comparison/throughput.py --mode routed
 """
 import argparse
 import json
@@ -18,7 +17,8 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
-parser.add_argument("--mode", choices=("single", "global", "segment"), required=True)
+parser.add_argument("--mode", choices=("default", "routed"), default="default",
+                    help="default ranks every session; routed ranks only the ones the router picks")
 parser.add_argument("--server-bin", type=Path, default=ROOT / "target/release/server")
 parser.add_argument("--records", type=int, default=23366)
 parser.add_argument("--sessions", type=int, default=1,
@@ -35,10 +35,8 @@ if args.startup_timeout_seconds <= 0:
 index_dir = Path(tempfile.mkdtemp(prefix=f"membrick-throughput-{args.mode}.")).resolve()
 bind = f"127.0.0.1:{args.port}"
 command = [str(args.server_bin), "--bind", bind, "--index", str(index_dir), "--project-root", str(index_dir)]
-if args.mode == "single":
-    command.append("--single-index")
-elif args.mode == "global":
-    command.append("--global-index")
+if args.mode == "routed":
+    command.append("--no-fuse-global")
 server = subprocess.Popen(command, cwd=ROOT)
 try:
     health = f"http://{bind}/health"

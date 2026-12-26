@@ -5,6 +5,44 @@ different setups, so do not compare them with the
 [current result](benchmark-results.md#current-result). "Default" and "current"
 in the text below mean at the time of each run.
 
+## Query modes compared with v0.12.0 (2026-12-25)
+
+v0.12.0 merged the routed ranking with the all-segments ranking (**Fused** in
+the table). The routed segments then scored in both lists, which kept better
+matches in other segments out of the top 5.
+
+Any-hit session recall with the heuristic backend. Routed-only and fused used
+the server's default coverage-local router and five routed segments, and were
+measured on 2026-12-23. All segments was measured on 2026-12-25, after search
+also stopped matching the question against the extracted terms and names fields
+and started ranking whole conversations:
+
+| Dataset | Mode | @5 | @10 | @20 | MRR |
+|---|---|---:|---:|---:|---:|
+| LoCoMo, conversations 1, 3, 5, 7, 9 (786 questions) | Routed-only, v0.12.0 | 82.8% | 82.8% | 82.8% | 67.4% |
+| | Fused, v0.12.0 | 84.1% | 94.7% | 99.5% | 69.8% |
+| | All segments | **93.3%** | **96.7%** | 99.5% | **82.3%** |
+| LoCoMo, conversations 2, 4, 6, 8, 10 (750 questions) | Routed-only, v0.12.0 | 83.5% | 83.5% | 83.5% | 67.0% |
+| | Fused, v0.12.0 | 83.9% | 94.0% | 98.4% | 68.7% |
+| | All segments | **91.3%** | **95.3%** | **99.3%** | **80.0%** |
+| LongMemEval-S (500 questions) | Routed-only, v0.12.0 | 94.6% | 94.6% | 94.6% | 88.2% |
+| | Fused, v0.12.0 | 95.4% | 99.0% | 99.8% | 89.3% |
+| | All segments | **97.8%** | **99.2%** | 99.8% | **92.5%** |
+
+The changes were chosen by looking at the first LoCoMo half and LongMemEval-S.
+The second LoCoMo half was not used to choose them, so its gain is the fairer
+estimate.
+
+The cost of
+ranking every segment grows with their number: on a real project store with 627
+segments, 40 searches over HTTP on v0.12.0 had a median of 119 ms fused and
+35 ms routed-only.
+
+Per-question results are in
+[`session-recall-locomo-longmemeval-2026-12-23.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-23.json)
+and
+[`session-recall-locomo-longmemeval-2026-12-25.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json).
+
 ## Comparison with AgentMemory (2026-09-28)
 
 This older run compares two systems on the same 500 questions. Both
@@ -24,6 +62,55 @@ on commit dbf6496a.
 
 The comparison artifact is
 [`retrieval-longmemeval-500.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/retrieval-longmemeval-500.json).
+
+### System selection and scope
+
+We select comparison systems using four requirements:
+
+1. The project must be available for local, reproducible evaluation.
+2. It must expose a retrieval layer that returns ranked memory records.
+3. It must run against the same dataset, query set, and scoring formulas.
+4. The result must not depend on a hosted-only service or undisclosed model
+   configuration.
+
+This scope compares retrieval layers. Full agent runtimes should instead be
+compared with end-to-end tasks that measure answer accuracy, memory decisions,
+token use, and latency.
+
+| System | Role | Direct retrieval without a model? | Model required? | Embeddings required? | In this comparison? |
+|---|---|---:|---:|---:|---:|
+| Membrick | File-based retrieval and memory layer | Yes | No | No | Yes |
+| AgentMemory | Retrieval-oriented memory layer | Yes, in BM25 mode | No | No, in BM25 mode | Yes |
+| Mem0 | Model-assisted memory layer | No, for its standard semantic pipeline | Yes | Yes | No |
+| LangMem | Memory toolkit for LangGraph | No | Yes | Yes | No |
+| Letta | Stateful agent runtime with self-managed memory | No; evaluate end to end | Yes | Yes | No |
+
+“Yes” and “No” describe the standard configuration used for a fair semantic
+memory comparison. A project may provide additional backends, but those must
+be documented and tested separately rather than mixed into this result.
+
+### Selected comparator: AgentMemory
+
+AgentMemory is the selected comparator because it meets the retrieval-layer
+requirements without requiring a model or embedding provider in its BM25 mode.
+Both systems can therefore be evaluated on the same 500-question
+LongMemEval-S set using the same any-hit Recall@K, MRR, and NDCG@10 scorer.
+
+The comparison uses AgentMemory's local `POST /agentmemory/smart-search`
+endpoint and its BM25 result artifact. Membrick uses local `POST /search` with
+the same query set and top-k cutoffs (5, 10, and 20). Hosted Mem0 results and
+agent-runtime results are intentionally excluded because they answer a
+different evaluation question.
+
+### Rescored with the current version (2026-12-26)
+
+AgentMemory's September results next to Membrick 0.13.0, on the same 500
+questions and with the same scorer. AgentMemory was not run again.
+
+| System | Any-hit Recall@5 | Any-hit Recall@10 | Any-hit Recall@20 | MRR | NDCG@10 |
+|---|---:|---:|---:|---:|---:|
+| Membrick 0.13.0 | 97.8% | 99.2% | 99.8% | 92.5% | 92.1% |
+| AgentMemory, September 2026 | 87.0% | 94.8% | 98.4% | 71.6% | 73.0% |
 
 ## Miss-analysis run (2026-10-12)
 

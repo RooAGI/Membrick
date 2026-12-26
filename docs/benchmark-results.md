@@ -6,8 +6,7 @@ recency behavior, and corpus-scale performance without an agent client.
 ## Current result
 
 These are the numbers in the README, on the website and in the release notes.
-They use the server's default search. See [Query modes](#query-modes) for the
-comparison with v0.12.0. Earlier runs are in
+They use the server's default search. Earlier runs are in
 [Search quality history](benchmark-history.md).
 
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
@@ -65,43 +64,23 @@ results.
   Faster, but a search returns results from at most five segments, so asking
   for 10 or 20 sessions finds no more than asking for five.
 
-v0.12.0 merged the routed ranking with the all-segments ranking (**Fused** in
-the table). The routed segments then scored in both lists, which kept better
-matches in other segments out of the top 5.
+Any-hit session recall with the server's default search, measured on 2026-12-25:
 
-Any-hit session recall with the heuristic backend. Routed-only and fused used
-the server's default coverage-local router and five routed segments, and were
-measured on 2026-12-23. All segments was measured on 2026-12-25, after search
-also stopped matching the question against the extracted terms and names fields
-and started ranking whole conversations:
+| Dataset | @5 | @10 | @20 | MRR |
+|---|---:|---:|---:|---:|
+| LoCoMo, conversations 1, 3, 5, 7, 9 (786 questions) | 93.3% | 96.7% | 99.5% | 82.3% |
+| LoCoMo, conversations 2, 4, 6, 8, 10 (750 questions) | 91.3% | 95.3% | 99.3% | 80.0% |
+| LongMemEval-S (500 questions) | 97.8% | 99.2% | 99.8% | 92.5% |
 
-| Dataset | Mode | @5 | @10 | @20 | MRR |
-|---|---|---:|---:|---:|---:|
-| LoCoMo, conversations 1, 3, 5, 7, 9 (786 questions) | Routed-only, v0.12.0 | 82.8% | 82.8% | 82.8% | 67.4% |
-| | Fused, v0.12.0 | 84.1% | 94.7% | 99.5% | 69.8% |
-| | All segments | **93.3%** | **96.7%** | 99.5% | **82.3%** |
-| LoCoMo, conversations 2, 4, 6, 8, 10 (750 questions) | Routed-only, v0.12.0 | 83.5% | 83.5% | 83.5% | 67.0% |
-| | Fused, v0.12.0 | 83.9% | 94.0% | 98.4% | 68.7% |
-| | All segments | **91.3%** | **95.3%** | **99.3%** | **80.0%** |
-| LongMemEval-S (500 questions) | Routed-only, v0.12.0 | 94.6% | 94.6% | 94.6% | 88.2% |
-| | Fused, v0.12.0 | 95.4% | 99.0% | 99.8% | 89.3% |
-| | All segments | **97.8%** | **99.2%** | 99.8% | **92.5%** |
-
-The changes were chosen by looking at the first LoCoMo half and LongMemEval-S.
-The second LoCoMo half was not used to choose them, so its gain is the fairer
-estimate.
+For the same questions on v0.12.0, see
+[Search quality history](benchmark-history.md#query-modes-compared-with-v0120-2026-12-25).
 
 LoCoMo was converted to the LongMemEval input format so both datasets run
 through `haystack_scoped_benchmark` and `MemoryService`. The dataset's image
 captions and image search words are kept as text. Adversarial questions
-and four questions without usable evidence pointers are excluded. The cost of
-ranking every segment grows with their number: on a real project store with 627
-segments, 40 searches over HTTP on v0.12.0 had a median of 119 ms fused and
-35 ms routed-only.
+and four questions without usable evidence pointers are excluded.
 
 Per-question results are in
-[`session-recall-locomo-longmemeval-2026-12-23.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-23.json)
-and
 [`session-recall-locomo-longmemeval-2026-12-25.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json).
 
 ## Reproduce

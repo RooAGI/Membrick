@@ -1,0 +1,375 @@
+{
+  "server_revision": "2026d3f6c5fec2c62d9836e3aa654015c88849c3",
+  "benchmark": "http-mixed-read-write-load",
+  "created_at_utc": "2026-12-26T21:43:39.612994+00:00",
+  "host": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "machine": "arm64",
+    "processor": "arm"
+  },
+  "server": "membrick-server 0.14.0, release build",
+  "server_binary_sha256": "8c0af0cb05ea793fe43299a68ee6a5a12e8bcece925be232518ea86dde67d8ab",
+  "records_before_load": 23366,
+  "readers": 10,
+  "writers": 1,
+  "write_batch_records": 1,
+  "write_interval_ms": 1000,
+  "writer_session_group": "bench-session-0",
+  "writer_session_distribution": "concentrated",
+  "configured_phase_seconds": 65,
+  "configured_control_seconds": 65,
+  "repetitions": 3,
+  "runs": [
+    {
+      "repetition": 1,
+      "records_before_load": 23366,
+      "seed_sessions": 23,
+      "readers": 10,
+      "writers": 1,
+      "write_batch_records": 1,
+      "write_interval_ms": 1000,
+      "writer_session_group": "bench-session-0",
+      "writer_session_distribution": "concentrated",
+      "configured_phase_seconds": 65,
+      "configured_control_seconds": 65,
+      "phases": [
+        {
+          "phase": "read-only-control",
+          "reader_workers": 10,
+          "empty_search_responses": 0,
+          "reader_user_id": "bench-user",
+          "writer_user_id": "mixed-bench-user",
+          "writer_workers": 0,
+          "write_batch_records": 1,
+          "write_interval_ms": 1000,
+          "search": {
+            "operation": "search",
+            "elapsed_seconds": 65.031,
+            "requests": 16632,
+            "successful_requests": 16632,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 255.75,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": 36.241,
+              "p95": 61.212,
+              "p99": 78.152,
+              "mean": 39.085
+            }
+          },
+          "write": {
+            "operation": "write",
+            "elapsed_seconds": 65.031,
+            "requests": 0,
+            "successful_requests": 0,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 0.0,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": null,
+              "p95": null,
+              "p99": null,
+              "mean": null
+            }
+          },
+          "flush_seconds": 0.001,
+          "flush_status": 204,
+          "flush_error": null,
+          "published_write_records_per_second": 0.0,
+          "post_write_visibility": null
+        },
+        {
+          "phase": "concurrent-read-write",
+          "reader_workers": 10,
+          "empty_search_responses": 0,
+          "reader_user_id": "bench-user",
+          "writer_user_id": "mixed-bench-user",
+          "writer_workers": 1,
+          "write_batch_records": 1,
+          "write_interval_ms": 1000,
+          "search": {
+            "operation": "search",
+            "elapsed_seconds": 65.034,
+            "requests": 14379,
+            "successful_requests": 14379,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 221.1,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": 39.007,
+              "p95": 89.051,
+              "p99": 135.139,
+              "mean": 45.184
+            }
+          },
+          "write": {
+            "operation": "write",
+            "elapsed_seconds": 65.034,
+            "requests": 65,
+            "successful_requests": 65,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 1.0,
+            "records_accepted": 65,
+            "latency_ms": {
+              "p50": 17.965,
+              "p95": 29.387,
+              "p99": 94.402,
+              "mean": 19.792
+            }
+          },
+          "flush_seconds": 0.411,
+          "flush_status": 204,
+          "flush_error": null,
+          "published_write_records_per_second": 0.99,
+          "post_write_visibility": {
+            "checked": true,
+            "http_status": 200,
+            "written_record_visible": true,
+            "query": "Mixedloadunique64"
+          }
+        }
+      ]
+    },
+    {
+      "repetition": 2,
+      "records_before_load": 23366,
+      "seed_sessions": 23,
+      "readers": 10,
+      "writers": 1,
+      "write_batch_records": 1,
+      "write_interval_ms": 1000,
+      "writer_session_group": "bench-session-0",
+      "writer_session_distribution": "concentrated",
+      "configured_phase_seconds": 65,
+      "configured_control_seconds": 65,
+      "phases": [
+        {
+          "phase": "read-only-control",
+          "reader_workers": 10,
+          "empty_search_responses": 0,
+          "reader_user_id": "bench-user",
+          "writer_user_id": "mixed-bench-user",
+          "writer_workers": 0,
+          "write_batch_records": 1,
+          "write_interval_ms": 1000,
+          "search": {
+            "operation": "search",
+            "elapsed_seconds": 65.018,
+            "requests": 15447,
+            "successful_requests": 15447,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 237.58,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": 39.818,
+              "p95": 67.007,
+              "p99": 85.751,
+              "mean": 42.08
+            }
+          },
+          "write": {
+            "operation": "write",
+            "elapsed_seconds": 65.018,
+            "requests": 0,
+            "successful_requests": 0,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 0.0,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": null,
+              "p95": null,
+              "p99": null,
+              "mean": null
+            }
+          },
+          "flush_seconds": 0.0,
+          "flush_status": 204,
+          "flush_error": null,
+          "published_write_records_per_second": 0.0,
+          "post_write_visibility": null
+        },
+        {
+          "phase": "concurrent-read-write",
+          "reader_workers": 10,
+          "empty_search_responses": 0,
+          "reader_user_id": "bench-user",
+          "writer_user_id": "mixed-bench-user",
+          "writer_workers": 1,
+          "write_batch_records": 1,
+          "write_interval_ms": 1000,
+          "search": {
+            "operation": "search",
+            "elapsed_seconds": 65.029,
+            "requests": 14155,
+            "successful_requests": 14155,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 217.67,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": 39.763,
+              "p95": 94.518,
+              "p99": 141.261,
+              "mean": 45.927
+            }
+          },
+          "write": {
+            "operation": "write",
+            "elapsed_seconds": 65.029,
+            "requests": 65,
+            "successful_requests": 65,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 1.0,
+            "records_accepted": 65,
+            "latency_ms": {
+              "p50": 17.143,
+              "p95": 31.144,
+              "p99": 114.346,
+              "mean": 18.331
+            }
+          },
+          "flush_seconds": 0.389,
+          "flush_status": 204,
+          "flush_error": null,
+          "published_write_records_per_second": 0.99,
+          "post_write_visibility": {
+            "checked": true,
+            "http_status": 200,
+            "written_record_visible": true,
+            "query": "Mixedloadunique64"
+          }
+        }
+      ]
+    },
+    {
+      "repetition": 3,
+      "records_before_load": 23366,
+      "seed_sessions": 23,
+      "readers": 10,
+      "writers": 1,
+      "write_batch_records": 1,
+      "write_interval_ms": 1000,
+      "writer_session_group": "bench-session-0",
+      "writer_session_distribution": "concentrated",
+      "configured_phase_seconds": 65,
+      "configured_control_seconds": 65,
+      "phases": [
+        {
+          "phase": "read-only-control",
+          "reader_workers": 10,
+          "empty_search_responses": 0,
+          "reader_user_id": "bench-user",
+          "writer_user_id": "mixed-bench-user",
+          "writer_workers": 0,
+          "write_batch_records": 1,
+          "write_interval_ms": 1000,
+          "search": {
+            "operation": "search",
+            "elapsed_seconds": 65.031,
+            "requests": 16022,
+            "successful_requests": 16022,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 246.37,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": 38.706,
+              "p95": 62.584,
+              "p99": 75.715,
+              "mean": 40.574
+            }
+          },
+          "write": {
+            "operation": "write",
+            "elapsed_seconds": 65.031,
+            "requests": 0,
+            "successful_requests": 0,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 0.0,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": null,
+              "p95": null,
+              "p99": null,
+              "mean": null
+            }
+          },
+          "flush_seconds": 0.0,
+          "flush_status": 204,
+          "flush_error": null,
+          "published_write_records_per_second": 0.0,
+          "post_write_visibility": null
+        },
+        {
+          "phase": "concurrent-read-write",
+          "reader_workers": 10,
+          "empty_search_responses": 0,
+          "reader_user_id": "bench-user",
+          "writer_user_id": "mixed-bench-user",
+          "writer_workers": 1,
+          "write_batch_records": 1,
+          "write_interval_ms": 1000,
+          "search": {
+            "operation": "search",
+            "elapsed_seconds": 65.027,
+            "requests": 14906,
+            "successful_requests": 14906,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 229.23,
+            "records_accepted": 0,
+            "latency_ms": {
+              "p50": 38.659,
+              "p95": 77.011,
+              "p99": 129.29,
+              "mean": 43.61
+            }
+          },
+          "write": {
+            "operation": "write",
+            "elapsed_seconds": 65.027,
+            "requests": 65,
+            "successful_requests": 65,
+            "rejected_429": 0,
+            "other_errors": 0,
+            "requests_per_second": 1.0,
+            "records_accepted": 65,
+            "latency_ms": {
+              "p50": 16.208,
+              "p95": 24.745,
+              "p99": 29.772,
+              "mean": 16.155
+            }
+          },
+          "flush_seconds": 0.428,
+          "flush_status": 204,
+          "flush_error": null,
+          "published_write_records_per_second": 0.99,
+          "post_write_visibility": {
+            "checked": true,
+            "http_status": 200,
+            "written_record_visible": true,
+            "query": "Mixedloadunique64"
+          }
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "Each repetition uses a fresh server process and temporary index.",
+    "Read-only control and mixed phases are paired on one server and corpus per repetition.",
+    "Search queries vary by nonce to prevent repeated-query cache reuse in either phase.",
+    "Write requests are /add/batch calls with distinct request IDs.",
+    "Each writer can optionally wait between write batches to model sparse update rates.",
+    "HTTP 429 responses are counted as rejected writes, not retried.",
+    "Each mixed phase searches for a record from a successfully accepted write after load ends."
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "server_revision": "2026d3f6c5fec2c62d9836e3aa654015c88849c3",
+  "benchmark": "write-only-http-load",
+  "write_acknowledgement": "durable-staged",
+  "created_at_utc": "2026-12-26T21:36:37.249865+00:00",
+  "server_binary": "membrick-server 0.14.0, release build",
+  "server_binary_sha256": "8c0af0cb05ea793fe43299a68ee6a5a12e8bcece925be232518ea86dde67d8ab",
+  "tantivy_version": "v0.25.0",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "processor": "arm",
+  "records_before_each_cell": 23366,
+  "sessions": 23,
+  "writer_session_group": null,
+  "writer_session_distribution": "round-robin",
+  "write_endpoint": "/add/batch",
+  "writer_workers": 1,
+  "readers": 0,
+  "measured_seconds_per_cell": 65,
+  "warmup_requests_per_cell": 5,
+  "batch_sizes_add_requests": [
+    128
+  ],
+  "refresh_interval_ms": 250,
+  "refresh_batch_size_documents": 512,
+  "checkpoint_interval_seconds": 30,
+  "repetitions": 3,
+  "summary": {
+    "128": {
+      "request_throughput_median_per_s": 21.32,
+      "published_record_throughput_median_per_s": 2139.22,
+      "record_throughput_median_per_s": 2729.35,
+      "p50_latency_median_ms": 0.493,
+      "p95_latency_median_ms": 0.549,
+      "p99_latency_median_ms": 7.953
+    }
+  },
+  "runs": [
+    {
+      "repetition": 1,
+      "batch_size_add_requests": 128,
+      "seed_records": 23366,
+      "measured_seconds": 65.0,
+      "requests": 77796,
+      "successful_requests": 1386,
+      "rejected_429": 76410,
+      "other_errors": 0,
+      "accepted_records": 177408,
+      "request_throughput_per_s": 21.32,
+      "record_throughput_per_s": 2729.35,
+      "latency_ms": {
+        "p50": 0.493,
+        "p95": 0.549,
+        "p99": 7.965,
+        "mean": 0.795
+      },
+      "flush_seconds": 17.931,
+      "flush_status": 204,
+      "published_record_throughput_per_s": 2139.22,
+      "last_written_record_searchable": true
+    },
+    {
+      "repetition": 2,
+      "batch_size_add_requests": 128,
+      "seed_records": 23366,
+      "measured_seconds": 65.0,
+      "requests": 78625,
+      "successful_requests": 1386,
+      "rejected_429": 77239,
+      "other_errors": 0,
+      "accepted_records": 177408,
+      "request_throughput_per_s": 21.32,
+      "record_throughput_per_s": 2729.35,
+      "latency_ms": {
+        "p50": 0.496,
+        "p95": 0.55,
+        "p99": 7.953,
+        "mean": 0.787
+      },
+      "flush_seconds": 18.01,
+      "flush_status": 204,
+      "published_record_throughput_per_s": 2137.2,
+      "last_written_record_searchable": true
+    },
+    {
+      "repetition": 3,
+      "batch_size_add_requests": 128,
+      "seed_records": 23366,
+      "measured_seconds": 65.0,
+      "requests": 79285,
+      "successful_requests": 1386,
+      "rejected_429": 77899,
+      "other_errors": 0,
+      "accepted_records": 177408,
+      "request_throughput_per_s": 21.32,
+      "record_throughput_per_s": 2729.35,
+      "latency_ms": {
+        "p50": 0.489,
+        "p95": 0.543,
+        "p99": 7.952,
+        "mean": 0.78
+      },
+      "flush_seconds": 17.338,
+      "flush_status": 204,
+      "published_record_throughput_per_s": 2154.64,
+      "last_written_record_searchable": true
+    }
+  ]
+}
