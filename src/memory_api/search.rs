@@ -235,21 +235,6 @@ impl MemoryService {
             .collect()
     }
 
-    pub(crate) fn is_visible(&self, doc: &SourceDocument) -> bool {
-        let not_superseded = self.superseded_ids.is_empty()
-            || doc
-                .filters
-                .get(USER_FILTER)
-                .map(|user| (user.clone(), doc.doc_id.clone()))
-                .is_none_or(|key| !self.superseded_ids.contains(&key));
-        let not_expired = doc
-            .filters
-            .get("expires_at_ms")
-            .and_then(|value| value.parse::<u64>().ok())
-            .is_none_or(|expires_at| expires_at > unix_time_ms());
-        not_superseded && not_expired && !crate::source::is_rejected(&doc.filters)
-    }
-
     pub(super) fn requires_visibility_allow_list(&self) -> bool {
         // Keep expired and API-superseded documents out before ranking when
         // either lifecycle feature is present. Ordinary stores can use the
@@ -258,27 +243,6 @@ impl MemoryService {
             || self.has_session_observations
             || !self.superseded_ids.is_empty()
             || !self.rejected_values.is_empty()
-    }
-
-    fn visible_doc_ids_matching(&self, filters: &BTreeMap<String, String>) -> HashSet<String> {
-        use rayon::prelude::*;
-        let documents = self.store.unordered_source_documents().collect::<Vec<_>>();
-        documents
-            .into_par_iter()
-            .filter(|document| {
-                self.is_visible(document)
-                    && !is_session_observation(document)
-                    && filters.iter().all(|(key, value)| {
-                        document
-                            .filters
-                            .get(key)
-                            .is_some_and(|actual| actual == value)
-                    })
-            })
-            .map(|document| document.doc_id.clone())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect()
     }
 
     /// The single search implementation. ALL retrieval goes through this
@@ -674,7 +638,7 @@ impl MemoryService {
             .or(additional_allowed_doc_ids);
         let visible = (given.is_none() && self.requires_visibility_allow_list())
             .then(|| self.visible_doc_ids_matching(filters));
-        let additional_allowed_doc_ids = given.or(visible.as_ref());
+        let additional_allowed_doc_ids = given.or(visible.as_deref());
         let reference_date =
             reference_date.or_else(|| as_of.map(|view| view.reference_date.as_str()));
         // Prepare the question once. Session follow-ups must be resolved from
@@ -859,7 +823,7 @@ impl MemoryService {
             lexical = self.store.rank_whole_conversations(
                 query,
                 lexical,
-                additional_allowed_doc_ids.or(matching.as_ref()),
+                additional_allowed_doc_ids.or(matching.as_deref()),
             );
         }
         // Structured-fact path: dependency-parse relation evidence blends

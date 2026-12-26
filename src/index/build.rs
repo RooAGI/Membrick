@@ -1732,6 +1732,10 @@ impl MemoryIndex {
 
         let mut out = HashMap::new();
         for (score, addr) in top_docs {
+            if let Some(doc_id) = self.doc_id_at(lex, addr)? {
+                out.insert(doc_id.to_string(), score);
+                continue;
+            }
             let retrieved: TantivyDocument = searcher.doc(addr)?;
             if let Some(v) = retrieved.get_first(lex.doc_id_f) {
                 // Scoped locally: this trait's blanket impls shadow `String::as_str`

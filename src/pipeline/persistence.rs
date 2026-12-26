@@ -16,6 +16,7 @@ use crate::segments::SegmentManifest;
 use crate::semantic_relations::{SemanticRelationStore, SupersessionOptions};
 use crate::source::SourceDocument;
 use anyhow::Result;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::fs::OpenOptions;
@@ -32,6 +33,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
     prepared: &PreparedQuery,
     top_k: usize,
     filters: &std::collections::BTreeMap<String, String>,
+    // Stored documents that already match `filters`.
     additional_allowed_doc_ids: Option<&HashSet<String>>,
 ) -> Result<(Vec<SearchResult>, QueryTimings, QueryDiagnostics)> {
     let profile = std::env::var_os("MEMBRICK_QUERY_TIMINGS").is_some();
@@ -96,23 +98,10 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
             _ => None,
         }
     };
-    let filter_allowed = if let Some(additional_allowed) = additional_allowed_doc_ids {
-        Some(
-            source_docs
-                .iter()
-                .filter(|(doc_id, document)| {
-                    additional_allowed.contains(*doc_id)
-                        && filters.iter().all(|(key, value)| {
-                            document
-                                .filters
-                                .get(key)
-                                .is_some_and(|actual| actual == value)
-                        })
-                })
-                .map(|(doc_id, _)| doc_id.clone())
-                .collect::<HashSet<_>>(),
-        )
-    } else if filters.is_empty() || effective_filter_bitmap.is_some() {
+    let filter_allowed = if additional_allowed_doc_ids.is_some()
+        || filters.is_empty()
+        || effective_filter_bitmap.is_some()
+    {
         None
     } else if let MemoryIndexSnapshot::Segmented(segmented) = snapshot {
         // Build the routing scope from the per-segment bitmap postings. This
@@ -200,6 +189,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
     // document IDs are never read, and neither are they when a filter already
     // names the allowed documents. Avoid cloning every ID for those queries.
     let document_ids = if !needs_semantic_visibility
+        || additional_allowed_doc_ids.is_some()
         || effective_filter_bitmap.is_some()
         || filter_allowed.is_some()
     {
@@ -207,8 +197,29 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
     } else {
         source_docs.keys().cloned().collect::<Vec<_>>()
     };
-    let allowed_doc_ids =
-        prepared.semantic_allowed_doc_ids(filter_allowed, semantic_relations, &document_ids);
+    let allowed_doc_ids = match additional_allowed_doc_ids {
+        // A caller's list is often every memory, so copy it only when
+        // something in it has to go.
+        Some(allowed)
+            if needs_semantic_visibility
+                && semantic_relations
+                    .superseded_document_ids()
+                    .any(|doc_id| allowed.contains(doc_id)) =>
+        {
+            Some(Cow::Owned(
+                allowed
+                    .iter()
+                    .filter(|doc_id| !semantic_relations.is_superseded(doc_id))
+                    .cloned()
+                    .collect::<HashSet<_>>(),
+            ))
+        }
+        Some(allowed) => Some(Cow::Borrowed(allowed)),
+        None => prepared
+            .semantic_allowed_doc_ids(filter_allowed, semantic_relations, &document_ids)
+            .map(Cow::Owned),
+    };
+    let allowed_doc_ids = allowed_doc_ids.as_deref();
 
     let (results, timings, diagnostics) = match snapshot {
         MemoryIndexSnapshot::Segmented(segmented) => {
@@ -229,7 +240,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                 };
             let mut context = prepared.temporal_context();
             context.freshness_policy = options.freshness_policy;
-            context.allowed_doc_ids = allowed_doc_ids.as_ref();
+            context.allowed_doc_ids = allowed_doc_ids;
             context.allowed_doc_bitmap = filter_bitmap.as_ref();
             context.allowed_segment_doc_bitmaps = filter_segment_bitmaps.as_ref();
             let started = std::time::Instant::now();
@@ -333,7 +344,7 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
         MemoryIndexSnapshot::Single(index) => {
             let mut context = prepared.temporal_context();
             context.freshness_policy = options.freshness_policy;
-            context.allowed_doc_ids = allowed_doc_ids.as_ref();
+            context.allowed_doc_ids = allowed_doc_ids;
             context.allowed_doc_bitmap = effective_filter_bitmap
                 .as_ref()
                 .or_else(|| filter_bitmap.as_ref().filter(|_| allowed_doc_ids.is_none()));

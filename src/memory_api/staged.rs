@@ -65,7 +65,8 @@ impl MemoryService {
             // Frozen build inputs never retain a live writable workspace owner.
             workspace_store: None,
             published_search_view: None,
-            superseded_ids: self.superseded_ids.clone(),
+            superseded_ids: Arc::clone(&self.superseded_ids),
+            visible_documents: Mutex::default(),
             rejected_values: self.rejected_values.clone(),
             has_expiring_documents: self.has_expiring_documents,
             has_session_observations: self.has_session_observations,

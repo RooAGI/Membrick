@@ -1576,6 +1576,12 @@ impl IndexStore {
         self.source_docs.values().map(AsRef::as_ref)
     }
 
+    /// The table of source documents. It is changed only through
+    /// `Arc::make_mut`, so a weak reference to it tells whether it changed.
+    pub(crate) fn source_document_table(&self) -> &Arc<HashMap<String, Arc<SourceDocument>>> {
+        &self.source_docs
+    }
+
     pub fn source_document_by_id(&self, doc_id: &str) -> Option<&SourceDocument> {
         self.source_docs.get(doc_id).map(AsRef::as_ref)
     }

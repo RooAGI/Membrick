@@ -47,6 +47,7 @@ mod staged;
 #[cfg(test)]
 mod tests;
 mod trust_review;
+mod visible_documents;
 
 pub use as_of_search::SearchAsOf;
 pub(crate) use as_of_search::{document_times, valid_from_millis, AsOfView};
@@ -54,6 +55,7 @@ use key_phrases::KeyPhraseEnrichment;
 pub use mem0_filter::{Mem0FilterExpr, Mem0FilterOperator};
 use review::{SearchHistoryIndex, SearchReviewStateIndex};
 use search::RelationsCache;
+use visible_documents::VisibleDocumentsCache;
 pub use staged::StagedAddResponse;
 pub use trust_review::{
     ReviewMemoryRequest, ReviewMemoryResponse, ReviewQueueItem, ReviewQueuePage,
@@ -575,7 +577,11 @@ pub struct MemoryService {
     /// The owner and HTTP writer retain the same handle so searches never
     /// need to reopen or recompose either backing store.
     published_search_view: Option<Arc<std::sync::RwLock<Arc<MemoryService>>>>,
-    superseded_ids: HashSet<(String, String)>,
+    /// Shared with published views, and changed only through `Arc::make_mut`
+    /// or by replacing it, which is how `visible_documents` notices.
+    superseded_ids: Arc<HashSet<(String, String)>>,
+    /// Which memories the latest searches could show.
+    visible_documents: Mutex<VisibleDocumentsCache>,
     /// Text a person rejected, so writing it again does not bring it back.
     rejected_values: HashSet<String>,
     has_expiring_documents: bool,
@@ -936,7 +942,9 @@ impl MemoryService {
         let has_session_observations = source_documents
             .iter()
             .any(|doc| is_session_observation(doc));
-        let superseded_ids = trust_review::superseded_ids(source_documents.iter().copied());
+        let superseded_ids = Arc::new(trust_review::superseded_ids(
+            source_documents.iter().copied(),
+        ));
         let rejected_values = trust_review::rejected_values(source_documents.iter().copied());
         let request_fingerprints = source_documents
             .into_iter()
@@ -964,6 +972,7 @@ impl MemoryService {
             workspace_store: None,
             published_search_view: None,
             superseded_ids,
+            visible_documents: Mutex::default(),
             rejected_values,
             has_expiring_documents,
             has_session_observations,
@@ -1574,7 +1583,7 @@ impl MemoryService {
             let replaces = doc.filters.get("supersedes_id").cloned();
             self.upsert(doc);
             if let Some(old_id) = replaces.filter(|_| !self.is_stored_as_rejected(&doc_id)) {
-                self.superseded_ids
+                Arc::make_mut(&mut self.superseded_ids)
                     .insert((request.user_id.clone(), old_id));
             }
         }
@@ -1812,7 +1821,11 @@ impl MemoryService {
                 .as_ref()
                 .is_some_and(|service| service.has_session_observations);
         if let Some(provider) = &provider_memory {
-            superseded_ids.extend(provider.superseded_ids.iter().cloned());
+            if superseded_ids.is_empty() {
+                superseded_ids = Arc::clone(&provider.superseded_ids);
+            } else {
+                Arc::make_mut(&mut superseded_ids).extend(provider.superseded_ids.iter().cloned());
+            }
             rejected_values.extend(provider.rejected_values.iter().cloned());
             request_fingerprints.extend(
                 provider
@@ -1833,6 +1846,7 @@ impl MemoryService {
             workspace_store: None,
             published_search_view: None,
             superseded_ids,
+            visible_documents: Mutex::default(),
             rejected_values,
             has_expiring_documents,
             has_session_observations,
@@ -2414,7 +2428,7 @@ impl MemoryService {
         replacement
             .filters
             .insert("supersedes_id".to_string(), old_id.to_string());
-        self.superseded_ids
+        Arc::make_mut(&mut self.superseded_ids)
             .insert((user_id.to_string(), old_id.to_string()));
         // Metadata-only touch: the content is unchanged, so the store is
         // written directly without re-queuing key-phrase enrichment.
