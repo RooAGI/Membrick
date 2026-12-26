@@ -6234,4 +6234,17 @@ fn agent_search_hides_expired_and_replaced_memories() {
         .filter_map(|result| result["doc_id"].as_str())
         .collect();
     assert_eq!(doc_ids, [memory_document_id("user-a", "new", 0)], "{payload}");
+
+    // The list tool shows what was captured from agent sessions.
+    for (id, expires_at_ms) in [("captured-live", u64::MAX), ("captured-expired", 1)] {
+        let mut document = direct_doc(id, id);
+        document.source = format!("codex://project/{id}/outcome");
+        document
+            .filters
+            .insert("expires_at_ms".into(), expires_at_ms.to_string());
+        service.upsert(document);
+    }
+    let listed = service.list_memories_payload(10);
+    assert_eq!(listed["count"], 1, "{listed}");
+    assert_eq!(listed["memories"][0]["content"], "captured-live");
 }
