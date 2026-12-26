@@ -1,3 +1,4 @@
+use crate::interned_text::InternedText;
 use crate::lang::Lang;
 use crate::query_expansion::normalize_for_index;
 use crate::query_semantics::QueryRoutingIntent;
@@ -133,9 +134,13 @@ pub(crate) fn candidate_rerank_text(doc: &DocRecord) -> String {
     parts.join(" ")
 }
 
+/// Document postings of each term, best first, at most `cap` per term. Equal
+/// scores are ordered by document ID, so the same documents stay below the cap
+/// each time the index is built.
 pub(crate) fn derive_doc_postings(
     chunk_postings: &[Vec<(u32, f32)>],
     chunks: &[ChunkMeta],
+    doc_ids: &[String],
     cap: usize,
 ) -> Vec<Vec<(u32, f32)>> {
     chunk_postings
@@ -150,7 +155,11 @@ pub(crate) fn derive_doc_postings(
                     .or_insert(score);
             }
             let mut out: Vec<(u32, f32)> = doc_scores.into_iter().collect();
-            out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            out.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| doc_ids[a.0 as usize].cmp(&doc_ids[b.0 as usize]))
+            });
             out.truncate(cap);
             out
         })
@@ -170,15 +179,16 @@ pub(crate) fn cached_doc_rerank_text(index: &MemoryIndex, doc_u32: usize) -> Opt
 
 pub(crate) fn intern_rerank_tokens(
     tokens: Vec<String>,
-    lexicon: &mut Vec<String>,
-    token_ids: &mut HashMap<String, u32>,
+    lexicon: &mut Vec<InternedText>,
+    token_ids: &mut HashMap<InternedText, u32>,
 ) -> Vec<u32> {
     tokens
         .into_iter()
         .map(|token| {
-            if let Some(&token_id) = token_ids.get(&token) {
+            if let Some(&token_id) = token_ids.get(token.as_str()) {
                 return token_id;
             }
+            let token = InternedText::from(token);
             let token_id = lexicon.len() as u32;
             lexicon.push(token.clone());
             token_ids.insert(token, token_id);
@@ -591,11 +601,11 @@ pub(crate) fn aggregate_group_score(items: &[(usize, f32)], count_query: bool) -
     }
 }
 
-pub(crate) fn normalized_entity_keys(entities: &[Tier1Entity]) -> Vec<String> {
+pub(crate) fn normalized_entity_keys(entities: &[Tier1Entity]) -> Vec<InternedText> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for entity in entities {
-        let key = normalize_for_index(&entity.text);
+        let key = InternedText::from(normalize_for_index(&entity.text));
         if key.is_empty() || !seen.insert(key.clone()) {
             continue;
         }
@@ -606,11 +616,14 @@ pub(crate) fn normalized_entity_keys(entities: &[Tier1Entity]) -> Vec<String> {
 
 // normalize_for_index moved to query_expansion.rs and reused here.
 
-pub(crate) fn token_overlap_ratio(query_tokens: &[String], candidate_tokens: &[String]) -> f32 {
+pub(crate) fn token_overlap_ratio(
+    query_tokens: &[String],
+    candidate_tokens: &[impl AsRef<str>],
+) -> f32 {
     if query_tokens.is_empty() || candidate_tokens.is_empty() {
         return 0.0;
     }
-    let candidate_set: HashSet<&str> = candidate_tokens.iter().map(String::as_str).collect();
+    let candidate_set: HashSet<&str> = candidate_tokens.iter().map(AsRef::as_ref).collect();
     let matched = query_tokens
         .iter()
         .map(String::as_str)
@@ -621,7 +634,7 @@ pub(crate) fn token_overlap_ratio(query_tokens: &[String], candidate_tokens: &[S
 
 pub(crate) fn ngram_overlap_ratio(
     query_tokens: &[String],
-    candidate_tokens: &[String],
+    candidate_tokens: &[impl AsRef<str>],
     n: usize,
 ) -> f32 {
     if n == 0 || query_tokens.len() < n || candidate_tokens.len() < n {
@@ -635,7 +648,7 @@ pub(crate) fn ngram_overlap_ratio(
     if candidate_ngrams.is_empty() {
         return 0.0;
     }
-    let candidate_set: HashSet<Vec<String>> = candidate_ngrams.into_iter().collect();
+    let candidate_set: HashSet<Vec<&str>> =candidate_ngrams.into_iter().collect();
     let overlap = query_ngrams
         .into_iter()
         .filter(|g| candidate_set.contains(g))
@@ -643,14 +656,17 @@ pub(crate) fn ngram_overlap_ratio(
     overlap as f32 / query_tokens.len().saturating_sub(n - 1).max(1) as f32
 }
 
-fn build_ngrams(tokens: &[String], n: usize) -> Vec<Vec<String>> {
+fn build_ngrams(tokens: &[impl AsRef<str>], n: usize) -> Vec<Vec<&str>> {
     if n == 0 || tokens.len() < n {
         return Vec::new();
     }
-    tokens.windows(n).map(|win| win.to_vec()).collect()
+    tokens
+        .windows(n)
+        .map(|win| win.iter().map(AsRef::as_ref).collect())
+        .collect()
 }
 
-pub(crate) fn lcs_ratio(query_tokens: &[String], candidate_tokens: &[String]) -> f32 {
+pub(crate) fn lcs_ratio(query_tokens: &[String], candidate_tokens: &[impl AsRef<str>]) -> f32 {
     if query_tokens.is_empty() || candidate_tokens.is_empty() {
         return 0.0;
     }
@@ -658,7 +674,7 @@ pub(crate) fn lcs_ratio(query_tokens: &[String], candidate_tokens: &[String]) ->
     let mut cur = vec![0usize; candidate_tokens.len() + 1];
     for q in query_tokens {
         for (j, cand) in candidate_tokens.iter().enumerate() {
-            if q == cand {
+            if q == cand.as_ref() {
                 cur[j + 1] = prev[j] + 1;
             } else {
                 cur[j + 1] = cur[j].max(prev[j + 1]);

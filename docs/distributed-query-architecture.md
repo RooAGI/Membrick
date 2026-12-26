@@ -66,10 +66,9 @@ The following are correctness requirements, not implementation preferences:
                   session/group aggregation -> top K
 ```
 
-By default the coordinator runs this path twice: once over the routed segments
-and once over every segment. It merges the two rankings with reciprocal rank
-fusion, so a segment the router missed can still contribute. The server's
-`--no-fuse-global` flag keeps only the routed pass.
+By default the coordinator runs this path over every segment. The server's
+`--no-fuse-global` flag runs it over the routed segments only, so a segment the
+router missed cannot contribute.
 
 `SegmentedMemoryIndex` owns the segment collection, `SegmentCorpusStats`, and
 the cached BM25 provider for one generation. Its generation is the publishing

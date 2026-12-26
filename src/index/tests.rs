@@ -56,7 +56,7 @@ fn persistent_memory_index_build_waits_for_shared_tantivy_guard() {
 }
 
 fn lexical_test_doc(doc_id: &str, content: &str) -> DocRecord {
-    DocRecord {
+    crate::pipeline::PersistedDocRecord {
         doc_id: doc_id.to_string(),
         source: format!("source://{doc_id}"),
         content: content.into(),
@@ -96,12 +96,11 @@ fn lexical_test_doc(doc_id: &str, content: &str) -> DocRecord {
         content_hash: String::new(),
         semantic_tags: Vec::new(),
     }
+    .into()
 }
 
 #[test]
-fn prefix_lookup_picks_the_same_completion_in_every_trie() {
-    // Each trie node hashes with its own seed, so rebuilding the trie stands
-    // in for restarting the process.
+fn sorted_lexicon_finds_words_and_completes_the_shortest_first() {
     let words = [
         "deployment",
         "deploys",
@@ -109,18 +108,31 @@ fn prefix_lookup_picks_the_same_completion_in_every_trie() {
         "deployer",
         "deploying",
         "deploy-key",
+        // Length counts characters, not bytes.
+        "caf\u{e9}s",
+        "cafeine",
+        "a",
+        "\u{6771}\u{4eac}",
     ];
-    for _ in 0..50 {
-        let mut trie = super::model::LexiconTrie::new();
-        for (id, word) in words.iter().enumerate() {
-            trie.insert(word, id as u32);
-        }
-        // Shortest completion first, then alphabetical.
-        assert_eq!(trie.prefix_ids("deploy", 1), [1]);
-        assert_eq!(trie.prefix_ids("deploy", 3), [1, 2, 3]);
-        assert_eq!(trie.prefix_ids("deploy", 10), [1, 2, 3, 4, 5, 0]);
-        assert!(trie.prefix_ids("missing", 1).is_empty());
+    let lexicon = words
+        .iter()
+        .enumerate()
+        .map(|(id, word)| (word.to_string(), id as u32))
+        .collect();
+    let sorted = super::model::SortedLexicon::from_ids(&lexicon);
+    for (id, word) in words.iter().enumerate() {
+        assert_eq!(sorted.get(word), Some(id as u32), "{word}");
     }
+    for missing in ["", "deploy", "deploysz", "zzz"] {
+        assert_eq!(sorted.get(missing), None, "{missing}");
+    }
+    assert_eq!(sorted.prefix_ids("deploy", 1), [1]);
+    assert_eq!(sorted.prefix_ids("deploy", 3), [1, 2, 3]);
+    assert_eq!(sorted.prefix_ids("deploy", 10), [1, 2, 3, 4, 5, 0]);
+    assert_eq!(sorted.prefix_ids("caf", 10), [6, 7]);
+    assert_eq!(sorted.prefix_ids("\u{6771}", 1), [9]);
+    assert!(sorted.prefix_ids("missing", 1).is_empty());
+    assert!(super::model::SortedLexicon::default().prefix_ids("a", 1).is_empty());
 }
 
 #[test]
@@ -207,8 +219,158 @@ fn reopened_lexical_folder_serves_stored_contents_with_a_manual_reader() {
 }
 
 #[test]
+fn extracted_terms_and_names_do_not_count_as_text_but_still_find_the_record() {
+    let mut labelled = lexical_test_doc("labelled", "notes about the harvest");
+    let term = crate::tier1::RankedTerm {
+        term: "pineapple".into(),
+        score: 1.0,
+        source: "test".into(),
+    };
+    let entity = crate::tier1::Tier1Entity {
+        text: "pineapple".into(),
+        label: "KEY".into(),
+        start: 0,
+        end: 9,
+        score: Some(1.0),
+        source: "test".into(),
+    };
+    labelled.important_terms = vec![term];
+    labelled.key_entities = vec![entity];
+    labelled.section_chunks[0].important_terms = vec!["pineapple".into()];
+    labelled.section_chunks[0].key_entities = vec!["pineapple".into()];
+    let index = MemoryIndex::from_records(vec![
+        labelled,
+        lexical_test_doc("written", "pineapple canning notes"),
+    ]);
+
+    let text_hits = index.lexical_bm25("pineapple", 5, None).unwrap();
+    assert_eq!(text_hits.keys().collect::<Vec<_>>(), ["written"]);
+    let found = index.query("pineapple", 5);
+    assert!(found.iter().any(|result| result.doc_id == "labelled"));
+}
+
+#[test]
+fn only_words_written_like_code_count_as_code_names() {
+    for name in [
+        "run_search",
+        "`run_search`",
+        "_private_name",
+        "Store::open",
+        "query.rs",
+        "(src/index/query.rs),",
+        "Memory.init",
+    ] {
+        assert!(super::build::looks_like_code_name(name), "{name}");
+    }
+    for word in [
+        "search",
+        "opt-in",
+        "non-empty",
+        "and/or",
+        "e.g.",
+        "(i.e.",
+        "0.12.0",
+        "78.5%",
+        "done.",
+        "_",
+        "...",
+        "",
+    ] {
+        assert!(!super::build::looks_like_code_name(word), "{word}");
+    }
+}
+
+/// The scattered text repeats both words of the name, but never as the name.
+#[test]
+fn a_text_with_the_exact_name_outranks_one_with_only_its_words() {
+    let index = MemoryIndex::from_records(vec![
+        lexical_test_doc(
+            "scattered",
+            "run the search, then run another search, and search the last run again",
+        ),
+        lexical_test_doc(
+            "named",
+            "the change moved the retry loop out of run_search and into the caller",
+        ),
+    ]);
+
+    for query in ["run_search", "why does run_search fail", "`run_search`?"] {
+        let hits = index.lexical_bm25(query, 5, None).unwrap();
+        assert!(hits["named"] > hits["scattered"], "{query}: {hits:?}");
+    }
+    let hits = index.lexical_bm25("run search", 5, None).unwrap();
+    assert!(hits["scattered"] > hits["named"], "{hits:?}");
+}
+
+/// The tool output repeats the words of the question; the reply answers it.
+#[test]
+fn an_agents_reply_outranks_tool_output_unless_it_has_the_name_asked_for() {
+    let session_doc = |doc_id: &str, source: &str, content: &str| {
+        let mut doc = lexical_test_doc(doc_id, content);
+        doc.source = format!("{source}://project/{doc_id}/outcome");
+        doc
+    };
+    let results = |source: &str, query: &str| {
+        let index = MemoryIndex::from_records(vec![
+            session_doc(
+                "output",
+                source,
+                "Message 1 [response_item]:\n[tool result] retry loop caller retry_limit",
+            ),
+            session_doc(
+                "reply",
+                source,
+                "Message 1 [assistant]:\nThe retry loop moved into the caller for safety",
+            ),
+        ]);
+        index
+            .query(query, 5)
+            .into_iter()
+            .map(|result| result.doc_id)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(results("codex", "retry loop caller"), ["reply", "output"]);
+    assert_eq!(
+        results("claude-code", "retry loop caller"),
+        ["reply", "output"]
+    );
+    // Same texts from a source whose format is unknown keep their order.
+    assert_eq!(results("notes", "retry loop caller"), ["output", "reply"]);
+    assert_eq!(
+        results("codex", "retry loop retry_limit")[0],
+        "output",
+        "the output has the exact name"
+    );
+}
+
+/// The cap keeps the same documents however the index numbered them.
+#[test]
+fn documents_kept_below_the_posting_cap_do_not_depend_on_index_order() {
+    let kept = |doc_ids: Vec<String>| {
+        let chunks = (0..doc_ids.len() as u32)
+            .map(|doc_u32| super::model::ChunkMeta {
+                doc_u32,
+                chunk_id: format!("chunk-{doc_u32}"),
+                start_line: 1,
+                end_line: 1,
+            })
+            .collect::<Vec<_>>();
+        let postings = vec![(0..doc_ids.len() as u32).map(|id| (id, 0.8)).collect()];
+        super::helpers::derive_doc_postings(&postings, &chunks, &doc_ids, 3)[0]
+            .iter()
+            .map(|(doc_u32, _)| doc_ids[*doc_u32 as usize].clone())
+            .collect::<Vec<_>>()
+    };
+    let ids = (0..50).map(|id| format!("doc-{id:02}")).collect::<Vec<_>>();
+    let reversed = ids.iter().rev().cloned().collect::<Vec<_>>();
+    assert_eq!(kept(ids), ["doc-00", "doc-01", "doc-02"]);
+    assert_eq!(kept(reversed), ["doc-00", "doc-01", "doc-02"]);
+}
+
+#[test]
 fn timestamped_chunk_detects_chunk_level_temporal_anchor() {
-    let doc = DocRecord {
+    let doc = crate::pipeline::PersistedDocRecord {
         doc_id: "doc-1".to_string(),
         source: "source://doc-1".to_string(),
         content: "content".into(),
@@ -249,7 +411,7 @@ fn timestamped_chunk_detects_chunk_level_temporal_anchor() {
         semantic_tags: Vec::new(),
     };
 
-    assert!(doc_has_timestamped_chunk(&doc));
+    assert!(doc_has_timestamped_chunk(&doc.into()));
 }
 
 #[test]

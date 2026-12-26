@@ -188,6 +188,13 @@ pub(super) async fn search(
         )
             .into_response();
     }
+    if let Err(error) = request.as_of.validate() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": error.to_string()})),
+        )
+            .into_response();
+    }
     if let Some(auth) = auth.as_ref() {
         // The JWT subject owns both the documents and conversation context.
         // Ignore caller-provided scope so one user cannot mutate another
@@ -277,10 +284,7 @@ pub(super) async fn search(
         }
         let result = worker
             .read_view()
-            .and_then(|view| match request.filter_ast.as_ref() {
-                Some(filter_ast) => view.search_cached_with_filter_ast(request.request, filter_ast),
-                None => view.search_cached(request.request),
-            });
+            .and_then(|view| view.search_request_cached(request));
         state.telemetry.record_query(
             started.elapsed().as_millis() as u64,
             result.is_err(),
@@ -302,15 +306,9 @@ pub(super) async fn search(
     }
     let started = Instant::now();
     let result = match state.service.read() {
-        Ok(service) => {
-            let memory = service.memory_store(MemoryStore::Workspace);
-            match request.filter_ast.as_ref() {
-                Some(filter_ast) => {
-                    memory.search_cached_with_filter_ast(request.request, filter_ast)
-                }
-                None => memory.search_cached(request.request),
-            }
-        }
+        Ok(service) => service
+            .memory_store(MemoryStore::Workspace)
+            .search_request_cached(request),
         Err(_) => Err(anyhow::anyhow!("memory service lock poisoned")),
     };
     match result {

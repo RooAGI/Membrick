@@ -156,6 +156,7 @@ response limits, and status codes.
 | Atomic add transaction | `add_transaction` | `add_transaction` | `addTransaction` | `POST /add/batch` |
 | Search `filters`, `scope` | Yes | Yes | Yes | Yes |
 | Search `reference_date` and `options` | Yes | Yes | Yes | Yes |
+| Search `valid_at` and `known_at` | `SearchOptions::as_of` | Yes | `validAt`, `knownAt` | Yes |
 | Supersede / expire | `MemoryService` | No | No | No |
 
 Python, Node.js, and Rust `Memory.search` methods return the search hit

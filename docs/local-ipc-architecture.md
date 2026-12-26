@@ -261,9 +261,9 @@ content. Retired views release their entries when their last reader finishes.
 
 Published combined views reuse the segment indexes and omit the writer's
 semantic posting aggregate. Cross-document semantic relations and temporal
-facts remain available to retrieval. Checkpoints serialize borrowed records,
-and startup parses persisted JSON through a buffered reader, avoiding an extra
-copy of the complete file. The persisted record format is unchanged.
+facts remain available to retrieval. Checkpoints serialize borrowed records.
+Startup reads the record shards in parallel and holds each shard's JSON only
+while parsing it. The persisted record format is unchanged.
 
 Removing or replacing documents also removes obsolete pending posting keys.
 Persistent services cache at most 512 adjudication receipts after successful

@@ -55,12 +55,12 @@ impl LexicalDocTexts {
                 .join(" "),
             terms: chunks
                 .iter()
-                .flat_map(|chunk| chunk.important_terms.iter().map(String::as_str))
+                .flat_map(|chunk| chunk.important_terms.iter().map(|term| term.as_str()))
                 .collect::<Vec<_>>()
                 .join(" "),
             entities: chunks
                 .iter()
-                .flat_map(|chunk| chunk.key_entities.iter().map(String::as_str))
+                .flat_map(|chunk| chunk.key_entities.iter().map(|entity| entity.as_str()))
                 .collect::<Vec<_>>()
                 .join(" "),
             // Tags stay in their own field: categories ("leisure", "travel")

@@ -5,7 +5,7 @@
 
 use crate::memory_api::{
     AddRequest, AddRequestWithMetadata, AddResponse, ListResponse, Mem0FilterExpr, MemoryRecord,
-    Message, SearchMemory, SearchRequest, SearchRequestWithFilterAst, UpdateRequest,
+    Message, SearchAsOf, SearchMemory, SearchRequest, SearchRequestWithFilterAst, UpdateRequest,
     UpdateRequestWithMetadata,
 };
 use reqwest::Client as AsyncHttpClient;
@@ -154,6 +154,8 @@ pub struct SearchOptions {
     pub scope: Option<String>,
     pub filters: Option<std::collections::BTreeMap<String, String>>,
     pub reference_date: Option<String>,
+    /// Search as of an earlier date.
+    pub as_of: SearchAsOf,
 }
 impl Default for SearchOptions {
     fn default() -> Self {
@@ -164,6 +166,7 @@ impl Default for SearchOptions {
             scope: None,
             filters: None,
             reference_date: None,
+            as_of: SearchAsOf::default(),
         }
     }
 }
@@ -635,6 +638,7 @@ impl Memory {
         let request = SearchRequestWithFilterAst {
             request,
             filter_ast,
+            as_of: options.as_of,
         };
         decode::<MemorySearchResponse>(
             self.post_async("/v1/memories/search", &request, false)

@@ -38,14 +38,17 @@ exist only when the Flowboard extensions are linked into the host.
 
 ## Authentication
 
-Send JSON with `Content-Type: application/json`. The server supports three
+Send JSON with `Content-Type: application/json`. The server supports four
 modes, set in the server settings file.
 
 | Mode | Setting | How to authenticate |
 | --- | --- | --- |
-| None | neither `server_token` nor `jwt_secret` | No header. Loopback only. |
+| None | none of the settings below | No header. Loopback only. |
 | Shared token | `server_token` or `server_token_file` | `Authorization: Bearer <token>` (or `Token <token>`), or `x-api-key: <token>` |
 | JWT | `jwt_secret` | `Authorization: Bearer <jwt>` |
+| Team pass | `[identity]` | `Authorization: Bearer <pass>`. See [Teams with signed identity passes](../server.md#teams-with-signed-identity-passes) for its claims and what each role can call. |
+
+The next two paragraphs describe the `jwt_secret` mode.
 
 A JWT must be signed with HS256 and carry a non-empty `sub` and a valid `exp`.
 The `sub` is the authenticated `user_id`. Memory routes check any `user_id` in

@@ -389,6 +389,10 @@ impl GeminiMcp {
                     Ok(filters) => filters,
                     Err(message) => return Ok(error_response(id, -32602, &message)),
                 };
+                let as_of = match mcp_tools::search_as_of(&args) {
+                    Ok(as_of) => as_of,
+                    Err(message) => return Ok(error_response(id, -32602, &message)),
+                };
                 let mut service = self.store()?;
                 let service = service.as_mut().expect("initialized");
                 #[cfg(test)]
@@ -409,14 +413,16 @@ impl GeminiMcp {
                     Err(message) => return Ok(error_response(id, -32602, &message)),
                 };
                 let started = std::time::Instant::now();
-                let results = service.search_with_filters(
-                    query,
-                    self.provider.as_str(),
-                    session_id.as_deref(),
-                    top_k,
-                    &filters,
-                    None,
-                );
+                let results = service
+                    .search_with_filters_as_of(
+                        query,
+                        self.provider.as_str(),
+                        session_id.as_deref(),
+                        top_k,
+                        &filters,
+                        &as_of,
+                    )
+                    .map(|(results, _, _)| results);
                 let _ = crate::telemetry::record_project_query(
                     &self.root,
                     started.elapsed().as_millis() as u64,
@@ -525,7 +531,9 @@ fn tool_definitions(provider_display_name: &str) -> Vec<ToolDefinition> {
             description: format!("Search {name} project memory."),
             input_schema: schema(
                 json!({"query":{"type":"string"},"top_k":{"type":"integer"},"provider": mcp_tools::provider_argument_schema(),
-                        "filters": mcp_tools::filters_argument_schema(),"session_id": {"type": "string", "description": "Optional conversation session id for follow-up resolution against prior session state. When omitted, the search inherits the session most recently seen active in this workspace (tracked by Membrick hooks); omit entirely only for stateless search."}}),
+                        "filters": mcp_tools::filters_argument_schema(),
+                        "valid_at": mcp_tools::valid_at_argument_schema(),
+                        "known_at": mcp_tools::known_at_argument_schema(),"session_id": {"type": "string", "description": "Optional conversation session id for follow-up resolution against prior session state. When omitted, the search inherits the session most recently seen active in this workspace (tracked by Membrick hooks); omit entirely only for stateless search."}}),
                 vec!["query"],
             ),
         },

@@ -1,3 +1,4 @@
+use crate::interned_text::InternedText;
 use crate::lang::Lang;
 use crate::query_expansion::normalize_for_index;
 use crate::query_semantics::{
@@ -16,6 +17,7 @@ use tantivy::query::Bm25StatisticsProvider;
 use super::helpers::*;
 use super::model::*;
 use super::query_terms::*;
+use super::transcript_replies::{names_in_query, reply_score_factor};
 
 fn partial_sort_top_by<T>(
     items: &mut [T],
@@ -646,11 +648,20 @@ impl MemoryIndex {
             }
         }
         let mut query_entities: HashSet<String> = HashSet::new();
-        if self.entity_trie.get(&q).is_some() {
+        if self.sorted_entities.get(&q).is_some() {
             query_entities.insert(q.clone());
         }
+        // The extractor can take the first word of a sentence, such as "The",
+        // for a name, so common words of the query are not looked up as names.
+        let is_common_word = |term: &str| {
+            crate::tokenizer::is_stopword_for_lang(
+                term,
+                crate::tokenizer::TokenizerMode::Unstemmed,
+                query_lang,
+            )
+        };
         for term in &q_terms {
-            if self.entity_trie.get(term).is_some() {
+            if !is_common_word(term) && self.sorted_entities.get(term).is_some() {
                 query_entities.insert(term.clone());
             }
         }
@@ -720,7 +731,7 @@ impl MemoryIndex {
         if require_participation_evidence {
             if let Some(postings) = self.claim_to_docs.get(BEKIND_PARTICIPATION_POSTING) {
                 for posting in postings {
-                    if let Some(&doc_u32) = self.doc_id_to_u32.get(&posting.doc_id) {
+                    if let Some(&doc_u32) = self.doc_id_to_u32.get(posting.doc_id.as_str()) {
                         let delta = 0.7 * posting.score;
                         score_doc(
                             &mut candidates,
@@ -757,7 +768,7 @@ impl MemoryIndex {
         let posting_scoring_start = Instant::now();
 
         // Full-query entity hit.
-        if let Some(entity_u32) = self.entity_trie.get(&q) {
+        if let Some(entity_u32) = self.sorted_entities.get(&q) {
             if let Some(postings) = self.entity_postings_doc.get(entity_u32 as usize) {
                 for &(doc_u32, post_score) in postings {
                     let mut delta = FULL_QUERY_ENTITY_WEIGHT * post_score;
@@ -780,10 +791,12 @@ impl MemoryIndex {
 
         for term in &q_terms {
             let mut entity_ids = Vec::new();
-            if let Some(entity_u32) = self.entity_trie.get(term) {
+            if is_common_word(term) {
+                // Never a name match, exact or as the start of a longer name.
+            } else if let Some(entity_u32) = self.sorted_entities.get(term) {
                 entity_ids.push((entity_u32, 1.0f32));
             } else if term.len() >= 4 {
-                for entity_u32 in self.entity_trie.prefix_ids(term, 1) {
+                for entity_u32 in self.sorted_entities.prefix_ids(term, 1) {
                     entity_ids.push((entity_u32, ENTITY_PREFIX_MULTIPLIER));
                 }
             }
@@ -809,10 +822,10 @@ impl MemoryIndex {
                 }
             }
             let mut term_ids = Vec::new();
-            if let Some(term_u32) = self.term_trie.get(term) {
+            if let Some(term_u32) = self.sorted_terms.get(term) {
                 term_ids.push((term_u32, 1.0f32));
             } else if term.len() >= 4 {
-                for term_u32 in self.term_trie.prefix_ids(term, 1) {
+                for term_u32 in self.sorted_terms.prefix_ids(term, 1) {
                     term_ids.push((term_u32, IMPORTANT_TERM_PREFIX_MULTIPLIER));
                 }
             }
@@ -836,7 +849,7 @@ impl MemoryIndex {
             if self.claim_scoring {
                 if let Some(postings) = self.claim_to_docs.get(term) {
                     for posting in postings {
-                        if let Some(&doc_u32) = self.doc_id_to_u32.get(&posting.doc_id) {
+                        if let Some(&doc_u32) = self.doc_id_to_u32.get(posting.doc_id.as_str()) {
                             let delta = 0.7 * posting.score;
                             score_doc(
                                 &mut candidates,
@@ -856,7 +869,7 @@ impl MemoryIndex {
 
         // Expanded semantic terms are lower-weight than original terms.
         for term in &expanded_terms {
-            if let Some(entity_u32) = self.entity_trie.get(term) {
+            if let Some(entity_u32) = self.sorted_entities.get(term) {
                 if let Some(postings) = self.entity_postings_doc.get(entity_u32 as usize) {
                     for &(doc_u32, post_score) in postings {
                         let mut delta = EXPANDED_ENTITY_WEIGHT * post_score;
@@ -875,7 +888,7 @@ impl MemoryIndex {
                     }
                 }
             }
-            if let Some(term_u32) = self.term_trie.get(term) {
+            if let Some(term_u32) = self.sorted_terms.get(term) {
                 if let Some(postings) = self.term_postings_doc.get(term_u32 as usize) {
                     for &(doc_u32, post_score) in postings {
                         let delta = EXPANDED_TERM_WEIGHT * post_score;
@@ -894,7 +907,7 @@ impl MemoryIndex {
             if self.claim_scoring {
                 if let Some(postings) = self.claim_to_docs.get(term) {
                     for posting in postings {
-                        if let Some(&doc_u32) = self.doc_id_to_u32.get(&posting.doc_id) {
+                        if let Some(&doc_u32) = self.doc_id_to_u32.get(posting.doc_id.as_str()) {
                             let delta = 0.7 * 0.6 * posting.score;
                             score_doc(
                                 &mut candidates,
@@ -1088,7 +1101,7 @@ impl MemoryIndex {
                     continue;
                 };
                 let anchor_weight = (*anchor_score / (1.0 + *anchor_score)).clamp(0.0, 1.0);
-                for linked in &anchor_doc.doc_links {
+                for linked in &anchor_doc.links {
                     if let Some(&doc_u32) = self.doc_id_to_u32.get(linked) {
                         let Some(entry) = candidates.get_mut(&(doc_u32 as usize)) else {
                             continue;
@@ -1106,7 +1119,7 @@ impl MemoryIndex {
 
             let entity_graph_start = Instant::now();
             // Entity-graph proximity boost: overlap against anchor-entity set.
-            let mut anchor_entities: HashSet<String> = HashSet::new();
+            let mut anchor_entities: HashSet<InternedText> = HashSet::new();
             for (doc_u32, _) in &anchors {
                 if let Some(keys) = self.doc_key_entities.get(*doc_u32) {
                     for key in keys {
@@ -1254,6 +1267,7 @@ impl MemoryIndex {
             .collect::<Vec<_>>();
         let mut grouped_ranked_docs: HashMap<String, Vec<(usize, f32)>> = HashMap::new();
         let mut group_metadata: HashMap<String, (Option<String>, String)> = HashMap::new();
+        let query_names = names_in_query(query);
         for (doc_u32, score) in ranked_docs {
             let Some(doc_id) = self.doc_u32_to_id.get(doc_u32) else {
                 continue;
@@ -1261,6 +1275,9 @@ impl MemoryIndex {
             let Some(doc) = self.docs.get(doc_id) else {
                 continue;
             };
+            // The groups and their documents are sorted again below, so this
+            // changes the order of the results.
+            let score = score * reply_score_factor(doc, &query_names);
             let group_key = doc
                 .group_id
                 .clone()
@@ -1734,7 +1751,9 @@ impl MemoryIndex {
                 tokens
                     .iter()
                     .filter_map(|token_id| {
-                        self.rerank_token_lexicon.get(*token_id as usize).cloned()
+                        self.rerank_token_lexicon
+                            .get(*token_id as usize)
+                            .map(|token| token.to_string())
                     })
                     .collect()
             })

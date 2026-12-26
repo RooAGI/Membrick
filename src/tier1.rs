@@ -1,3 +1,4 @@
+use crate::interned_text::InternedText;
 use anyhow::Result;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -23,13 +24,13 @@ pub struct Tier1DocInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tier1Entity {
-    pub text: String,
-    pub label: String,
+    pub text: InternedText,
+    pub label: InternedText,
     pub start: usize,
     pub end: usize,
     #[serde(default)]
     pub score: Option<f32>,
-    pub source: String,
+    pub source: InternedText,
 }
 
 /// Provenance marker for key entities that came from the behood noun-phrase
@@ -48,9 +49,9 @@ pub struct Tier1DocEntities {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RankedTerm {
-    pub term: String,
+    pub term: InternedText,
     pub score: f32,
-    pub source: String,
+    pub source: InternedText,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -182,12 +183,12 @@ impl HeuristicKeyEntityRanker {
                 let score =
                     0.8 * freq_score + 0.7 * section_score + 1.2 * heading_score + 0.6 * pos_bonus;
                 Some(Tier1Entity {
-                    text,
-                    label: cand.label.to_string(),
+                    text: text.into(),
+                    label: cand.label.into(),
                     start: cand.start,
                     end: cand.end,
                     score: Some(score),
-                    source: "heuristic-scored".to_string(),
+                    source: "heuristic-scored".into(),
                 })
             })
             .collect();
@@ -200,12 +201,12 @@ impl HeuristicKeyEntityRanker {
         out.truncate(12);
         if out.is_empty() {
             out.push(Tier1Entity {
-                text: doc.source.clone(),
-                label: "DOC".to_string(),
+                text: doc.source.as_str().into(),
+                label: "DOC".into(),
                 start: 0,
                 end: doc.source.len(),
                 score: Some(0.3),
-                source: "heuristic-scored".to_string(),
+                source: "heuristic-scored".into(),
             });
         }
         out
@@ -440,12 +441,12 @@ impl KeyEntityRanker for SpacyKeyEntityRanker {
                 .entities
                 .into_iter()
                 .map(|e| Tier1Entity {
-                    text: e.text,
-                    label: e.label,
+                    text: e.text.into(),
+                    label: e.label.into(),
                     start: e.start,
                     end: e.end,
                     score: e.score,
-                    source: "spacy".to_string(),
+                    source: "spacy".into(),
                 })
                 .collect();
             out.insert(doc.id, entities);
@@ -586,9 +587,9 @@ impl ImportantTermRanker for YakeStyleTermRanker {
             let disp_bonus = 1.0 + disp;
             let score = (count as f32 / total) * pos_bonus * disp_bonus * 100.0;
             out.push(RankedTerm {
-                term,
+                term: term.into(),
                 score,
-                source: self.name().to_string(),
+                source: self.name().into(),
             });
         }
         sorted_terms(out, 12)
@@ -661,9 +662,9 @@ impl ImportantTermRanker for RakeStyleTermRanker {
         let out = phrase_scores
             .into_iter()
             .map(|(term, score)| RankedTerm {
-                term,
+                term: term.into(),
                 score,
-                source: self.name().to_string(),
+                source: self.name().into(),
             })
             .collect();
         sorted_terms(out, 12)
@@ -711,9 +712,9 @@ impl ImportantTermRanker for CValueStyleTermRanker {
             let score = (words as f32).log2() * (*freq as f32 - nested_penalty).max(0.0);
             if score > 0.0 {
                 out.push(RankedTerm {
-                    term: phrase.clone(),
+                    term: phrase.as_str().into(),
                     score,
-                    source: self.name().to_string(),
+                    source: self.name().into(),
                 });
             }
         }
@@ -770,9 +771,9 @@ impl ImportantTermRanker for TextRankStyleTermRanker {
         let out = score
             .into_iter()
             .map(|(term, s)| RankedTerm {
-                term,
+                term: term.into(),
                 score: s,
-                source: self.name().to_string(),
+                source: self.name().into(),
             })
             .collect();
         sorted_terms(out, 12)

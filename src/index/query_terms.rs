@@ -8,8 +8,6 @@ use super::helpers::*;
 
 pub(crate) const LEXICAL_CONTENT_BOOST: f32 = 1.0;
 pub(crate) const LEXICAL_HEADINGS_BOOST: f32 = 1.4;
-pub(crate) const LEXICAL_TERMS_BOOST: f32 = 2.0;
-pub(crate) const LEXICAL_ENTITIES_BOOST: f32 = 2.4;
 /// Boost for the synthetic document terms (Luyi 2026-10-07): the doc's
 /// canonical definitional tags indexed as ordinary lexical terms in the
 /// `semantic_tags` field. Set high: a canonical match is definitional —
@@ -18,6 +16,11 @@ pub(crate) const LEXICAL_ENTITIES_BOOST: f32 = 2.4;
 /// Set by measurement on the 16Q probe (mem-05); revisit if
 /// retrieval-wide metrics shift.
 pub(crate) const LEXICAL_TAGS_BOOST: f32 = 5.0;
+
+/// Boost for a code or file name of the query that appears in the content as
+/// written. High enough to rank it over texts that only hold the words of the
+/// name, but a much higher value lets one name drown the rest of the question.
+pub(crate) const LEXICAL_EXACT_NAME_BOOST: f32 = 8.0;
 
 /// Boost for the `subword_content` field (Porter stems). Set very low:
 /// subword matches are a last-resort recall aid for morphological variants,

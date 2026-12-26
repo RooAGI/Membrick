@@ -95,6 +95,7 @@ nav:
           - Session events: api/dashboard/session-events.md
           - Recent events: api/dashboard/events.md
           - Search reviews: api/dashboard/search-reviews.md
+          - Review memories: api/dashboard/memories.md
           - Capture status: api/dashboard/captures.md
       - Operations:
           - Overview: api/operations/index.md
@@ -141,7 +142,7 @@ nav:
       - Know-how distillation: case-studies/know-how-distillation-membrick/membrick-know-how-case-study.md
       - Blender Christmas tree: case-studies/blender-christmas-tree/blender-christmas-tree-case-study.md
   - Releases:
-      - Unreleased: releases/unreleased.md
+      - 0.13.0: releases/0.13.0.md
       - 0.12.0: releases/0.12.0.md
       - 0.11.0: releases/0.11.0.md
       - 0.10.5: releases/0.10.5.md

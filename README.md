@@ -106,17 +106,26 @@ See [observability](docs/observability.md).
 
 ## Benchmarks
 
-LongMemEval-S, 500 questions, 2026-10-16, heuristic backend, no embeddings:
-any-hit Recall@5 / @10 / @20 **96.6% / 98.8% / 100.0%**, MRR **88.85%**,
-NDCG@10 **87.91%**, mean search **3.48 ms**.
-[Details](docs/benchmark-results.md)
+<!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+**97.8% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
+highest published score we have found for search that uses neither, as of December 2026.
+It also finds every needed session in the top 5 for 89.4% of the 470 questions
+that have an answer, ahead of the 87.9% Uteke gets with embeddings.
+[How it compares](https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md#compared-with-other-systems)
 
-LoCoMo session retrieval, 1,536 questions, 2026-12-23, server default search:
-any-hit Recall@5 / @10 / @20 **84.0% / 94.3% / 99.0%**. This measures whether
-search finds the right session, not whether an agent answers correctly, so it is
-not comparable to the answer scores other projects publish. BEAM has not been
-run. [Details](docs/benchmark-results.md#query-modes-fused-by-default) ·
-[Per-question results](comparison/results/session-recall-locomo-longmemeval-2026-12-23.json)
+| Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
+|---|---:|---:|---:|---:|---:|
+| LongMemEval-S | 500 | **97.8%** | **99.2%** | **99.8%** | **92.5%** |
+| LoCoMo | 1,536 | **92.3%** | **96.0%** | **99.4%** | **81.2%** |
+
+Measured 2026-12-25 with the server's default search. Recall is
+any-hit: the share of questions where at least one right session is in the top
+results. It measures search, not whether an agent answers correctly.
+[Per-question results](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
+<!-- END GENERATED BENCHMARK HEADLINE -->
+
+[Methods and earlier results](docs/benchmark-results.md). These are not comparable to
+the answer scores other projects publish. BEAM has not been run.
 
 Token savings, same `routing-decision-supersession` scenario, diagnostics not
 guarantees: Claude, 3 runs per setup, fresh input tokens 128 → 32 (-75.0%),

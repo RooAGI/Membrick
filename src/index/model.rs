@@ -1,11 +1,12 @@
+use crate::interned_text::InternedText;
 use crate::query_semantics::{QueryEvidenceRequirements, QueryIntent, QueryRoutingIntent};
-use crate::source::KeyPhrase;
+use crate::source::{KeyPhrase, SourceDocument};
 use crate::tier1::{RankedTerm, Tier1Entity};
 use chrono::NaiveDate;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tantivy::query::Bm25StatisticsProvider;
 use tantivy::schema::Field;
 use tantivy::{Index, IndexReader, Searcher, Term};
@@ -139,19 +140,81 @@ mod claim_contract_tests {
     }
 }
 
-/// Read-only text that clones by reference. A record and a chunk that covers
-/// the whole record point at one copy of the text.
-#[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SharedText(Arc<str>);
+/// Read-only text that clones by reference. It is all of a text in memory or
+/// one piece of it, so a record and its chunks can use one copy. Two values
+/// are equal when they read the same, wherever the text is held.
+#[derive(Clone)]
+pub struct SharedText {
+    text: Arc<str>,
+    /// The piece this value reads, as byte offsets on character boundaries.
+    start: usize,
+    end: usize,
+}
 
 impl SharedText {
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text[self.start..self.end]
     }
 
-    /// Whether both values point at the same text in memory.
+    /// Whether both values read from the same text in memory.
     pub fn shares_with(&self, other: &SharedText) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.text, &other.text)
+    }
+
+    /// The first place at or after byte `from` where this text reads `piece`,
+    /// as a value that shares this text. Also returns the byte it starts at.
+    fn find_piece(&self, piece: &str, from: usize) -> Option<(usize, SharedText)> {
+        let at = from + self.as_str().get(from..)?.find(piece)?;
+        let start = self.start + at;
+        let found = SharedText {
+            text: Arc::clone(&self.text),
+            start,
+            end: start + piece.len(),
+        };
+        Some((at, found))
+    }
+}
+
+impl From<Arc<str>> for SharedText {
+    fn from(text: Arc<str>) -> Self {
+        let end = text.len();
+        Self {
+            text,
+            start: 0,
+            end,
+        }
+    }
+}
+
+impl Default for SharedText {
+    fn default() -> Self {
+        Self::from("")
+    }
+}
+
+impl PartialEq for SharedText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for SharedText {}
+
+impl std::hash::Hash for SharedText {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl PartialOrd for SharedText {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SharedText {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
     }
 }
 
@@ -159,73 +222,73 @@ impl std::ops::Deref for SharedText {
     type Target = str;
 
     fn deref(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl AsRef<str> for SharedText {
     fn as_ref(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl std::borrow::Borrow<str> for SharedText {
     fn borrow(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
 impl std::fmt::Debug for SharedText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&*self.0, f)
+        std::fmt::Debug::fmt(self.as_str(), f)
     }
 }
 
 impl std::fmt::Display for SharedText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&*self.0, f)
+        std::fmt::Display::fmt(self.as_str(), f)
     }
 }
 
 impl From<String> for SharedText {
     fn from(text: String) -> Self {
-        Self(Arc::from(text))
+        Self::from(Arc::<str>::from(text))
     }
 }
 
 impl From<&str> for SharedText {
     fn from(text: &str) -> Self {
-        Self(Arc::from(text))
+        Self::from(Arc::<str>::from(text))
     }
 }
 
 impl From<SharedText> for String {
     fn from(text: SharedText) -> Self {
-        text.0.to_string()
+        text.as_str().to_string()
     }
 }
 
 impl PartialEq<str> for SharedText {
     fn eq(&self, other: &str) -> bool {
-        &*self.0 == other
+        self.as_str() == other
     }
 }
 
 impl PartialEq<&str> for SharedText {
     fn eq(&self, other: &&str) -> bool {
-        &*self.0 == *other
+        self.as_str() == *other
     }
 }
 
 impl PartialEq<String> for SharedText {
     fn eq(&self, other: &String) -> bool {
-        &*self.0 == other.as_str()
+        self.as_str() == other.as_str()
     }
 }
 
 impl Serialize for SharedText {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -246,44 +309,36 @@ pub struct SectionChunk {
     pub end_line: usize,
     #[serde(default)]
     pub timestamp: Option<String>,
-    pub key_entities: Vec<String>,
-    pub important_terms: Vec<String>,
+    pub key_entities: Vec<InternedText>,
+    pub important_terms: Vec<InternedText>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What the index derives from one source document. The document's own fields
+/// (id, text, filters and so on) read as fields of the record.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "crate::pipeline::PersistedDocRecord")]
 pub struct DocRecord {
-    pub doc_id: String,
-    pub source: String,
-    #[serde(skip_serializing)]
-    pub content: SharedText,
-    pub timestamp: Option<String>,
-    pub doc_length: usize,
-    pub author_agent: Option<String>,
-    pub group_id: Option<String>,
-    #[serde(default)]
-    pub filters: std::collections::BTreeMap<String, String>,
+    /// The document this record was built from. The store holds the same one,
+    /// so its fields are in memory once. A changed document is a new value:
+    /// the record keeps the old one until it is rebuilt.
+    pub(crate) document: Arc<SourceDocument>,
     pub probable_topic: Option<String>,
     pub doc_type_guess: Option<String>,
-    pub headings: Vec<String>,
-    #[serde(default)]
-    pub doc_links: Vec<String>,
-    #[serde(default)]
-    pub temporal_terms: Vec<String>,
+    pub temporal_terms: Vec<InternedText>,
     pub key_entities: Vec<Tier1Entity>,
     pub important_terms: Vec<RankedTerm>,
     pub section_chunks: Vec<SectionChunk>,
     /// Key phrases extracted from the source content. They feed the lexical
     /// side of retrieval; persisting them here (in addition to the derived
     /// `key_entities`) lets a reopened index restore the source document
-    /// verbatim, including its extraction state.
-    #[serde(default)]
+    /// verbatim, including its extraction state. Unlike the document's own
+    /// phrases, these include the semantic tags.
     pub key_phrases: Vec<KeyPhrase>,
     /// Content hash the key phrases above were extracted from. An empty
     /// string means extraction has never completed for the current content;
     /// a hash matching the content means extraction is done (even when
     /// `key_phrases` is legitimately empty). A mismatch means the content
     /// changed after extraction and the phrases must be recomputed.
-    #[serde(default)]
     pub key_phrase_extraction_hash: String,
     pub embedding: Option<Vec<f32>>,
     pub top_claims: Vec<Claim>,
@@ -291,25 +346,84 @@ pub struct DocRecord {
     /// SHA-256 over every input that can change the record (source fields +
     /// extraction option identities). Empty means "unknown" (legacy persisted
     /// records) and forces a rebuild. See `doc_record_content_hash`.
-    #[serde(default)]
     pub content_hash: String,
     /// Synthetic semantic tags (Luyi 2026-10-07): bekind's canonical
     /// judgments (scope words like "weekend", "habitual", admitted kind
     /// tags) indexed as ordinary terms. Computed once at write time by
     /// MemoryService (the single write path), stored here, read by the
     /// index builder. No recomputation at index time.
-    #[serde(default)]
     pub semantic_tags: Vec<String>,
 }
 
+impl std::ops::Deref for DocRecord {
+    type Target = SourceDocument;
+
+    fn deref(&self) -> &SourceDocument {
+        &self.document
+    }
+}
+
+/// Lets tests adjust one field of a fixture. Production code never changes
+/// the document under a record.
+#[cfg(test)]
+impl std::ops::DerefMut for DocRecord {
+    fn deref_mut(&mut self) -> &mut SourceDocument {
+        Arc::make_mut(&mut self.document)
+    }
+}
+
+/// One flat object without the text. Stored records and cache fingerprints
+/// depend on these names and their order.
+impl Serialize for DocRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let document = &self.document;
+        let mut record = serializer.serialize_struct("DocRecord", 22)?;
+        record.serialize_field("doc_id", &document.doc_id)?;
+        record.serialize_field("source", &document.source)?;
+        record.serialize_field("timestamp", &document.timestamp)?;
+        record.serialize_field("doc_length", &document.doc_length)?;
+        record.serialize_field("author_agent", &document.author_agent)?;
+        record.serialize_field("group_id", &document.group_id)?;
+        record.serialize_field("filters", &document.filters)?;
+        record.serialize_field("probable_topic", &self.probable_topic)?;
+        record.serialize_field("doc_type_guess", &self.doc_type_guess)?;
+        record.serialize_field("headings", &document.headings)?;
+        record.serialize_field("doc_links", &document.links)?;
+        record.serialize_field("temporal_terms", &self.temporal_terms)?;
+        record.serialize_field("key_entities", &self.key_entities)?;
+        record.serialize_field("important_terms", &self.important_terms)?;
+        record.serialize_field("section_chunks", &self.section_chunks)?;
+        record.serialize_field("key_phrases", &self.key_phrases)?;
+        record.serialize_field("key_phrase_extraction_hash", &self.key_phrase_extraction_hash)?;
+        record.serialize_field("embedding", &self.embedding)?;
+        record.serialize_field("top_claims", &self.top_claims)?;
+        record.serialize_field("provenance", &self.provenance)?;
+        record.serialize_field("content_hash", &self.content_hash)?;
+        record.serialize_field("semantic_tags", &self.semantic_tags)?;
+        record.end()
+    }
+}
+
 impl DocRecord {
-    /// Point every chunk whose text is the record's whole text at the
-    /// record's copy. Most records are a single chunk, so without this the
-    /// store would hold all of its text twice.
-    pub fn share_whole_record_chunks(&mut self) {
+    /// Point every chunk at its piece of the record's text. Without this the
+    /// store would hold all of its text twice. A chunk that is not an exact
+    /// piece, for example because its line endings differ, keeps its own copy.
+    pub fn share_chunk_text(&mut self) {
+        let content = &self.document.content;
+        // Chunks are in reading order, so each search starts where the last
+        // chunk was found and a long record is not read again for every chunk.
+        let mut last_start = 0;
         for chunk in &mut self.section_chunks {
-            if !chunk.content.shares_with(&self.content) && chunk.content == self.content {
-                chunk.content = self.content.clone();
+            if chunk.content.shares_with(content) {
+                continue;
+            }
+            let found = content
+                .find_piece(&chunk.content, last_start)
+                .or_else(|| content.find_piece(&chunk.content, 0));
+            if let Some((start, piece)) = found {
+                chunk.content = piece;
+                last_start = start;
             }
         }
     }
@@ -317,13 +431,13 @@ impl DocRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntityPosting {
-    pub doc_id: String,
+    pub doc_id: InternedText,
     pub score: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TermPosting {
-    pub doc_id: String,
+    pub doc_id: InternedText,
     pub score: f32,
 }
 
@@ -335,8 +449,8 @@ pub(crate) struct SemanticChunkState {
     pub heading: String,
     pub start_line: usize,
     pub end_line: usize,
-    pub key_entities: Vec<String>,
-    pub important_terms: Vec<String>,
+    pub key_entities: Vec<InternedText>,
+    pub important_terms: Vec<InternedText>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -376,82 +490,73 @@ pub(crate) struct ChunkMeta {
     pub(crate) end_line: usize,
 }
 
+/// The words of one index in sorted order, each with its id. All words share
+/// one string: every segment holds two of these, so a tree with a map per
+/// letter costs far more memory than the words themselves.
 #[derive(Debug, Default, Clone)]
-struct TrieNode {
-    children: HashMap<char, usize>,
-    value: Option<u32>,
+pub(crate) struct SortedLexicon {
+    text: String,
+    /// Where each word ends in `text`; it starts where the previous one ends.
+    ends: Vec<usize>,
+    ids: Vec<u32>,
 }
 
-#[derive(Debug, Default, Clone)]
-pub(crate) struct LexiconTrie {
-    nodes: Vec<TrieNode>,
-}
-
-impl LexiconTrie {
-    pub(crate) fn new() -> Self {
-        Self {
-            nodes: vec![TrieNode::default()],
+impl SortedLexicon {
+    pub(crate) fn from_ids(lexicon: &HashMap<String, u32>) -> Self {
+        let mut words = lexicon.iter().collect::<Vec<_>>();
+        words.sort_unstable();
+        let mut sorted = Self {
+            text: String::with_capacity(words.iter().map(|(word, _)| word.len()).sum()),
+            ends: Vec::with_capacity(words.len()),
+            ids: Vec::with_capacity(words.len()),
+        };
+        for (word, &id) in words {
+            sorted.text.push_str(word);
+            sorted.ends.push(sorted.text.len());
+            sorted.ids.push(id);
         }
+        sorted
     }
 
-    pub(crate) fn insert(&mut self, key: &str, value: u32) {
-        let mut cur = 0usize;
-        for ch in key.chars() {
-            let next = if let Some(idx) = self.nodes[cur].children.get(&ch) {
-                *idx
+    fn word(&self, position: usize) -> &str {
+        let start = position.checked_sub(1).map_or(0, |i| self.ends[i]);
+        &self.text[start..self.ends[position]]
+    }
+
+    /// Position of the first word that is not before `key`.
+    fn lower_bound(&self, key: &str) -> usize {
+        let (mut low, mut high) = (0, self.ids.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.word(middle) < key {
+                low = middle + 1;
             } else {
-                let idx = self.nodes.len();
-                self.nodes.push(TrieNode::default());
-                self.nodes[cur].children.insert(ch, idx);
-                idx
-            };
-            cur = next;
+                high = middle;
+            }
         }
-        self.nodes[cur].value = Some(value);
+        low
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<u32> {
-        let mut cur = 0usize;
-        for ch in key.chars() {
-            cur = *self.nodes.get(cur)?.children.get(&ch)?;
-        }
-        self.nodes.get(cur)?.value
+        let position = self.lower_bound(key);
+        (position < self.ids.len() && self.word(position) == key).then(|| self.ids[position])
     }
 
     /// Up to `limit` entries that start with `prefix`, shortest first and
-    /// alphabetical within a length. Child maps are hashed, so walking them
-    /// directly would pick a different completion in every process.
+    /// alphabetical within a length.
     pub(crate) fn prefix_ids(&self, prefix: &str, limit: usize) -> Vec<u32> {
-        let mut cur = 0usize;
-        for ch in prefix.chars() {
-            let Some(next) = self
-                .nodes
-                .get(cur)
-                .and_then(|n| n.children.get(&ch))
-                .copied()
-            else {
-                return Vec::new();
-            };
-            cur = next;
-        }
-        let mut out = Vec::new();
-        let mut queue = std::collections::VecDeque::from([cur]);
-        while let Some(idx) = queue.pop_front() {
-            if let Some(v) = self.nodes[idx].value {
-                out.push(v);
-                if out.len() >= limit {
-                    break;
-                }
-            }
-            let mut children = self.nodes[idx]
-                .children
-                .iter()
-                .map(|(ch, next)| (*ch, *next))
-                .collect::<Vec<_>>();
-            children.sort_unstable();
-            queue.extend(children.into_iter().map(|(_, next)| next));
-        }
-        out
+        let mut matches = (self.lower_bound(prefix)..self.ids.len())
+            .map(|position| (self.word(position), position))
+            .take_while(|(word, _)| word.starts_with(prefix))
+            .map(|(word, position)| (word.chars().count(), position))
+            .collect::<Vec<_>>();
+        // Positions are already alphabetical.
+        matches.sort_unstable();
+        matches
+            .into_iter()
+            .take(limit)
+            .map(|(_, position)| self.ids[position])
+            .collect()
     }
 }
 
@@ -537,6 +642,8 @@ impl IntervalTree {
 #[derive(Serialize)]
 pub struct MemoryIndex {
     pub docs: HashMap<String, Arc<DocRecord>>,
+    /// Empty in an index that belongs to a segment. See
+    /// `MemoryIndex::release_data_search_never_reads`.
     pub entity_to_docs: HashMap<String, Vec<EntityPosting>>,
     pub term_to_docs: HashMap<String, Vec<TermPosting>>,
     pub claim_to_docs: HashMap<String, Vec<TermPosting>>,
@@ -580,19 +687,19 @@ pub struct MemoryIndex {
     #[allow(dead_code)]
     pub(crate) chunk_entities: Vec<Vec<u32>>,
     #[serde(skip_serializing)]
-    pub(crate) term_trie: LexiconTrie,
+    pub(crate) sorted_terms: SortedLexicon,
     #[serde(skip_serializing)]
-    pub(crate) entity_trie: LexiconTrie,
+    pub(crate) sorted_entities: SortedLexicon,
     #[serde(skip_serializing)]
     pub(crate) doc_interval_trees: Vec<IntervalTree>,
     #[serde(skip_serializing)]
-    pub(crate) doc_key_entities: Vec<Vec<String>>,
+    pub(crate) doc_key_entities: Vec<Vec<InternedText>>,
     #[serde(skip_serializing)]
     pub(crate) doc_rerank_texts: Vec<String>,
     #[serde(skip_serializing)]
     pub(crate) doc_rerank_tokens: Vec<Vec<u32>>,
     #[serde(skip_serializing)]
-    pub(crate) rerank_token_lexicon: Vec<String>,
+    pub(crate) rerank_token_lexicon: Vec<InternedText>,
     #[serde(skip_serializing)]
     pub(crate) doc_topic_tokens: Vec<Vec<String>>,
     #[serde(skip_serializing)]
@@ -616,9 +723,14 @@ pub(crate) struct LexicalIndex {
     /// A RAM index is carried forward across publications with a delta and an
     /// in-RAM commit, so publishing never opens, garbage-collects, or fsyncs
     /// a disk index. A disk-backed index (built at load) migrates to RAM on
-    /// its first refresh; the on-disk folder is only a load-time rebuild
-    /// target, never a per-publish write.
+    /// its first refresh; the on-disk folder is written at a checkpoint or by
+    /// a load-time rebuild, never per publish.
     pub(crate) ram_only: bool,
+    /// Whether the segment's folder on disk holds this index. Snapshots share
+    /// the index, so a checkpoint writes each changed segment once.
+    pub(crate) saved: std::sync::atomic::AtomicBool,
+    /// Built when a search first needs it.
+    pub(crate) conversations: OnceLock<super::whole_conversation::ConversationMap>,
     pub(crate) doc_id_f: Field,
     pub(crate) content_f: Field,
     pub(crate) headings_f: Field,

@@ -61,19 +61,18 @@ repository's [`benchmark/`](https://github.com/RooAGI/Membrick/tree/main/benchma
 and [`comparison/`](https://github.com/RooAGI/Membrick/tree/main/comparison)
 directories.
 
-## Our verified LongMemEval-S results
+## Our verified results
 
-These are 500 question-scoped queries using the current heuristic release
-backend and no embeddings.
+Each question searches only its own sessions, with the heuristic backend and no
+embeddings.
 
 ### Reading the two benchmark tracks
 
-The **500-question aggregate** covers the full scoped dataset and is the source
-of the website headline. The segmented benchmark also covers all 500 questions
-and includes its own single-index control. Keep its scores and latencies
-separate from the standalone headline because it uses a different harness and
-timing scope. The earlier 133-question multi-session comparison is retained as
-a historical slice.
+The table below is the current headline, also shown in the README, on the
+homepage and in the release notes. It uses the server's default search. The
+dated runs after it used a single index or another segment setup, so keep their
+scores and latencies separate from the headline. The earlier 133-question
+multi-session comparison is retained as a historical slice.
 
 Within either track, the metric name is significant: **Fractional Recall@K**
 (regular recall) measures the fraction of all relevant sessions recovered, while
@@ -87,22 +86,26 @@ is the average fraction of all correct answer sessions recovered in the top
 *K* results. Any-hit measures whether the search found usable evidence;
 fractional recall measures how much of the relevant evidence it found.
 
-<!-- BEGIN GENERATED LONGMEMEVAL-S 500-QUESTION HEADLINE -->
-**LongMemEval-S, 500 questions · 2026-10-16 · single index · heuristic NER · structured-fact retrieval · no embeddings**
+<!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+**97.8% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
+highest published score we have found for search that uses neither, as of December 2026.
+It also finds every needed session in the top 5 for 89.4% of the 470 questions
+that have an answer, ahead of the 87.9% Uteke gets with embeddings.
+[How it compares](https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md#compared-with-other-systems)
 
-| Metric | Result |
-|---|---:|
-| Fractional Recall@5 / @10 / @20 | 89.78% / 95.20% / 98.34% |
-| Any-hit Recall@5 / @10 / @20 | 96.6% / 98.8% / 100.0% |
-| MRR | 88.85% |
-| NDCG@10 | 87.91% |
-| Mean search time | 3.48 ms |
+| Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
+|---|---:|---:|---:|---:|---:|
+| LongMemEval-S | 500 | **97.8%** | **99.2%** | **99.8%** | **92.5%** |
+| LoCoMo | 1,536 | **92.3%** | **96.0%** | **99.4%** | **81.2%** |
 
-Source report: [`retrieval-longmemeval-500-2026-10-16-v0.6.1-32abbd6.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/retrieval-longmemeval-500-2026-10-16-v0.6.1-32abbd6.json).
-<!-- END GENERATED LONGMEMEVAL-S 500-QUESTION HEADLINE -->
+Measured 2026-12-25 with the server's default search. Recall is
+any-hit: the share of questions where at least one right session is in the top
+results. It measures search, not whether an agent answers correctly.
+[Per-question results](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
+<!-- END GENERATED BENCHMARK HEADLINE -->
 
-This generated summary is the latest standalone single-index run. The
-cross-system comparison and segmented experiments below are separate tracks.
+The cross-system comparison and segmented experiments below are separate
+tracks.
 
 ### Standalone session-level rerun (2026-10-12)
 

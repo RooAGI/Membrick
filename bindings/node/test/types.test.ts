@@ -17,6 +17,7 @@ void client.add([{ role: "user", content: "Remember this." }], "alice", {
   requestId: "request-1",
 })
 void session.search("What did Alice say?", { topK: 5 })
+void session.search("What did Alice say?", { validAt: "2026-03-01", knownAt: "2026-04-01" })
 void remoteClient.workspaceSearch("where is the guide?", "codex", { topK: 5 })
 void remoteClient.reviewSearch("workspace:search-1", undefined, { provider: "codex" })
 void remoteClient.reviewSearch(undefined, undefined, { provider: "codex", pageSize: 10 })

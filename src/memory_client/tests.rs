@@ -1100,6 +1100,7 @@ fn remote_get_list_update_delete_decode_results_and_send_ownership_context() {
         expires_at_ms: None,
         supersedes_id: None,
         metadata: Default::default(),
+        review: None,
     };
     let server_record = record.clone();
     let server = thread::spawn(move || {

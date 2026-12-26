@@ -11,6 +11,7 @@ use crate::segments::SegmentManifest;
 use crate::semantic_relations::{SemanticRelationStore, SupersessionOptions};
 use crate::source::SourceDocument;
 use anyhow::Result;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::fs::OpenOptions;
@@ -267,6 +268,17 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                     results,
                     diagnostics: Default::default(),
                 }
+            } else if options.fuse_global_arm {
+                // Rank every segment once. The routed segments are part of
+                // this ranking, so merging in a second, routed-only ranking
+                // would count them twice and lift them over better matches in
+                // segments the router did not pick.
+                segmented.query_all_segments_with_temporal_context_at_and_diagnostics(
+                    prepared.search_query(),
+                    top_k,
+                    context,
+                    prepared.reference_date(),
+                )
             } else if adaptive {
                 segmented
                     .query_with_adaptive_segment_enrichment_temporal_context_and_strategy(
@@ -289,59 +301,26 @@ pub(crate) fn execute_prepared_on_snapshot_parts(
                     prepared.reference_date(),
                 )
             };
-            // The corpus-wide ("global") arm is fused with the routed arm via
-            // reciprocal rank fusion when `fuse_global_arm` is set: a routed
-            // segment arm can miss when the router selects the wrong segments,
-            // so its ranking is fused with an all-segments ranking. Label-free
-            // (ranks only), so the two arms' score scales never crowd each
-            // other out. With a strong router the global arm rescues little
-            // and costs most of the query latency, so it can be disabled.
-            let fuse_global = options.fuse_global_arm && multi_segment;
-            let (results, global_diagnostics) = if fuse_global {
-                let global_output = segmented
-                    .query_all_segments_with_temporal_context_and_diagnostics(
-                        prepared.search_query(),
-                        top_k,
-                        context,
-                    );
-                let fused = crate::segments::reciprocal_rank_fusion(
-                    &[output.results.as_slice(), global_output.results.as_slice()],
-                    top_k,
-                );
-                (fused, Some(global_output.diagnostics))
-            } else {
-                (output.results, None)
-            };
             let timings = QueryTimings {
                 total_ms: started.elapsed().as_secs_f64() * 1000.0,
                 ..QueryTimings::default()
             };
-            // Diagnostics account for both arms: the fused ranking is drawn
-            // from the routed arm's candidates plus the global arm's.
-            let global_merged = global_diagnostics
-                .as_ref()
-                .map(|d| d.merged_result_count)
-                .unwrap_or(0);
-            let global_queried = global_diagnostics
-                .as_ref()
-                .map(|d| d.queried_segment_count)
-                .unwrap_or(0);
             if profile {
                 eprintln!(
                     "query_timing segmented_ms={:.3} total_ms={:.3} segments={}",
                     timings.total_ms,
                     query_started.elapsed().as_secs_f64() * 1000.0,
-                    output.diagnostics.queried_segment_count + global_queried
+                    output.diagnostics.queried_segment_count
                 );
             }
             let diagnostics = QueryDiagnostics {
-                candidates: output.diagnostics.merged_result_count + global_merged,
+                candidates: output.diagnostics.merged_result_count,
                 snapshot_generation: output.diagnostics.snapshot_generation,
                 shard_completeness: output.diagnostics.shard_completeness,
                 ..QueryDiagnostics::default()
             };
             (
-                prepared.annotate_semantic_results(results, semantic_relations, top_k),
+                prepared.annotate_semantic_results(output.results, semantic_relations, top_k),
                 timings,
                 diagnostics,
             )
@@ -566,12 +545,20 @@ pub(crate) fn current_time_ms() -> u64 {
 }
 
 /// Records do not store `concept`; a reopened store derives it this way.
-fn reconstructed_concept(record: &DocRecord) -> &str {
-    record
-        .headings
-        .first()
-        .or(record.probable_topic.as_ref())
-        .unwrap_or(&record.doc_id)
+pub(crate) fn reconstructed_concept<'a>(
+    headings: &'a [String],
+    probable_topic: Option<&'a String>,
+    doc_id: &'a String,
+) -> &'a str {
+    headings.first().or(probable_topic).unwrap_or(doc_id)
+}
+
+fn record_concept(record: &DocRecord) -> &str {
+    reconstructed_concept(
+        &record.headings,
+        record.probable_topic.as_ref(),
+        &record.doc_id,
+    )
 }
 
 pub(crate) fn source_document_from_record(record: &DocRecord) -> SourceDocument {
@@ -580,11 +567,11 @@ pub(crate) fn source_document_from_record(record: &DocRecord) -> SourceDocument 
         source: record.source.clone(),
         // A reopened store keeps one copy: the document shares the record's text.
         content: record.content.clone(),
-        concept: reconstructed_concept(record).to_string(),
+        concept: record_concept(record).to_string(),
         group_id: record.group_id.clone(),
         filters: record.filters.clone(),
         headings: record.headings.clone(),
-        links: record.doc_links.clone(),
+        links: record.links.clone(),
         timestamp: record.timestamp.clone(),
         doc_length: record.doc_length,
         author_agent: record.author_agent.clone(),
@@ -604,11 +591,11 @@ fn matches_reconstruction(doc: &SourceDocument, record: &DocRecord) -> bool {
     doc.doc_id == record.doc_id
         && doc.source == record.source
         && record.content == doc.content
-        && doc.concept == reconstructed_concept(record)
+        && doc.concept == record_concept(record)
         && doc.group_id == record.group_id
         && doc.filters == record.filters
         && doc.headings == record.headings
-        && doc.links == record.doc_links
+        && doc.links == record.links
         && doc.timestamp == record.timestamp
         && doc.doc_length == record.doc_length
         && doc.author_agent == record.author_agent
@@ -684,8 +671,8 @@ fn semantic_relations_fingerprint(
             field(&mut hasher, heading.as_bytes());
         }
         optional(&mut hasher, &record.probable_topic);
-        hasher.update((record.doc_links.len() as u64).to_le_bytes());
-        for link in &record.doc_links {
+        hasher.update((record.links.len() as u64).to_le_bytes());
+        for link in &record.links {
             field(&mut hasher, link.as_bytes());
         }
         optional(&mut hasher, &record.timestamp);
@@ -850,8 +837,8 @@ fn record_shard(doc_id: &str) -> usize {
 }
 
 fn read_semantic_records(path: &Path) -> Result<PersistedSemanticRecords> {
-    let persisted: PersistedSemanticRecords =
-        serde_json::from_reader(std::io::BufReader::new(fs::File::open(path)?))?;
+    // Parsing from memory is faster than parsing from a stream.
+    let persisted: PersistedSemanticRecords = serde_json::from_slice(&fs::read(path)?)?;
     if persisted.schema_version != STORE_SCHEMA_VERSION {
         anyhow::bail!(
             "semantic record schema mismatch at {}: found {}, expected {}",
@@ -882,10 +869,14 @@ fn read_record_shards(
     let Some(manifest) = read_record_shard_manifest(&shard_dir)? else {
         return Ok(None);
     };
-    let mut records = Vec::new();
-    for name in manifest.files.iter().flatten() {
-        records.extend(read_semantic_records(&shard_dir.join(name))?.records);
-    }
+    // Shards are independent. Collecting keeps the manifest's order.
+    let shards = manifest
+        .files
+        .par_iter()
+        .flatten()
+        .map(|name| Ok(read_semantic_records(&shard_dir.join(name))?.records))
+        .collect::<Result<Vec<_>>>()?;
+    let records = shards.into_iter().flatten().collect();
     let lifecycle = match chunk_lifecycle_path(store_paths) {
         Some(path) if path.exists() => serde_json::from_str(&fs::read_to_string(path)?)?,
         _ => Vec::new(),
@@ -964,10 +955,7 @@ pub(crate) fn load_semantic_state(
     let mut source_docs = HashMap::new();
     let mut records = HashMap::new();
     for record in restored_records {
-        source_docs.insert(
-            record.doc_id.clone(),
-            Arc::new(source_document_from_record(&record)),
-        );
+        source_docs.insert(record.doc_id.clone(), record.document.clone());
         records.insert(record.doc_id.clone(), Arc::new(record));
     }
     let mut chunk_lifecycle = persisted_lifecycle
@@ -1560,6 +1548,24 @@ mod checkpoint_buffer_tests {
             manifest.files.iter().flatten().count() + 1,
             "unreferenced shard files were left behind"
         );
+        fs::remove_dir_all(paths.root.unwrap()).unwrap();
+    }
+
+    #[test]
+    fn one_damaged_shard_fails_the_load_instead_of_dropping_its_records() {
+        let paths = temp_paths("damaged-shard");
+        let records = (0..200)
+            .map(|i| (format!("doc-{i}"), record(&format!("doc-{i}"), "kept")))
+            .collect::<HashMap<_, _>>();
+        persist_semantic_state(&paths, None, &records, &HashMap::new(), None).unwrap();
+        assert_eq!(loaded_contents(&paths).0.len(), 200);
+
+        let shard_dir = record_shard_dir(&paths).unwrap();
+        let manifest = read_record_shard_manifest(&shard_dir).unwrap().unwrap();
+        let name = manifest.files.iter().flatten().last().unwrap();
+        let bytes = fs::read(shard_dir.join(name)).unwrap();
+        fs::write(shard_dir.join(name), &bytes[..bytes.len() / 2]).unwrap();
+        assert!(read_record_shards(&paths).is_err());
         fs::remove_dir_all(paths.root.unwrap()).unwrap();
     }
 

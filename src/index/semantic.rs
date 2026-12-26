@@ -1,4 +1,5 @@
 use crate::ids::stable_chunk_id;
+use crate::interned_text::InternedText;
 use crate::query_expansion::normalize_for_index;
 use std::collections::{HashMap, HashSet};
 
@@ -9,6 +10,7 @@ pub(crate) fn build_semantic_doc_state(
     record: &DocRecord,
     claim_scoring: bool,
 ) -> SemanticDocState {
+    let posting_doc_id = InternedText::from(&record.doc_id);
     let mut state = SemanticDocState {
         doc_id: record.doc_id.clone(),
         chunk_ids: Vec::new(),
@@ -53,12 +55,14 @@ pub(crate) fn build_semantic_doc_state(
                 .iter()
                 .map(|e| normalize_for_index(&e.text))
                 .filter(|v| !v.is_empty())
+                .map(InternedText::from)
                 .collect(),
             important_terms: record
                 .important_terms
                 .iter()
                 .map(|t| normalize_for_index(&t.term))
                 .filter(|v| !v.is_empty())
+                .map(InternedText::from)
                 .collect(),
         }]
     } else {
@@ -89,7 +93,7 @@ pub(crate) fn build_semantic_doc_state(
                 .entry(key)
                 .or_default()
                 .push(TermPosting {
-                    doc_id: record.doc_id.clone(),
+                    doc_id: posting_doc_id.clone(),
                     score: 0.8,
                 });
         }
@@ -99,7 +103,7 @@ pub(crate) fn build_semantic_doc_state(
                 .entry(token)
                 .or_default()
                 .push(TermPosting {
-                    doc_id: record.doc_id.clone(),
+                    doc_id: posting_doc_id.clone(),
                     score: 0.4,
                 });
         }
@@ -113,7 +117,7 @@ pub(crate) fn build_semantic_doc_state(
                 .entry(key)
                 .or_default()
                 .push(EntityPosting {
-                    doc_id: record.doc_id.clone(),
+                    doc_id: posting_doc_id.clone(),
                     score: 0.9,
                 });
         }
@@ -128,7 +132,7 @@ pub(crate) fn build_semantic_doc_state(
                 .entry(BEKIND_PARTICIPATION_POSTING.to_string())
                 .or_default()
                 .push(TermPosting {
-                    doc_id: record.doc_id.clone(),
+                    doc_id: posting_doc_id.clone(),
                     score: claim.confidence.max(0.1),
                 });
         }
@@ -139,7 +143,7 @@ pub(crate) fn build_semantic_doc_state(
                     .entry(token)
                     .or_default()
                     .push(TermPosting {
-                        doc_id: record.doc_id.clone(),
+                        doc_id: posting_doc_id.clone(),
                         score: claim.confidence.max(0.1),
                     });
             }
@@ -311,16 +315,16 @@ impl SemanticAggregate {
         self.entity_to_chunks
             .retain(|_, postings| !postings.is_empty());
         for postings in self.entity_to_docs.values_mut() {
-            postings.retain(|posting| !removed_docs.contains(&posting.doc_id));
+            postings.retain(|posting| !removed_docs.contains(posting.doc_id.as_str()));
         }
         self.entity_to_docs
             .retain(|_, postings| !postings.is_empty());
         for postings in self.term_to_docs.values_mut() {
-            postings.retain(|posting| !removed_docs.contains(&posting.doc_id));
+            postings.retain(|posting| !removed_docs.contains(posting.doc_id.as_str()));
         }
         self.term_to_docs.retain(|_, postings| !postings.is_empty());
         for postings in self.claim_to_docs.values_mut() {
-            postings.retain(|posting| !removed_docs.contains(&posting.doc_id));
+            postings.retain(|posting| !removed_docs.contains(posting.doc_id.as_str()));
         }
         self.claim_to_docs
             .retain(|_, postings| !postings.is_empty());
@@ -379,7 +383,7 @@ mod aggregate_tests {
         state.entity_to_docs.insert(
             "entity".to_string(),
             vec![EntityPosting {
-                doc_id: "lower".to_string(),
+                doc_id: "lower".into(),
                 score: 0.4,
             }],
         );
@@ -391,7 +395,7 @@ mod aggregate_tests {
         higher.entity_to_docs.insert(
             "entity".to_string(),
             vec![EntityPosting {
-                doc_id: "higher".to_string(),
+                doc_id: "higher".into(),
                 score: 0.9,
             }],
         );
@@ -421,21 +425,21 @@ mod aggregate_tests {
             state.term_to_docs.insert(
                 format!("obsolete-term-{i}"),
                 vec![TermPosting {
-                    doc_id: state.doc_id.clone(),
+                    doc_id: (&state.doc_id).into(),
                     score: 1.0,
                 }],
             );
             state.entity_to_docs.insert(
                 format!("obsolete-entity-{i}"),
                 vec![EntityPosting {
-                    doc_id: state.doc_id.clone(),
+                    doc_id: (&state.doc_id).into(),
                     score: 1.0,
                 }],
             );
             state.claim_to_docs.insert(
                 format!("obsolete-claim-{i}"),
                 vec![TermPosting {
-                    doc_id: state.doc_id.clone(),
+                    doc_id: (&state.doc_id).into(),
                     score: 1.0,
                 }],
             );

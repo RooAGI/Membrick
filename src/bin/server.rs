@@ -6,6 +6,8 @@ use server_writer::StagedWriter;
 mod server_dashboard_routes;
 #[path = "server_extension_events.rs"]
 mod server_extension_events;
+#[path = "server_identity.rs"]
+mod server_identity;
 #[path = "server_memory_routes.rs"]
 mod server_memory_routes;
 #[path = "server_operations_routes.rs"]
@@ -15,9 +17,11 @@ mod server_provider_routes;
 
 use crate::memory_api::{
     AddRequest, AddRequestWithMetadata, DeleteRequest, GetRequest, ListRequest, Mem0FilterExpr,
-    MemoryService, MemoryStore, SearchRequest, SearchRequestWithFilterAst, SupersedeRequest,
+    MemoryService, MemoryStore, SearchRequestWithFilterAst, SupersedeRequest,
     UpdateRequestWithMetadata,
 };
+#[cfg(test)]
+use crate::memory_api::SearchRequest;
 use crate::segments::SegmentRoutingStrategy;
 use crate::telemetry::{
     project_query_snapshot, provider_lifecycle_status, OperationalTelemetry,
@@ -81,7 +85,8 @@ struct Args {
     /// Allow binding to non-loopback interfaces. Requires token or JWT authentication.
     #[arg(long)]
     allow_non_loopback: bool,
-    /// Enable adaptive segmented routing up to this many segments.
+    /// Enable adaptive segmented routing up to this many segments. Only used
+    /// with --no-fuse-global; the default search ranks every segment.
     #[arg(long)]
     adaptive_segment_max_n: Option<usize>,
     /// Use the global single-index layout for controlled comparisons.
@@ -90,8 +95,8 @@ struct Args {
     /// Query every segmented shard (global segmented comparison mode).
     #[arg(long)]
     global_index: bool,
-    /// Fuse the corpus-wide global arm with the routed arm. This is the
-    /// default; the flag is accepted so existing launch commands keep working.
+    /// Rank every segment. This is the default; the flag is accepted so
+    /// existing launch commands keep working.
     #[arg(long, conflicts_with = "no_fuse_global")]
     fuse_global: bool,
     /// Search only the routed segments (lower latency, lower recall).
@@ -183,6 +188,7 @@ struct AppState {
     staged_writer: Option<StagedWriter>,
     token: Option<Arc<str>>,
     jwt_secret: Option<Arc<str>>,
+    identity: Option<Arc<server_identity::Identity>>,
     tenant_id: Option<Arc<str>>,
     telemetry: OperationalTelemetry,
     project_root: PathBuf,
@@ -266,13 +272,12 @@ impl WorkspaceRegistry {
         }
     }
 
-    fn register_primary(&self, runtime: WorkspaceRuntime) {
+    fn register_primary(&self, runtime: impl Into<Arc<WorkspaceRuntime>>) {
         // Inserted before the router is served, so this blocking lock is only
         // used during startup.
+        let runtime = runtime.into();
         let mut state = self.state.try_lock().expect("registry is not serving yet");
-        state
-            .entries
-            .insert(runtime.project_root.clone(), Arc::new(runtime));
+        state.entries.insert(runtime.project_root.clone(), runtime);
     }
 
     async fn release_failed_opening(&self, root: &PathBuf, opening: &Arc<tokio::sync::Mutex<()>>) {
@@ -297,6 +302,11 @@ impl WorkspaceRegistry {
         if !self.allowed_roots.contains(&root) {
             return Err(WorkspaceResolveError::NotAllowed);
         }
+        self.open(root).await
+    }
+
+    /// Open a root the caller has already checked, or return its open runtime.
+    async fn open(&self, root: PathBuf) -> Result<Arc<WorkspaceRuntime>, WorkspaceResolveError> {
         let opening = {
             let mut state = self.state.lock().await;
             if let Some(runtime) = state.entries.get(&root) {
@@ -800,10 +810,21 @@ pub(crate) async fn main() -> anyhow::Result<()> {
     crate::behood_query::set_enabled(bekind_enabled);
     args.server_token = normalize_secret(args.server_token);
     let jwt_secret = normalize_secret(settings.jwt_secret);
+    let identity = match settings.identity {
+        Some(identity) => {
+            anyhow::ensure!(
+                jwt_secret.is_none() && args.tenant_id.is_none() && !args.allow_unauthenticated,
+                "[identity] cannot be combined with jwt_secret, tenant_id or --allow-unauthenticated"
+            );
+            Some(Arc::new(server_identity::Identity::load(identity)?))
+        }
+        None => None,
+    };
+    let authenticated = args.server_token.is_some() || jwt_secret.is_some() || identity.is_some();
     ensure_bind_allowed(
         &args.bind,
         args.allow_non_loopback,
-        args.server_token.is_some() || jwt_secret.is_some(),
+        authenticated,
         args.allow_unauthenticated,
     )?;
     let service_registration = if args.resident_server {
@@ -859,7 +880,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
             ensure_bind_allowed(
                 bind,
                 args.allow_non_loopback,
-                args.server_token.is_some() || jwt_secret.is_some(),
+                authenticated,
                 args.allow_unauthenticated,
             )?;
         }
@@ -909,6 +930,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
         freshness = ?options.freshness_policy,
         server_token = if args.server_token.is_some() { "set" } else { "unset" },
         jwt_secret = if jwt_secret.is_some() { "set" } else { "unset" },
+        identity = if identity.is_some() { "set" } else { "unset" },
         "server settings"
     );
     // A resident opens its channels before it asks for the owner lock, and
@@ -1028,6 +1050,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
                 .server_token
                 .map(|s| Arc::<str>::from(s.trim().to_owned())),
             jwt_secret: jwt_secret.map(Arc::<str>::from),
+            identity,
             tenant_id: args
                 .tenant_id
                 .map(|s| Arc::<str>::from(s.trim().to_owned())),
@@ -1287,6 +1310,12 @@ async fn shutdown_signal() {
 }
 
 fn app_router(state: AppState) -> Router {
+    routes(state.clone()).layer(middleware::from_fn_with_state(state, authorize))
+}
+
+/// Every route, without the access check. Serve this only behind
+/// [`authorize`], which also hands signed-in users to their team's own copy.
+fn routes(state: AppState) -> Router {
     let router = Router::new()
         .merge(server_operations_routes::router())
         .merge(server_dashboard_routes::router())
@@ -1309,7 +1338,6 @@ fn app_router(state: AppState) -> Router {
                     MAX_CONCURRENT_REQUESTS,
                 )),
         )
-        .layer(middleware::from_fn_with_state(state.clone(), authorize))
         .with_state(state)
 }
 
@@ -1709,7 +1737,7 @@ async fn authorize(
     }
     if !browser_request_allowed(
         &headers,
-        state.token.is_some() || state.jwt_secret.is_some(),
+        state.token.is_some() || state.jwt_secret.is_some() || state.identity.is_some(),
     ) {
         return (
             StatusCode::FORBIDDEN,
@@ -1726,7 +1754,9 @@ async fn authorize(
         )
             .into_response();
     }
-    if is_workspace_operation_path(path) {
+    // With signed passes, the server token is the operator's key to the
+    // server's own project; everyone else reaches only their team.
+    if state.identity.is_some() || is_workspace_operation_path(path) {
         if let Some(expected) = state.token.as_deref() {
             let supplied = headers
                 .get("authorization")
@@ -1737,6 +1767,9 @@ async fn authorize(
                 return next.run(request).await;
             }
         }
+    }
+    if let Some(identity) = &state.identity {
+        return identity.serve(&state, request).await;
     }
     if let Some(secret) = state.jwt_secret.as_deref() {
         let supplied = headers
@@ -1762,7 +1795,7 @@ async fn authorize(
         };
         // This JWT establishes a user identity only, with no role, so it opens
         // nothing beyond the routes that act as that user.
-        if !is_user_memory_path(path) {
+        if !server_identity::is_user_memory_path(path) {
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({"detail":"workspace operations require server-token authentication"})),
@@ -1771,6 +1804,7 @@ async fn authorize(
         }
         request.extensions_mut().insert(AuthContext {
             user_id: claims.sub,
+            team_role: None,
         });
         return next.run(request).await;
     }
@@ -1789,25 +1823,6 @@ async fn authorize(
         }
     }
     next.run(request).await
-}
-
-/// Memory routes that act only as the signed-in user. Everything that is not
-/// listed here is closed to users, so a new route starts closed.
-fn is_user_memory_path(path: &str) -> bool {
-    matches!(
-        path,
-        "/add"
-            | "/add/batch"
-            | "/flush"
-            | "/search"
-            | "/search/review"
-            | "/delete"
-            | "/supersede"
-            | "/expire"
-            | "/v1/memories"
-            | "/provider-memory/add/batch"
-            | "/provider-memory/search"
-    ) || path.starts_with("/v1/memories/")
 }
 
 fn is_workspace_operation_path(path: &str) -> bool {
@@ -1847,6 +1862,8 @@ fn is_workspace_telemetry_path(path: &str) -> bool {
             | "/api/captures"
             | "/api/integrations"
             | "/api/mcp-search-response"
+            | "/api/memories"
+            | "/api/memories/review"
             | "/api/sessions"
             | "/api/status"
             | "/api/timeseries"
@@ -1865,6 +1882,8 @@ struct Claims {
 #[derive(Clone, Debug)]
 struct AuthContext {
     user_id: String,
+    /// Set when the request runs inside a team's own store.
+    team_role: Option<server_identity::Role>,
 }
 
 fn now_unix_ms() -> u64 {
@@ -2193,8 +2212,8 @@ fn ensure_bind_allowed(
     if allow_non_loopback {
         anyhow::ensure!(
             authentication_configured && !allow_unauthenticated,
-            "allow_non_loopback requires server_token, server_token_file, or jwt_secret in \
-             .membrick/server.toml (or --server-token), and cannot be combined with \
+            "allow_non_loopback requires server_token, server_token_file, jwt_secret, or \
+             [identity] in .membrick/server.toml (or --server-token), and cannot be combined with \
              --allow-unauthenticated"
         );
     }
@@ -2476,7 +2495,7 @@ mod tests {
         std::fs::canonicalize(path).unwrap()
     }
 
-    fn security_test_state(root: &std::path::Path) -> AppState {
+    pub(super) fn security_test_state(root: &std::path::Path) -> AppState {
         security_test_state_with_allowed_workspaces(root, std::iter::empty::<PathBuf>())
     }
 
@@ -2527,6 +2546,7 @@ mod tests {
             staged_writer: Some(writer),
             token: None,
             jwt_secret: Some("test-secret".into()),
+            identity: None,
             tenant_id: None,
             telemetry: OperationalTelemetry::new(),
             project_root: root.to_path_buf(),
@@ -2711,6 +2731,7 @@ mod tests {
                 None,
                 10,
                 &BTreeMap::new(),
+                &crate::memory_api::SearchAsOf::default(),
             )
             .unwrap();
         assert!(
@@ -3255,6 +3276,17 @@ mod tests {
         )
         .await;
         assert!(foreign["data"].as_array().unwrap().is_empty());
+        // Nothing had been recorded in 2020, and a date that cannot be read
+        // is refused instead of quietly answering for today.
+        let as_of = |known_at: &str| json!({"query":"quartz","user_id":"alice","top_k":10,"known_at":known_at});
+        let (status, past) = post(&app, "/search", as_of("2020-01-01")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(past["data"].as_array().unwrap().is_empty());
+        let (_, later) = post(&app, "/search", as_of("2999-01-01")).await;
+        assert!(later["data"][0]["recorded_at"].is_string());
+        let (status, refused) = post(&app, "/search", as_of("last week")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(refused["detail"].as_str().unwrap().contains("known_at"));
         let (_, receipt) = post(&app, "/add?wait_for_visibility=true", payload).await;
         assert!(receipt["adjudication"].is_object());
         assert_eq!(
@@ -3629,6 +3661,8 @@ mod tests {
                 "/api/integrations",
                 "/api/mcp-search-response?search_id=victim",
                 "/api/not-a-route",
+                "/api/memories",
+                "/api/memories/review",
                 "/api/sessions",
                 "/api/status",
                 "/api/timeseries",
@@ -4705,6 +4739,7 @@ mod tests {
             staged_writer: None,
             token: None,
             jwt_secret: None,
+            identity: None,
             tenant_id: None,
             telemetry: OperationalTelemetry::new(),
             project_root: std::env::current_dir().unwrap(),

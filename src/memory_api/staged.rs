@@ -66,6 +66,7 @@ impl MemoryService {
             workspace_store: None,
             published_search_view: None,
             superseded_ids: self.superseded_ids.clone(),
+            rejected_values: self.rejected_values.clone(),
             has_expiring_documents: self.has_expiring_documents,
             has_session_observations: self.has_session_observations,
             request_fingerprints: HashMap::new(),
@@ -465,7 +466,20 @@ impl MemoryService {
     /// No index refresh: the background publisher makes them searchable.
     /// Returns whether the write is durable, which is false only for a
     /// service without a journal (in-memory or workspace-derived stores).
+    ///
+    /// These documents come from outside, so a review decision on them is
+    /// dropped. The store keeps the one it already has for the same text.
     pub(crate) fn stage_upsert_batch(
+        &mut self,
+        mut documents: Vec<crate::SourceDocument>,
+    ) -> anyhow::Result<bool> {
+        documents
+            .iter_mut()
+            .for_each(super::trust_review::strip_review);
+        self.stage_documents(documents)
+    }
+
+    pub(super) fn stage_documents(
         &mut self,
         mut documents: Vec<crate::SourceDocument>,
     ) -> anyhow::Result<bool> {

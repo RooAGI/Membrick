@@ -276,7 +276,7 @@ pub fn enrich_section_chunks(
                 continue;
             }
             if chunk_l.contains(&term.to_lowercase()) {
-                chunk.key_entities.push(term.to_string());
+                chunk.key_entities.push(term.into());
             }
         }
         for term in important_terms {
@@ -285,7 +285,7 @@ pub fn enrich_section_chunks(
                 continue;
             }
             if chunk_l.contains(&t.to_lowercase()) {
-                chunk.important_terms.push(t.to_string());
+                chunk.important_terms.push(t.into());
             }
         }
         chunk.key_entities.sort();

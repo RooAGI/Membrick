@@ -1315,12 +1315,12 @@ mod tests {
 
     fn entity(text: &str, label: &str) -> Tier1Entity {
         Tier1Entity {
-            text: text.to_string(),
-            label: label.to_string(),
+            text: text.into(),
+            label: label.into(),
             start: 0,
             end: text.len(),
             score: Some(1.0),
-            source: "test".to_string(),
+            source: "test".into(),
         }
     }
 
@@ -1330,7 +1330,7 @@ mod tests {
         content: &str,
         entities: Vec<Tier1Entity>,
     ) -> DocRecord {
-        DocRecord {
+        crate::pipeline::PersistedDocRecord {
             doc_id: doc_id.to_string(),
             source: format!("memory://{doc_id}"),
             content: content.to_string().into(),
@@ -1361,6 +1361,7 @@ mod tests {
             content_hash: String::new(),
             semantic_tags: Vec::new(),
         }
+        .into()
     }
 
     /// Two segments: one Hawaii doc, one New York City doc. The answer spans

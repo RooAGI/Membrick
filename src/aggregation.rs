@@ -433,7 +433,7 @@ mod tests {
     use crate::tier1::{RankedTerm, Tier1Entity};
 
     fn sample_doc(doc_id: &str, content: &str, group_id: Option<&str>) -> DocRecord {
-        DocRecord {
+        crate::pipeline::PersistedDocRecord {
             doc_id: doc_id.to_string(),
             source: format!("source://{}", doc_id),
             content: content.into(),
@@ -446,19 +446,19 @@ mod tests {
             doc_type_guess: Some("note".to_string()),
             headings: vec!["Overview".to_string()],
             doc_links: vec![],
-            temporal_terms: vec!["date friday".to_string()],
+            temporal_terms: vec!["date friday".into()],
             key_entities: vec![Tier1Entity {
-                text: "hike".to_string(),
-                label: "PROPN".to_string(),
+                text: "hike".into(),
+                label: "PROPN".into(),
                 start: 0,
                 end: 4,
                 score: Some(1.0),
-                source: "heuristic".to_string(),
+                source: "heuristic".into(),
             }],
             important_terms: vec![RankedTerm {
-                term: "hike".to_string(),
+                term: "hike".into(),
                 score: 1.0,
-                source: "yake".to_string(),
+                source: "yake".into(),
             }],
             key_phrases: vec![],
             key_phrase_extraction_hash: String::new(),
@@ -469,8 +469,8 @@ mod tests {
                 start_line: 1,
                 end_line: 1,
                 timestamp: Some("2024-05-10".to_string()),
-                key_entities: vec!["hike".to_string()],
-                important_terms: vec!["hike".to_string()],
+                key_entities: vec!["hike".into()],
+                important_terms: vec!["hike".into()],
             }],
             embedding: None,
             top_claims: vec![Claim {
@@ -490,6 +490,7 @@ mod tests {
             content_hash: String::new(),
             semantic_tags: Vec::new(),
         }
+        .into()
     }
 
     #[test]

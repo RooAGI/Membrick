@@ -3,7 +3,7 @@ use super::{
     current_time_ms, doc_record_content_hash, ensure_store_metadata,
     execute_prepared_on_snapshot_parts, inspect_memory_index_snapshot, load_segment_manifest,
     load_semantic_state, persist_segment_manifest, persist_semantic_state, persist_store_metadata,
-    rank_key_entities_batched, source_document_from_record, source_documents_to_tier1_inputs,
+    rank_key_entities_batched, reconstructed_concept, source_documents_to_tier1_inputs,
     IndexLocation, IndexStoreInspection, MemoryIndexLayout, MemoryIndexSnapshot, PipelineOptions,
 };
 use crate::conversational_rerank::{RerankDocSource, RerankDocView};
@@ -19,6 +19,7 @@ use crate::segments::{
 use crate::semantic_relations::SemanticRelationStore;
 use crate::source::KeyPhrase;
 use crate::source::SourceDocument;
+use crate::source::{REVIEWED_AT_FILTER, REVIEW_FILTER};
 use crate::temporal_fact::TemporalFactStore;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,12 @@ pub(crate) const SEMANTIC_CORE_FILE: &str = "core.bin";
 pub(crate) const SEGMENT_MANIFEST_FILE: &str = "segments.json";
 pub(crate) const CHUNK_LIFECYCLE_FILE: &str = "chunk_lifecycle.json";
 pub(crate) const SEMANTIC_RELATIONS_FILE: &str = "relations.bin";
+
+/// When this store learned a document's current content.
+pub(crate) const RECORDED_AT_FILTER: &str = "membrick_recorded_at";
+/// When a `supersedes_id` link was added to an already stored document.
+pub(crate) const SUPERSEDES_RECORDED_AT_FILTER: &str = "membrick_supersedes_recorded_at";
+const SUPERSEDES_FILTER: &str = "supersedes_id";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkLifecycleMeta {
@@ -83,56 +90,59 @@ pub(crate) struct PersistedSemanticRecords {
     pub(crate) chunk_lifecycle: Vec<ChunkLifecycleMeta>,
 }
 
+/// A record as one flat object, the way it is stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistedDocRecord {
-    doc_id: String,
-    source: String,
-    content: crate::index::SharedText,
-    timestamp: Option<String>,
-    doc_length: usize,
-    author_agent: Option<String>,
-    group_id: Option<String>,
+    pub(crate) doc_id: String,
+    pub(crate) source: String,
+    pub(crate) content: crate::index::SharedText,
+    pub(crate) timestamp: Option<String>,
+    pub(crate) doc_length: usize,
+    pub(crate) author_agent: Option<String>,
+    pub(crate) group_id: Option<String>,
     #[serde(default)]
-    filters: std::collections::BTreeMap<String, String>,
-    probable_topic: Option<String>,
-    doc_type_guess: Option<String>,
-    headings: Vec<String>,
-    doc_links: Vec<String>,
+    pub(crate) filters: std::collections::BTreeMap<String, String>,
+    pub(crate) probable_topic: Option<String>,
+    pub(crate) doc_type_guess: Option<String>,
+    pub(crate) headings: Vec<String>,
     #[serde(default)]
-    temporal_terms: Vec<String>,
-    key_entities: Vec<crate::tier1::Tier1Entity>,
-    important_terms: Vec<crate::tier1::RankedTerm>,
+    pub(crate) doc_links: Vec<String>,
     #[serde(default)]
-    key_phrases: Vec<KeyPhrase>,
+    pub(crate) temporal_terms: Vec<crate::interned_text::InternedText>,
+    pub(crate) key_entities: Vec<crate::tier1::Tier1Entity>,
+    pub(crate) important_terms: Vec<crate::tier1::RankedTerm>,
+    #[serde(default)]
+    pub(crate) key_phrases: Vec<KeyPhrase>,
     /// Content hash the key phrases were extracted from; empty means
     /// extraction never completed for the persisted content.
     #[serde(default)]
-    key_phrase_extraction_hash: String,
-    section_chunks: Vec<crate::index::SectionChunk>,
-    embedding: Option<Vec<f32>>,
-    top_claims: Vec<crate::index::Claim>,
-    provenance: Provenance,
+    pub(crate) key_phrase_extraction_hash: String,
+    pub(crate) section_chunks: Vec<crate::index::SectionChunk>,
+    pub(crate) embedding: Option<Vec<f32>>,
+    pub(crate) top_claims: Vec<crate::index::Claim>,
+    pub(crate) provenance: Provenance,
     #[serde(default)]
-    content_hash: String,
+    pub(crate) content_hash: String,
     #[serde(default)]
-    semantic_tags: Vec<String>,
+    pub(crate) semantic_tags: Vec<String>,
 }
 
 impl From<DocRecord> for PersistedDocRecord {
     fn from(record: DocRecord) -> Self {
+        let document = Arc::unwrap_or_clone(record.document);
         Self {
-            doc_id: record.doc_id,
-            source: record.source,
-            content: record.content,
-            timestamp: record.timestamp,
-            doc_length: record.doc_length,
-            author_agent: record.author_agent,
-            group_id: record.group_id,
-            filters: record.filters,
+            doc_id: document.doc_id,
+            source: document.source,
+            content: document.content,
+            timestamp: document.timestamp,
+            doc_length: document.doc_length,
+            author_agent: document.author_agent,
+            group_id: document.group_id,
+            filters: document.filters,
             probable_topic: record.probable_topic,
             doc_type_guess: record.doc_type_guess,
-            headings: record.headings,
-            doc_links: record.doc_links,
+            headings: document.headings,
+            doc_links: document.links,
             temporal_terms: record.temporal_terms,
             key_entities: record.key_entities,
             important_terms: record.important_terms,
@@ -150,19 +160,31 @@ impl From<DocRecord> for PersistedDocRecord {
 
 impl From<PersistedDocRecord> for DocRecord {
     fn from(record: PersistedDocRecord) -> Self {
-        let mut record = Self {
+        // The document `source_document_from_record` returns for this record.
+        let document = SourceDocument {
+            concept: reconstructed_concept(
+                &record.headings,
+                record.probable_topic.as_ref(),
+                &record.doc_id,
+            )
+            .to_string(),
             doc_id: record.doc_id,
             source: record.source,
             content: record.content,
+            group_id: record.group_id,
+            headings: record.headings,
+            links: record.doc_links,
             timestamp: record.timestamp,
             doc_length: record.doc_length,
             author_agent: record.author_agent,
-            group_id: record.group_id,
             filters: record.filters,
+            key_phrases: record.key_phrases.clone(),
+            key_phrase_extraction_hash: record.key_phrase_extraction_hash.clone(),
+        };
+        let mut record = Self {
+            document: Arc::new(document),
             probable_topic: record.probable_topic,
             doc_type_guess: record.doc_type_guess,
-            headings: record.headings,
-            doc_links: record.doc_links,
             temporal_terms: record.temporal_terms,
             key_entities: record.key_entities,
             important_terms: record.important_terms,
@@ -175,7 +197,7 @@ impl From<PersistedDocRecord> for DocRecord {
             content_hash: record.content_hash,
             semantic_tags: record.semantic_tags,
         };
-        record.share_whole_record_chunks();
+        record.share_chunk_text();
         record
     }
 }
@@ -501,6 +523,7 @@ impl IndexStore {
         let (single, manifest, catalog) = match snapshot {
             MemoryIndexSnapshot::Single(index) => (Some(index), None, None),
             MemoryIndexSnapshot::Segmented(index) => {
+                index.save_lexical_dirs_best_effort();
                 let catalog = index.encode_catalog_cache().unwrap_or_else(|error| {
                     tracing::warn!("could not prepare segment catalog cache: {error:#}");
                     Vec::new()
@@ -1195,6 +1218,7 @@ impl IndexStore {
                 persisted,
             )?,
             MemoryIndexSnapshot::Segmented(segmented) => {
+                segmented.save_lexical_dirs_best_effort();
                 persist_semantic_state(
                     paths,
                     None,
@@ -1288,10 +1312,7 @@ impl IndexStore {
             .map(|m| (m.chunk_id.clone(), m))
             .collect();
         for record in &restored_records {
-            source_docs.insert(
-                record.doc_id.clone(),
-                Arc::new(source_document_from_record(record)),
-            );
+            source_docs.insert(record.doc_id.clone(), record.document.clone());
             records.insert(record.doc_id.clone(), Arc::new(record.clone()));
         }
         if chunk_lifecycle.is_empty() {
@@ -1366,21 +1387,50 @@ impl IndexStore {
     pub fn upsert(&mut self, doc: SourceDocument) {
         let mut doc = doc;
         doc.normalize_timestamp_metadata();
-        const RECORDED_AT_FILTER: &str = "membrick_recorded_at";
         let doc_id = doc.doc_id.clone();
-        let recorded_at = self.source_docs.get(&doc_id).and_then(|previous| {
-            let unchanged = previous.content == doc.content
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let unchanged = self.source_docs.get(&doc_id).filter(|previous| {
+            previous.content == doc.content
                 && previous.source == doc.source
-                && previous.timestamp == doc.timestamp;
-            unchanged
-                .then(|| previous.filters.get(RECORDED_AT_FILTER).cloned())
-                .flatten()
+                && previous.timestamp == doc.timestamp
         });
-        let recorded_at = recorded_at.unwrap_or_else(|| {
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        });
+        let recorded_at = unchanged
+            .and_then(|previous| previous.filters.get(RECORDED_AT_FILTER).cloned())
+            .unwrap_or_else(|| now.clone());
+        // A replacement link added to a stored document is newer than the
+        // document, so it gets its own time.
+        let link_recorded_at = match (unchanged, doc.filters.get(SUPERSEDES_FILTER)) {
+            (Some(previous), Some(target)) => {
+                if previous.filters.get(SUPERSEDES_FILTER) == Some(target) {
+                    previous.filters.get(SUPERSEDES_RECORDED_AT_FILTER).cloned()
+                } else {
+                    Some(now)
+                }
+            }
+            _ => None,
+        };
+        // A capture replays documents without the review a person gave them.
+        // Keep it while the text is the one they reviewed.
+        if !doc.filters.contains_key(REVIEW_FILTER) {
+            if let Some(previous) = self
+                .source_docs
+                .get(&doc_id)
+                .filter(|previous| previous.content == doc.content)
+            {
+                for key in [REVIEW_FILTER, REVIEWED_AT_FILTER] {
+                    if let Some(value) = previous.filters.get(key) {
+                        doc.filters.insert(key.to_string(), value.clone());
+                    }
+                }
+            }
+        }
         doc.filters
             .insert(RECORDED_AT_FILTER.to_string(), recorded_at);
+        doc.filters.remove(SUPERSEDES_RECORDED_AT_FILTER);
+        if let Some(link_recorded_at) = link_recorded_at {
+            doc.filters
+                .insert(SUPERSEDES_RECORDED_AT_FILTER.to_string(), link_recorded_at);
+        }
         self.tombstones.remove(&doc_id);
         Arc::make_mut(&mut self.source_docs).insert(doc_id.clone(), Arc::new(doc));
         self.dirty_docs.insert(doc_id);
@@ -1629,6 +1679,16 @@ impl IndexStore {
 
     pub fn semantic_relations(&self) -> &[crate::semantic_relations::SemanticRelation] {
         self.semantic_relations.relations()
+    }
+
+    /// Relations as they would stand if `documents`, all drawn from this
+    /// store, were the whole corpus.
+    pub(crate) fn semantic_relations_among<'a>(
+        &self,
+        documents: impl IntoIterator<Item = &'a SourceDocument>,
+    ) -> Result<crate::semantic_relations::SemanticRelationStore> {
+        self.semantic_relations
+            .among_documents(documents, self.options.supersession)
     }
 
     pub fn semantic_document_state(
@@ -1891,12 +1951,43 @@ impl IndexStore {
             .map(|(results, _, _)| results)
     }
 
+    /// Reorder results by how well their whole conversations match `question`.
+    /// `allowed_doc_ids` limits which memories count.
+    pub(crate) fn rank_whole_conversations(
+        &self,
+        question: &str,
+        results: Vec<SearchResult>,
+        allowed_doc_ids: Option<&HashSet<String>>,
+    ) -> Vec<SearchResult> {
+        let indexes: Vec<&MemoryIndex> = match self.snapshot.as_deref() {
+            Some(MemoryIndexSnapshot::Single(index)) => vec![index],
+            Some(MemoryIndexSnapshot::Segmented(index)) => index
+                .segments
+                .iter()
+                .map(|segment| segment.index.as_ref())
+                .collect(),
+            None => return results,
+        };
+        crate::index::rank_whole_conversations(
+            &indexes,
+            question,
+            results,
+            allowed_doc_ids,
+            |doc_id, names| {
+                self.source_document_by_id(doc_id)
+                    .is_some_and(|doc| names.iter().any(|name| doc.content.contains(name)))
+            },
+        )
+    }
+
     pub(crate) fn query_prepared_cached_with_allowed_doc_ids(
         &self,
         prepared: &PreparedQuery,
         top_k: usize,
         filters: &std::collections::BTreeMap<String, String>,
         allowed_doc_ids: &HashSet<String>,
+        // Relations to judge current state by, when not today's.
+        semantic_relations: Option<&crate::semantic_relations::SemanticRelationStore>,
     ) -> Result<Vec<SearchResult>> {
         if self.snapshot.is_none() {
             return Ok(Vec::new());
@@ -1905,7 +1996,7 @@ impl IndexStore {
             &self.options,
             &self.source_docs,
             &self.records,
-            &self.semantic_relations,
+            semantic_relations.unwrap_or(&self.semantic_relations),
             self.snapshot.as_deref(),
             prepared,
             top_k,
@@ -2286,6 +2377,75 @@ mod tests {
         assert!(retired.upgrade().is_none(), "retired view remains retained");
     }
 
+    /// The store and its records hold one document, through writes and a
+    /// restart, and a pending change never shows in the record or in a view
+    /// published before it.
+    #[test]
+    fn records_share_their_document_without_seeing_pending_changes() {
+        fn assert_shared(store: &IndexStore, ids: &[&str]) {
+            assert_eq!(store.records.len(), ids.len());
+            assert_eq!(store.source_docs.len(), ids.len());
+            for id in ids {
+                assert!(
+                    Arc::ptr_eq(&store.source_docs[*id], &store.records[*id].document),
+                    "{id} is in memory twice"
+                );
+            }
+        }
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "membrick-shared-documents-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut store = IndexStore::at_path(&root, PipelineOptions::default()).unwrap();
+        for id in ["changed", "tagged", "removed"] {
+            store.upsert(test_doc(id, Some("session"), &[("provider", "codex")]));
+        }
+        store.refresh().unwrap();
+        assert_shared(&store, &["changed", "tagged", "removed"]);
+        let view = store.published_read_view();
+
+        let mut changed = test_doc("changed", Some("session"), &[("provider", "claude")]);
+        changed.content = "updated content".into();
+        store.upsert(changed);
+        let hash = key_phrase_content_hash("test content");
+        let phrase = KeyPhrase {
+            text: "violet lantern".into(),
+            kind: "concept".into(),
+            origin: None,
+        };
+        store.set_key_phrases("tagged", &hash, vec![phrase]);
+        store.remove("removed").unwrap();
+        // Stored, but not processed yet.
+        assert_eq!(store.source_docs["changed"].content, "updated content");
+        assert_eq!(store.records["changed"].content, "test content");
+        assert_eq!(store.records["changed"].filters["provider"], "codex");
+        assert_eq!(store.source_docs["tagged"].key_phrases.len(), 1);
+        assert!(store.records["tagged"].document.key_phrases.is_empty());
+
+        store.refresh().unwrap();
+        assert_shared(&store, &["changed", "tagged"]);
+        assert_eq!(store.records["changed"].content, "updated content");
+        assert_eq!(store.records["changed"].filters["provider"], "claude");
+        assert_shared(&view, &["changed", "tagged", "removed"]);
+        assert_eq!(view.records["changed"].content, "test content");
+        assert_eq!(view.source_docs["changed"].filters["provider"], "codex");
+        assert!(view.source_docs["tagged"].key_phrases.is_empty());
+        drop(store);
+
+        let reopened = IndexStore::at_path(&root, PipelineOptions::default()).unwrap();
+        assert_shared(&reopened, &["changed", "tagged"]);
+        assert_eq!(reopened.source_docs["changed"].content, "updated content");
+        assert_eq!(reopened.source_docs["changed"].filters["provider"], "claude");
+        assert!(reopened.source_docs["tagged"]
+            .key_phrases
+            .iter()
+            .any(|phrase| phrase.text == "violet lantern"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Facts are built only when read, and a published view never sees facts
     /// from records the owner changed after publishing it.
     #[test]
@@ -2494,7 +2654,7 @@ mod tests {
         let reconstructed = store
             .records
             .values()
-            .map(|record| source_document_from_record(record))
+            .map(|record| super::super::source_document_from_record(record))
             .collect::<Vec<_>>();
         let expected = SemanticRelationStore::try_from_documents(
             reconstructed.iter(),
@@ -2579,6 +2739,70 @@ mod tests {
             .unwrap()
             .is_empty());
         drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reopening_uses_the_segment_indexes_saved_at_checkpoint() {
+        let root = relation_test_root("lexical-reopen");
+        let options = PipelineOptions {
+            memory_index_layout: MemoryIndexLayout::Segmented {
+                query_top_n: 4,
+                routing_strategy: crate::segments::SegmentRoutingStrategy::SparseOverlap,
+            },
+            ..PipelineOptions::default()
+        };
+        // A rebuild replaces `meta.json`; opening a folder leaves it alone.
+        let commits = || {
+            std::fs::read_dir(root.join("segment-lexical"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path().join("meta.json"))
+                .filter(|path| path.exists())
+                .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut store = IndexStore::at_path(&root, options.clone()).unwrap();
+        for doc in correction_docs() {
+            store.upsert(doc);
+        }
+        store.refresh().unwrap();
+
+        // One addition to a stored segment and one new segment, saved by each
+        // of the two ways a checkpoint is written.
+        for (doc_id, content, background) in [
+            ("nomad", "We deploy with Nomad.", false),
+            ("grafana", "We chart latency in Grafana.", true),
+        ] {
+            for group in ["session", doc_id] {
+                let mut doc = test_doc(&format!("{doc_id}-{group}"), Some(group), &[]);
+                doc.content = content.into();
+                doc.doc_length = doc.content.len();
+                store.upsert(doc);
+            }
+            store.refresh_without_checkpoint().unwrap();
+            if background {
+                let prepared = store.prepare_checkpoint().unwrap();
+                let view = store.published_read_view();
+                store
+                    .checkpoint_publication_view(&view, Some(&prepared))
+                    .unwrap();
+            } else {
+                store.refresh().unwrap();
+            }
+            let saved = commits();
+            let reopened = IndexStore::at_path(&root, options.clone()).unwrap();
+            assert_eq!(saved, commits(), "{doc_id}: a start rebuilt a segment");
+            let hits = reopened
+                .query_prepared_cached(
+                    &crate::query_plan::PreparedQuery::new(content),
+                    5,
+                    &BTreeMap::new(),
+                )
+                .unwrap();
+            assert!(hits.iter().any(|hit| hit.doc_id == format!("{doc_id}-session")));
+        }
+        assert_eq!(commits().len(), 3);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 

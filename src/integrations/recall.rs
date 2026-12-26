@@ -665,7 +665,7 @@ mod tests {
         filters: BTreeMap<String, String>,
         section_chunks: Vec<SectionChunk>,
     ) -> DocRecord {
-        DocRecord {
+        crate::pipeline::PersistedDocRecord {
             doc_id: doc_id.to_string(),
             source: source.to_string(),
             content: content.into(),
@@ -690,6 +690,7 @@ mod tests {
             content_hash: String::new(),
             semantic_tags: Vec::new(),
         }
+        .into()
     }
 
     fn search_result(doc_id: &str, source: &str, matched_terms: &[&str]) -> SearchResult {

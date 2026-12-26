@@ -35,6 +35,8 @@ pub struct SearchOptions {
     pub scope: Option<String>,
     pub reference_date: Option<String>,
     pub options: Option<Vec<String>>,
+    pub valid_at: Option<String>,
+    pub known_at: Option<String>,
 }
 
 #[napi(object)]
@@ -210,6 +212,8 @@ impl Memory {
             scope: None,
             reference_date: None,
             options: None,
+            valid_at: None,
+            known_at: None,
         });
         let filters = options
             .filters
@@ -229,6 +233,10 @@ impl Memory {
                         scope: options.scope,
                         reference_date: options.reference_date,
                         options: options.options,
+                        as_of: membrick::SearchAsOf {
+                            valid_at: options.valid_at,
+                            known_at: options.known_at,
+                        },
                     },
                 )
                 .map_err(memory_client_error)?;
@@ -456,6 +464,8 @@ pub struct SessionSearchOptions {
     pub scope: Option<String>,
     pub reference_date: Option<String>,
     pub options: Option<Vec<String>>,
+    pub valid_at: Option<String>,
+    pub known_at: Option<String>,
 }
 
 #[napi]
@@ -522,6 +532,8 @@ impl MemorySession {
             scope: None,
             reference_date: None,
             options: None,
+            valid_at: None,
+            known_at: None,
         });
         let filters = options
             .filters
@@ -543,6 +555,10 @@ impl MemorySession {
                         scope: options.scope,
                         reference_date: options.reference_date,
                         options: options.options,
+                        as_of: membrick::SearchAsOf {
+                            valid_at: options.valid_at,
+                            known_at: options.known_at,
+                        },
                     },
                 )
                 .map_err(memory_client_error)?;

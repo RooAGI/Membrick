@@ -6,6 +6,7 @@ use clap::Parser;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 #[derive(Debug, Parser)]
@@ -45,19 +46,10 @@ fn age_bucket(timestamp: Option<&str>, today: chrono::NaiveDate) -> &'static str
 
 fn source_document(record: DocRecord) -> SourceDocument {
     SourceDocument {
-        doc_id: record.doc_id,
-        source: record.source,
-        content: record.content.into(),
         concept: record.probable_topic.unwrap_or_default(),
-        group_id: record.group_id,
-        filters: record.filters,
-        headings: record.headings,
-        links: record.doc_links,
-        timestamp: record.timestamp,
-        doc_length: record.doc_length,
-        author_agent: record.author_agent,
         key_phrases: Vec::new(),
         key_phrase_extraction_hash: String::new(),
+        ..Arc::unwrap_or_clone(record.document)
     }
 }
 

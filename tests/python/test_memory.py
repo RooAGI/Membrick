@@ -321,6 +321,16 @@ class TestRemoteLifecycle(unittest.TestCase):
         listed = memory.list("remote-user")
         self.assertEqual(len(listed["data"]), 1)
 
+        past = memory.search("submarines", "remote-user", known_at="2020-01-01")
+        self.assertEqual(past["data"], [])
+        later = memory.search(
+            "submarines", "remote-user", valid_at="2999-01-01", known_at="2999-01-01"
+        )
+        self.assertEqual(later["data"][0]["id"], record["id"])
+        self.assertTrue(later["data"][0]["recorded_at"])
+        with self.assertRaises(membrick.MembrickError):
+            memory.search("submarines", "remote-user", valid_at="last week")
+
         updated = memory.update(
             record["id"], "remote-user", "Remote memory about sailboats"
         )

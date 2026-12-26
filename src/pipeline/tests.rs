@@ -409,6 +409,31 @@ fn segmented_routing_applies_filters_before_selecting_segments() {
     );
 }
 
+/// Session A covers every word of the question, one per memory, so the router
+/// picks it. The memory that answers the question is alone in session B.
+#[test]
+fn a_better_match_outside_the_routed_segment_ranks_first() {
+    let first = |fuse_global_arm| {
+        let mut store = IndexStore::new(PipelineOptions {
+            fuse_global_arm,
+            ..segmented_test_options()
+        });
+        for (id, group, content) in [
+            ("a1", "session-a", "docker"),
+            ("a2", "session-a", "compose"),
+            ("b1", "session-b", "docker compose printer"),
+        ] {
+            store.upsert(sample_doc_with_group(id, group, content));
+        }
+        store.query("docker compose", 3).unwrap()[0]
+            .doc_id
+            .clone()
+    };
+
+    assert!(first(false).starts_with('a'), "the router picks session A");
+    assert_eq!(first(true), "b1");
+}
+
 #[test]
 fn index_store_publishes_and_queries_segmented_snapshot() {
     let options = PipelineOptions {
@@ -1599,6 +1624,79 @@ fn a_single_chunk_record_keeps_one_copy_of_its_text() {
     assert!(rebuilt.content.shares_with(&reloaded.content));
 }
 
+/// A loaded record's document is what the store serves, so it has to be the
+/// one `source_document_from_record` rebuilds, semantic tags included.
+#[test]
+fn a_loaded_record_holds_the_document_it_would_rebuild() {
+    let mut doc = sample_doc("doc-1", "We went hiking last weekend with the dog");
+    doc.concept = "not stored with the record".into();
+    doc.links = vec!["doc-0".into()];
+    doc.filters.insert("provider".into(), "codex".into());
+    let mut without_headings = sample_doc("doc-2", "another memory");
+    without_headings.headings.clear();
+    let records =
+        build_doc_records(&[doc, without_headings], &PipelineOptions::default()).unwrap();
+    for mut record in records {
+        record.key_phrases.push(crate::source::KeyPhrase {
+            text: "weekend".into(),
+            kind: "semantic_tag".into(),
+            origin: Some(crate::source::KeyPhraseOrigin::SemanticTag),
+        });
+        record.key_phrase_extraction_hash = "stamp".into();
+        let loaded = crate::index::DocRecord::from(PersistedDocRecord::from(record));
+        assert_eq!(
+            serde_json::to_value(loaded.document.as_ref()).unwrap(),
+            serde_json::to_value(source_document_from_record(&loaded)).unwrap()
+        );
+    }
+}
+
+/// Stored records and cache fingerprints depend on these exact bytes.
+#[test]
+fn a_record_serializes_as_one_flat_object_in_a_fixed_order() {
+    let mut doc = sample_doc("doc-1", "text");
+    doc.group_id = Some("group".into());
+    doc.author_agent = Some("codex".into());
+    doc.timestamp = Some("2026-01-02".into());
+    doc.links = vec!["doc-0".into()];
+    doc.filters.insert("provider".into(), "codex".into());
+    let record = crate::index::DocRecord {
+        document: std::sync::Arc::new(doc),
+        probable_topic: Some("topic".into()),
+        doc_type_guess: None,
+        temporal_terms: vec!["today".into()],
+        key_entities: vec![],
+        important_terms: vec![],
+        section_chunks: vec![],
+        key_phrases: vec![],
+        key_phrase_extraction_hash: "stamp".into(),
+        embedding: None,
+        top_claims: vec![],
+        provenance: crate::index::Provenance {
+            source: "s".into(),
+            timestamp: None,
+            ner_provider: "n".into(),
+            term_ranker: "t".into(),
+            index_version: "v".into(),
+        },
+        content_hash: "hash".into(),
+        semantic_tags: vec!["weekend".into()],
+    };
+    assert_eq!(
+        serde_json::to_string(&record).unwrap(),
+        concat!(
+            r#"{"doc_id":"doc-1","source":"artifact://doc-1","timestamp":"2026-01-02","#,
+            r#""doc_length":4,"author_agent":"codex","group_id":"group","#,
+            r#""filters":{"provider":"codex"},"probable_topic":"topic","doc_type_guess":null,"#,
+            r#""headings":["Overview"],"doc_links":["doc-0"],"temporal_terms":["today"],"#,
+            r#""key_entities":[],"important_terms":[],"section_chunks":[],"key_phrases":[],"#,
+            r#""key_phrase_extraction_hash":"stamp","embedding":null,"top_claims":[],"#,
+            r#""provenance":{"source":"s","timestamp":null,"ner_provider":"n","term_ranker":"t","#,
+            r#""index_version":"v"},"content_hash":"hash","semantic_tags":["weekend"]}"#,
+        )
+    );
+}
+
 #[test]
 fn a_chunk_with_other_text_keeps_its_own_copy() {
     let options = PipelineOptions::default();
@@ -1607,11 +1705,78 @@ fn a_chunk_with_other_text_keeps_its_own_copy() {
         .unwrap()
         .remove(0);
     record.section_chunks[0].content = "a different part".into();
-    record.share_whole_record_chunks();
+    record.share_chunk_text();
     assert_eq!(record.section_chunks[0].content, "a different part");
     assert!(!record.section_chunks[0]
         .content
         .shares_with(&record.content));
+}
+
+#[test]
+fn every_chunk_of_a_long_record_points_into_the_record_text() {
+    let options = PipelineOptions::default();
+    let paragraph = "Le café 東京 keeps the same words in every section. ".repeat(12);
+    let text = (1..=60)
+        .map(|n| format!("## Part {n}\n\n{paragraph}\n"))
+        .collect::<String>();
+    let doc = sample_doc("doc-1", &text);
+    let record = build_doc_records(std::slice::from_ref(&doc), &options)
+        .unwrap()
+        .remove(0);
+    assert!(record.section_chunks.len() > 1);
+    let texts = |record: &crate::index::DocRecord| -> Vec<String> {
+        assert!(record
+            .section_chunks
+            .iter()
+            .all(|chunk| chunk.content.shares_with(&record.content)));
+        record
+            .section_chunks
+            .iter()
+            .map(|chunk| chunk.content.to_string())
+            .collect()
+    };
+    let built = texts(&record);
+
+    let json = serde_json::to_string(&PersistedDocRecord::from(record)).unwrap();
+    let reloaded =
+        crate::index::DocRecord::from(serde_json::from_str::<PersistedDocRecord>(&json).unwrap());
+    assert_eq!(texts(&reloaded), built);
+    assert_eq!(
+        serde_json::to_string(&PersistedDocRecord::from(reloaded)).unwrap(),
+        json
+    );
+}
+
+#[test]
+fn chunks_out_of_reading_order_still_point_into_the_record_text() {
+    let options = PipelineOptions::default();
+    let doc = sample_doc("doc-1", "première part, second part, third part");
+    let mut record = build_doc_records(std::slice::from_ref(&doc), &options)
+        .unwrap()
+        .remove(0);
+    let chunk = record.section_chunks[0].clone();
+    let expected = ["third part", "première", "part", "second part"];
+    record.section_chunks = expected
+        .iter()
+        .map(|text| crate::index::SectionChunk {
+            content: (*text).into(),
+            ..chunk.clone()
+        })
+        .collect();
+    record.share_chunk_text();
+    for (chunk, expected) in record.section_chunks.iter().zip(expected) {
+        assert_eq!(chunk.content, expected);
+        assert!(chunk.content.shares_with(&record.content));
+    }
+
+    // Equality, order and hashing follow the text, not where it is held.
+    let own = crate::index::SharedText::from("third part");
+    let piece = &record.section_chunks[0].content;
+    assert!(!own.shares_with(piece));
+    assert_eq!(own, *piece);
+    assert_eq!(own.cmp(piece), std::cmp::Ordering::Equal);
+    assert!(std::collections::HashSet::from([own]).contains("third part"));
+    assert!(std::collections::HashSet::from([piece.clone()]).contains("third part"));
 }
 
 #[test]

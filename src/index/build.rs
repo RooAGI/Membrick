@@ -1,6 +1,7 @@
 use crate::ids::stable_chunk_id;
 use crate::index::lexical_reuse::{lexical_fingerprint, reuse_refusal, LexicalDocTexts};
 use crate::index::write_lock::with_guarded_index_writer;
+use crate::interned_text::InternedText;
 use crate::query_expansion::normalize_for_index;
 use anyhow::Result;
 use roaring::RoaringBitmap;
@@ -10,16 +11,56 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tantivy::collector::TopDocs;
 use tantivy::query::{
-    Bm25StatisticsProvider, BooleanQuery, FuzzyTermQuery, Occur, Query, QueryParser, TermSetQuery,
+    Bm25StatisticsProvider, BooleanQuery, FuzzyTermQuery, Occur, PhraseQuery, Query, QueryParser,
+    TermSetQuery,
 };
 use tantivy::schema::document::TantivyDocument;
 use tantivy::schema::{Field, IndexRecordOption, Schema, STORED, STRING, TEXT};
+use tantivy::tokenizer::TokenStream;
 use tantivy::Term;
 use tantivy::{doc, Index, ReloadPolicy};
 
 use super::helpers::*;
 use super::model::*;
 use super::query_terms::*;
+
+/// Whether a word is written like a code or file name: an underscore or `::`
+/// inside it, or a dot followed by a letter. Hyphens and slashes alone are not
+/// enough, since "opt-in" and "and/or" are ordinary words.
+pub(super) fn looks_like_code_name(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+    let chars = word.chars().collect::<Vec<_>>();
+    word.contains("::")
+        || chars.windows(3).any(|w| {
+            // "e.g" and "i.e" have a dot and a letter too, so a dotted name
+            // needs more than four characters.
+            w[0].is_alphanumeric()
+                && ((w[1] == '_' && w[2].is_alphanumeric())
+                    || (w[1] == '.' && w[2].is_alphabetic() && chars.len() > 4))
+        })
+}
+
+/// The code and file names of the query, each as a phrase of the words the
+/// index splits it into. A name the index keeps as one word needs no phrase.
+fn exact_name_phrases(index: &Index, field: Field, query: &str) -> Vec<PhraseQuery> {
+    let Ok(mut analyzer) = index.tokenizer_for_field(field) else {
+        return Vec::new();
+    };
+    let mut names: Vec<Vec<Term>> = Vec::new();
+    for word in query
+        .split_whitespace()
+        .filter(|word| looks_like_code_name(word))
+    {
+        let mut terms = Vec::new();
+        analyzer
+            .token_stream(word)
+            .process(&mut |token| terms.push(Term::from_field_text(field, &token.text)));
+        if terms.len() > 1 && !names.contains(&terms) {
+            names.push(terms);
+        }
+    }
+    names.into_iter().map(PhraseQuery::new).collect()
+}
 
 /// Stem query words that match known semantic tag vocabulary (Luyi 2026-10-07).
 ///
@@ -302,7 +343,7 @@ impl MemoryIndex {
         let mut entity_postings_chunk: Vec<Vec<(u32, f32)>> = Vec::new();
         let mut chunk_terms: Vec<Vec<u32>> = Vec::new();
         let mut chunk_entities: Vec<Vec<u32>> = Vec::new();
-        let mut doc_key_entities: Vec<Vec<String>> = Vec::new();
+        let mut doc_key_entities: Vec<Vec<InternedText>> = Vec::new();
         let mut doc_rerank_texts: Vec<String> = Vec::new();
         let mut doc_rerank_tokens: Vec<Vec<u32>> = Vec::new();
         let mut rerank_token_lexicon = Vec::new();
@@ -338,16 +379,19 @@ impl MemoryIndex {
                         .iter()
                         .map(|entity| normalize_for_index(&entity.text))
                         .filter(|value| !value.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                     important_terms: record
                         .important_terms
                         .iter()
                         .map(|term| normalize_for_index(&term.term))
                         .filter(|value| !value.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                 });
             }
             let doc_id = record.doc_id.clone();
+            let posting_doc_id = InternedText::from(&doc_id);
             let doc_u32 = doc_u32_to_id.len() as u32;
             doc_id_to_u32.insert(doc_id.clone(), doc_u32);
             doc_u32_to_id.push(doc_id.clone());
@@ -439,7 +483,7 @@ impl MemoryIndex {
                     }
                     let score = entity.score.unwrap_or(0.5);
                     entity_to_docs.entry(key).or_default().push(EntityPosting {
-                        doc_id: doc_id.clone(),
+                        doc_id: posting_doc_id.clone(),
                         score,
                     });
                 }
@@ -462,14 +506,14 @@ impl MemoryIndex {
                         .entry(BEKIND_PARTICIPATION_POSTING.to_string())
                         .or_default()
                         .push(TermPosting {
-                            doc_id: doc_id.clone(),
+                            doc_id: posting_doc_id.clone(),
                             score: claim.confidence.max(0.1),
                         });
                 }
                 if claim_scoring {
                     for token in claim_tokens(claim) {
                         claim_to_docs.entry(token).or_default().push(TermPosting {
-                            doc_id: doc_id.clone(),
+                            doc_id: posting_doc_id.clone(),
                             score: claim.confidence.max(0.1),
                         });
                     }
@@ -555,11 +599,15 @@ impl MemoryIndex {
             if !claim_scoring {
                 claim_to_docs.retain(|key, _| key == BEKIND_PARTICIPATION_POSTING);
             }
+            let posting_doc_ids = doc_u32_to_id
+                .iter()
+                .map(InternedText::from)
+                .collect::<Vec<_>>();
             for (term_u32, postings) in term_postings_chunk.iter().enumerate() {
                 let key = &term_u32_to_key[term_u32];
                 for (chunk_u32, score) in postings {
                     let doc_u32 = chunks[*chunk_u32 as usize].doc_u32;
-                    let doc_id = &doc_u32_to_id[doc_u32 as usize];
+                    let doc_id = &posting_doc_ids[doc_u32 as usize];
                     term_to_docs
                         .entry(key.clone())
                         .or_default()
@@ -573,7 +621,7 @@ impl MemoryIndex {
                 let key = &entity_u32_to_key[entity_u32];
                 for (chunk_u32, score) in postings {
                     let doc_u32 = chunks[*chunk_u32 as usize].doc_u32;
-                    let doc_id = &doc_u32_to_id[doc_u32 as usize];
+                    let doc_id = &posting_doc_ids[doc_u32 as usize];
                     entity_to_docs
                         .entry(key.clone())
                         .or_default()
@@ -595,10 +643,18 @@ impl MemoryIndex {
             }
         }
 
-        let mut entity_postings_doc =
-            derive_doc_postings(&entity_postings_chunk, &chunks, MAX_DOC_POSTINGS);
-        let term_postings_doc =
-            derive_doc_postings(&term_postings_chunk, &chunks, MAX_DOC_POSTINGS);
+        let mut entity_postings_doc = derive_doc_postings(
+            &entity_postings_chunk,
+            &chunks,
+            &doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
+        let term_postings_doc = derive_doc_postings(
+            &term_postings_chunk,
+            &chunks,
+            &doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
 
         // Semantic aggregation retains document-level entities that are not
         // repeated verbatim inside a text chunk (for example, provider-added
@@ -646,7 +702,7 @@ impl MemoryIndex {
             });
         }
 
-        let (term_trie, entity_trie, doc_interval_trees) = Self::build_runtime_helpers(
+        let (sorted_terms, sorted_entities, doc_interval_trees) = Self::build_runtime_helpers(
             &term_lexicon,
             &entity_lexicon,
             &chunks,
@@ -716,8 +772,8 @@ impl MemoryIndex {
             term_postings_doc,
             chunk_terms,
             chunk_entities,
-            term_trie,
-            entity_trie,
+            sorted_terms,
+            sorted_entities,
             doc_interval_trees,
             doc_key_entities,
             doc_rerank_texts,
@@ -738,15 +794,7 @@ impl MemoryIndex {
         entity_lexicon: &HashMap<String, u32>,
         chunks: &[ChunkMeta],
         doc_count: usize,
-    ) -> (LexiconTrie, LexiconTrie, Vec<IntervalTree>) {
-        let mut term_trie = LexiconTrie::new();
-        for (key, &id) in term_lexicon {
-            term_trie.insert(key, id);
-        }
-        let mut entity_trie = LexiconTrie::new();
-        for (key, &id) in entity_lexicon {
-            entity_trie.insert(key, id);
-        }
+    ) -> (SortedLexicon, SortedLexicon, Vec<IntervalTree>) {
         let mut interval_entries_by_doc: Vec<Vec<IntervalEntry>> = vec![Vec::new(); doc_count];
         for (chunk_u32, meta) in chunks.iter().enumerate() {
             if meta.end_line >= meta.start_line
@@ -764,7 +812,25 @@ impl MemoryIndex {
             .into_iter()
             .map(IntervalTree::build)
             .collect::<Vec<_>>();
-        (term_trie, entity_trie, trees)
+        (
+            SortedLexicon::from_ids(term_lexicon),
+            SortedLexicon::from_ids(entity_lexicon),
+            trees,
+        )
+    }
+
+    /// Free what only building or saving a whole-store index needs. Segments
+    /// are rebuilt from records and never saved in that form, so each one
+    /// calls this once it is built.
+    pub(crate) fn release_data_search_never_reads(mut self) -> Self {
+        self.entity_to_docs = HashMap::new();
+        self.term_lexicon = HashMap::new();
+        self.entity_lexicon = HashMap::new();
+        self.chunk_id_to_u32 = HashMap::new();
+        self.doc_to_chunks = Vec::new();
+        self.chunk_terms = Vec::new();
+        self.chunk_entities = Vec::new();
+        self
     }
 
     pub fn load_with_binary_core(
@@ -825,12 +891,14 @@ impl MemoryIndex {
                         .iter()
                         .map(|e| normalize_for_index(&e.text))
                         .filter(|v| !v.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                     important_terms: record
                         .important_terms
                         .iter()
                         .map(|t| normalize_for_index(&t.term))
                         .filter(|v| !v.is_empty())
+                        .map(InternedText::from)
                         .collect(),
                 });
             }
@@ -851,7 +919,7 @@ impl MemoryIndex {
                     .entry(BEKIND_PARTICIPATION_POSTING.to_string())
                     .or_default()
                     .push(TermPosting {
-                        doc_id: doc_id.clone(),
+                        doc_id: doc_id.into(),
                         score: confidence,
                     });
             }
@@ -863,7 +931,7 @@ impl MemoryIndex {
                 None
             }
         };
-        let (term_trie, entity_trie, doc_interval_trees) = Self::build_runtime_helpers(
+        let (sorted_terms, sorted_entities, doc_interval_trees) = Self::build_runtime_helpers(
             &core.term_lexicon,
             &core.entity_lexicon,
             &core.chunks,
@@ -874,10 +942,18 @@ impl MemoryIndex {
         let mut doc_rerank_tokens = vec![Vec::new(); core.doc_u32_to_id.len()];
         let mut rerank_token_lexicon = Vec::new();
         let mut rerank_token_ids = HashMap::new();
-        let entity_postings_doc =
-            derive_doc_postings(&core.entity_postings_chunk, &core.chunks, MAX_DOC_POSTINGS);
-        let term_postings_doc =
-            derive_doc_postings(&core.term_postings_chunk, &core.chunks, MAX_DOC_POSTINGS);
+        let entity_postings_doc = derive_doc_postings(
+            &core.entity_postings_chunk,
+            &core.chunks,
+            &core.doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
+        let term_postings_doc = derive_doc_postings(
+            &core.term_postings_chunk,
+            &core.chunks,
+            &core.doc_u32_to_id,
+            MAX_DOC_POSTINGS,
+        );
         let mut doc_has_number = vec![false; core.doc_u32_to_id.len()];
         for (doc_id, record) in &docs {
             if let Some(&doc_u32) = core.doc_id_to_u32.get(doc_id) {
@@ -951,8 +1027,8 @@ impl MemoryIndex {
             term_postings_doc,
             chunk_terms: core.chunk_terms,
             chunk_entities: core.chunk_entities,
-            term_trie,
-            entity_trie,
+            sorted_terms,
+            sorted_entities,
             doc_interval_trees,
             doc_key_entities,
             doc_rerank_texts,
@@ -1141,7 +1217,24 @@ impl MemoryIndex {
             is_synthetic_f: previous.is_synthetic_f,
             tag_links_f: previous.tag_links_f,
             ram_only: true,
+            saved: false.into(),
+            conversations: Default::default(),
         })
+    }
+
+    /// Write this index to `lexical_dir` unless it is already there, so the
+    /// next start opens the folder instead of rebuilding it. An interrupted
+    /// write leaves the previous commit, which its fingerprint rejects.
+    pub(crate) fn save_lexical_index(&self, lexical_dir: &Path) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        let Some(lexical) = &self.lexical else {
+            return Ok(());
+        };
+        if !lexical.saved.load(Ordering::Acquire) {
+            Self::build_lexical_index(&self.docs, Some(lexical_dir))?;
+            lexical.saved.store(true, Ordering::Release);
+        }
+        Ok(())
     }
 
     fn build_lexical_index(
@@ -1300,6 +1393,8 @@ impl MemoryIndex {
             index,
             reader,
             ram_only: lexical_dir.is_none(),
+            saved: lexical_dir.is_some().into(),
+            conversations: Default::default(),
             doc_id_f,
             content_f,
             headings_f,
@@ -1435,13 +1530,15 @@ impl MemoryIndex {
             // Note: tags field is included here for index-side synthetic tags
             // (docs tagged at index time). Per-query beKIND tags are handled
             // as a separate clause below, against the tags field only.
+            // The extracted `important_terms` and `entities` fields are not
+            // searched here. They mostly repeat words of the content, and
+            // these short fields outranked the text itself. Extracted terms
+            // and names still score through their own postings.
             let mut query_parser = QueryParser::for_index(
                 &lex.index,
                 vec![
                     lex.content_f,
                     lex.headings_f,
-                    lex.terms_f,
-                    lex.entities_f,
                     lex.temporal_f,
                     // Synthetic document tags (Luyi 2026-10-07): exact match
                     // via QueryParser. Query is Porter-stemmed below so
@@ -1451,8 +1548,6 @@ impl MemoryIndex {
             );
             query_parser.set_field_boost(lex.content_f, LEXICAL_CONTENT_BOOST);
             query_parser.set_field_boost(lex.headings_f, LEXICAL_HEADINGS_BOOST);
-            query_parser.set_field_boost(lex.terms_f, LEXICAL_TERMS_BOOST);
-            query_parser.set_field_boost(lex.entities_f, LEXICAL_ENTITIES_BOOST);
             query_parser.set_field_boost(lex.temporal_f, 1.1);
             query_parser.set_field_boost(lex.tags_f, LEXICAL_TAGS_BOOST);
             // Porter-stem the query (Luyi 2026-10-07): "weekends" -> "weekend"
@@ -1525,6 +1620,16 @@ impl MemoryIndex {
                     has_fuzzy = true;
                 }
                 should_clauses.push((tantivy::query::Occur::Should, Box::new(parsed_lexical)));
+                // The index splits `run_search` into two words, so the parsed
+                // query matches texts that hold them far apart. A phrase also
+                // rewards the texts that hold the name itself.
+                let names = exact_name_phrases(&lex.index, lex.content_f, query);
+                let has_names = !names.is_empty();
+                for name in names {
+                    let boosted_name =
+                        tantivy::query::BoostQuery::new(Box::new(name), LEXICAL_EXACT_NAME_BOOST);
+                    should_clauses.push((tantivy::query::Occur::Should, Box::new(boosted_name)));
+                }
                 // Per-query beKIND tags (Luyi 2026-10-11): search as a separate
                 // clause against the tags field ONLY. The category chains
                 // similar activities via the index-side tags — it is not a
@@ -1542,11 +1647,11 @@ impl MemoryIndex {
                         has_bekind_tags = true;
                     }
                 }
-                // If we added fuzzy or beKIND clauses, combine; otherwise use parsed as-is.
-                if has_fuzzy || has_bekind_tags {
+                // If we added any clause, combine; otherwise use parsed as-is.
+                if has_fuzzy || has_bekind_tags || has_names {
                     Arc::from(BooleanQuery::new(should_clauses))
                 } else {
-                    // No fuzzy terms or beKIND tags; the parsed query is the only clause.
+                    // No fuzzy terms, names or beKIND tags; the parsed query is the only clause.
                     // Reconstruct from the single SHOULD clause.
                     let (_, q) = should_clauses.pop().unwrap();
                     Arc::from(q)

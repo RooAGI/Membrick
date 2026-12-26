@@ -143,6 +143,7 @@ impl TemporalFactStore {
         // the date work O(n log n) times for the same records.
         let mut ordered = records
             .into_iter()
+            .filter(|record| !crate::source::is_rejected(&record.filters))
             .map(|record| (record_order_key(record), record))
             .collect::<Vec<_>>();
         ordered.sort_by(|(left, _), (right, _)| left.cmp(right));
@@ -585,7 +586,7 @@ mod tests {
     use crate::tier1::{RankedTerm, Tier1Entity};
 
     fn sample_record(doc_id: &str, timestamp: Option<&str>, claims: Vec<Claim>) -> DocRecord {
-        DocRecord {
+        crate::pipeline::PersistedDocRecord {
             doc_id: doc_id.to_string(),
             source: format!("source://{}", doc_id),
             content: "dummy".into(),
@@ -600,17 +601,17 @@ mod tests {
             doc_links: vec![],
             temporal_terms: vec![],
             key_entities: vec![Tier1Entity {
-                text: "Alice".to_string(),
-                label: "PROPN".to_string(),
+                text: "Alice".into(),
+                label: "PROPN".into(),
                 start: 0,
                 end: 5,
                 score: Some(1.0),
-                source: "heuristic".to_string(),
+                source: "heuristic".into(),
             }],
             important_terms: vec![RankedTerm {
-                term: "alice".to_string(),
+                term: "alice".into(),
                 score: 1.0,
-                source: "yake".to_string(),
+                source: "yake".into(),
             }],
             key_phrases: vec![],
             key_phrase_extraction_hash: String::new(),
@@ -621,8 +622,8 @@ mod tests {
                 start_line: 1,
                 end_line: 1,
                 timestamp: timestamp.map(|v| v.to_string()),
-                key_entities: vec!["Alice".to_string()],
-                important_terms: vec!["alice".to_string()],
+                key_entities: vec!["Alice".into()],
+                important_terms: vec!["alice".into()],
             }],
             embedding: None,
             top_claims: claims,
@@ -636,6 +637,7 @@ mod tests {
             content_hash: String::new(),
             semantic_tags: Vec::new(),
         }
+        .into()
     }
 
     #[test]

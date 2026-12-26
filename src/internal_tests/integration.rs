@@ -1,11 +1,12 @@
 // Public-API integration tests for the curated `membrick` surface.
 // White-box tests for crate-internal modules live in `src/` unit tests.
-use crate::index::{DocRecord, MemoryIndex, Provenance};
+use crate::index::{MemoryIndex, Provenance};
+use crate::pipeline::PersistedDocRecord;
 use crate::tier1::{RankedTerm, Tier1Entity};
 
 #[test]
 fn query_baseline_still_works_without_semantic_match() {
-    let index = MemoryIndex::from_records(vec![DocRecord {
+    let index = MemoryIndex::from_records(vec![PersistedDocRecord {
         doc_id: "d1".to_string(),
         source: "d1.md".to_string(),
         content: "docker install on linux".into(),
@@ -20,17 +21,17 @@ fn query_baseline_still_works_without_semantic_match() {
         doc_links: vec![],
         temporal_terms: vec![],
         key_entities: vec![Tier1Entity {
-            text: "docker".to_string(),
-            label: "CONCEPT".to_string(),
+            text: "docker".into(),
+            label: "CONCEPT".into(),
             start: 0,
             end: 6,
             score: Some(1.0),
-            source: "test".to_string(),
+            source: "test".into(),
         }],
         important_terms: vec![RankedTerm {
-            term: "install".to_string(),
+            term: "install".into(),
             score: 2.0,
-            source: "test".to_string(),
+            source: "test".into(),
         }],
         key_phrases: vec![],
         key_phrase_extraction_hash: String::new(),
@@ -46,7 +47,8 @@ fn query_baseline_still_works_without_semantic_match() {
         },
         content_hash: String::new(),
         semantic_tags: Vec::new(),
-    }]);
+    }
+    .into()]);
 
     let results = index.query("docker", 10);
     assert!(!results.is_empty());
@@ -193,7 +195,7 @@ fn reveals_bug_operational_before_query_exposes_superseded_guidance() {
 
 #[test]
 fn semantic_expansion_improves_recall_for_synonyms() {
-    let index = MemoryIndex::from_records(vec![DocRecord {
+    let index = MemoryIndex::from_records(vec![PersistedDocRecord {
         doc_id: "d2".to_string(),
         source: "d2.md".to_string(),
         content: "job role and occupation details".into(),
@@ -209,9 +211,9 @@ fn semantic_expansion_improves_recall_for_synonyms() {
         temporal_terms: vec![],
         key_entities: vec![],
         important_terms: vec![RankedTerm {
-            term: "job".to_string(),
+            term: "job".into(),
             score: 3.0,
-            source: "test".to_string(),
+            source: "test".into(),
         }],
         key_phrases: vec![],
         key_phrase_extraction_hash: String::new(),
@@ -227,7 +229,8 @@ fn semantic_expansion_improves_recall_for_synonyms() {
         },
         content_hash: String::new(),
         semantic_tags: Vec::new(),
-    }]);
+    }
+    .into()]);
 
     // "occupation" expands to "job" in bundled lexical subsets.
     let results = index.query("occupation", 10);

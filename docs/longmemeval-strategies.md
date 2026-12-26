@@ -86,9 +86,8 @@ comparison. It is distinct from the single-index control row. The exhaustive
 arm helps recover evidence that the router did not select, but querying all
 segments costs more time.
 
-The server fuses its fixed top-5 ranking with the all-segments
-ranking by default. That combination is measured separately in
-[Query modes](benchmark-results.md#query-modes-fused-by-default).
+The server uses the all-segments ranking by default. It is measured separately
+in [Query modes](benchmark-results.md#query-modes).
 
 ## Historical 500-question results (October 5)
 

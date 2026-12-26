@@ -127,7 +127,7 @@ fn chunk_claims(record: &DocRecord, chunk: &SectionChunk) -> Vec<Claim> {
         out.push(Claim {
             subject: chunk.heading.clone(),
             predicate: "mentions_entity".to_string(),
-            object: ent.clone(),
+            object: ent.to_string(),
             confidence: 0.45,
             ..Default::default()
         });
@@ -137,7 +137,7 @@ fn chunk_claims(record: &DocRecord, chunk: &SectionChunk) -> Vec<Claim> {
         out.push(Claim {
             subject: chunk.heading.clone(),
             predicate: "important_term".to_string(),
-            object: term.clone(),
+            object: term.to_string(),
             confidence: 0.4,
             ..Default::default()
         });
@@ -708,7 +708,7 @@ mod tests {
     use crate::tier1::{RankedTerm, Tier1Entity};
 
     fn sample_record() -> DocRecord {
-        DocRecord {
+        crate::pipeline::PersistedDocRecord {
             doc_id: "doc-1".to_string(),
             source: "source://doc-1".to_string(),
             content: "Alice works at Acme".into(),
@@ -723,17 +723,17 @@ mod tests {
             doc_links: vec![],
             temporal_terms: vec![],
             key_entities: vec![Tier1Entity {
-                text: "Alice".to_string(),
-                label: "PROPN".to_string(),
+                text: "Alice".into(),
+                label: "PROPN".into(),
                 start: 0,
                 end: 5,
                 score: Some(1.0),
-                source: "heuristic".to_string(),
+                source: "heuristic".into(),
             }],
             important_terms: vec![RankedTerm {
-                term: "acme".to_string(),
+                term: "acme".into(),
                 score: 1.0,
-                source: "yake".to_string(),
+                source: "yake".into(),
             }],
             key_phrases: vec![],
             key_phrase_extraction_hash: String::new(),
@@ -744,8 +744,8 @@ mod tests {
                 start_line: 1,
                 end_line: 1,
                 timestamp: Some("2024-05-01".to_string()),
-                key_entities: vec!["Alice".to_string()],
-                important_terms: vec!["acme".to_string()],
+                key_entities: vec!["Alice".into()],
+                important_terms: vec!["acme".into()],
             }],
             embedding: None,
             top_claims: vec![Claim {
@@ -765,6 +765,7 @@ mod tests {
             content_hash: String::new(),
             semantic_tags: Vec::new(),
         }
+        .into()
     }
 
     #[test]

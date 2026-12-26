@@ -42,6 +42,10 @@ export interface SearchMemory {
   relation_evidence?: string[]
   comparison_operands?: string[]
   claim_states?: Array<Record<string, unknown>>
+  /** When the memory became true. Set by searches with validAt or knownAt. */
+  valid_from?: string
+  /** When Membrick stored the memory. Set by searches with validAt or knownAt. */
+  recorded_at?: string
 }
 
 export interface MemorySearchResponse {
@@ -128,6 +132,10 @@ export interface SearchOptions {
   scope?: string
   referenceDate?: string
   options?: string[]
+  /** Return what was true at this time (RFC 3339 or YYYY-MM-DD). */
+  validAt?: string
+  /** Use only what had been recorded by this time (RFC 3339 or YYYY-MM-DD). */
+  knownAt?: string
 }
 
 export interface WorkspaceSearchOptions {

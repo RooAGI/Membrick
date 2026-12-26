@@ -339,7 +339,7 @@ pub(crate) fn build_memory_index_segment_with_shared_records(
         .collect::<Vec<_>>();
     let lexical_dir =
         lexical_root.map(|root| SegmentLexicalDir::hold(segment_lexical_dir(root, &segment_id)));
-    let index = Arc::new(if let Some(lexical_dir) = lexical_dir.as_deref() {
+    let index = if let Some(lexical_dir) = lexical_dir.as_deref() {
         MemoryIndex::from_shared_records_with_lexical_dir(
             segment_records,
             Some(lexical_dir.path()),
@@ -355,7 +355,8 @@ pub(crate) fn build_memory_index_segment_with_shared_records(
             false,
             false,
         )
-    });
+    };
+    let index = Arc::new(index.release_data_search_never_reads());
     MemoryIndexSegment {
         segment_id,
         doc_ids,
@@ -375,9 +376,10 @@ pub(crate) fn build_memory_index_segment_with_shared_records(
 /// The segment still holds its stable folder under `lexical_root`: the
 /// folder is the segment's on-disk home for the manifest and for load-time
 /// rebuilds, and it is created here so the "one lexical folder per live
-/// segment" invariant holds. Its content is not written on the publish path,
-/// so it may fall behind; load reuses it only when its fingerprint matches the
-/// records, which are the truth, and rebuilds it otherwise.
+/// segment" invariant holds. Its content is written at the next checkpoint,
+/// not on the publish path, so it may fall behind; load reuses it only when
+/// its fingerprint matches the records, which are the truth, and rebuilds it
+/// otherwise.
 pub(crate) fn build_memory_index_segment_with_ram_lexical(
     segment_id: String,
     mut segment_records: Vec<Arc<DocRecord>>,
@@ -396,7 +398,7 @@ pub(crate) fn build_memory_index_segment_with_ram_lexical(
         let _ = std::fs::create_dir_all(&dir);
         SegmentLexicalDir::hold(dir)
     });
-    let index = Arc::new(match previous.and_then(|segment| segment.index.lexical.as_ref()) {
+    let index = match previous.and_then(|segment| segment.index.lexical.as_ref()) {
         Some(previous_lexical) => MemoryIndex::from_shared_records_with_previous_lexical(
             segment_records,
             previous_lexical,
@@ -409,7 +411,8 @@ pub(crate) fn build_memory_index_segment_with_ram_lexical(
         None => MemoryIndex::from_shared_records_with_lexical_dir(
             segment_records, None, false, false, false,
         ),
-    });
+    };
+    let index = Arc::new(index.release_data_search_never_reads());
     MemoryIndexSegment {
         segment_id,
         doc_ids,

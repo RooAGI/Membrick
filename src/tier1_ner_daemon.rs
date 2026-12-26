@@ -95,12 +95,12 @@ impl NerDaemon {
                 .entities
                 .into_iter()
                 .map(|e| Tier1Entity {
-                    text: e.text,
-                    label: e.label,
+                    text: e.text.into(),
+                    label: e.label.into(),
                     start: e.start,
                     end: e.end,
                     score: e.score,
-                    source: "spacy".to_string(),
+                    source: "spacy".into(),
                 })
                 .collect();
             out.insert(doc.id, entities);
