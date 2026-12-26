@@ -1984,6 +1984,28 @@ fn all_segment_query_matches_global_memory_index_on_asymmetric_corpus() {
         .collect::<Vec<_>>();
 
     assert_eq!(segmented_doc_ids, global_doc_ids);
+
+    // A question prepared once scores every index as if each prepared its own,
+    // and a different question does not use it.
+    let question = "docker compose troubleshooting";
+    let prepared = statistics.prepared_for(
+        question,
+        segmented
+            .segments
+            .iter()
+            .map(|segment| segment.index.as_ref()),
+    );
+    for segment in &segmented.segments {
+        for text in [question, "linux package"] {
+            let scores = |statistics: &GlobalBm25Statistics| {
+                segment
+                    .index
+                    .lexical_bm25(text, 10, Some(statistics))
+                    .unwrap()
+            };
+            assert_eq!(scores(&prepared), scores(&statistics), "{text}");
+        }
+    }
 }
 
 #[test]

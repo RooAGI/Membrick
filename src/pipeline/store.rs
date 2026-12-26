@@ -1561,6 +1561,11 @@ impl IndexStore {
         docs
     }
 
+    /// Every source document in no fixed order, for callers that build a set.
+    pub(crate) fn unordered_source_documents(&self) -> impl Iterator<Item = &SourceDocument> {
+        self.source_docs.values().map(AsRef::as_ref)
+    }
+
     pub fn source_document_by_id(&self, doc_id: &str) -> Option<&SourceDocument> {
         self.source_docs.get(doc_id).map(AsRef::as_ref)
     }

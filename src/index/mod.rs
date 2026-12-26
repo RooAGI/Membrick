@@ -6,6 +6,8 @@ mod model;
 mod query;
 mod query_terms;
 mod semantic;
+mod shared_weight;
+mod summed_query;
 #[cfg(test)]
 mod tests;
 mod transcript_replies;

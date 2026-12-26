@@ -6,8 +6,8 @@ search), **retrieval** (how to search selected segments), and **fusion** (how
 to combine ranked lists). The benchmark is an experimental comparison; these
 labels do not imply that every variant is a server default.
 
-For current commands and the latest complete score tables, see the
-[v0.6.2 segmented benchmark](benchmark.md#latest-segmented-index-comparison-v062-2026-10-16).
+For the commands and complete score tables of that run, see the
+[v0.6.2 segmented benchmark](benchmark-history.md#segmented-index-comparison-v062-2026-10-16).
 The per-query reports compare the default `LocalDistinctiveness` router and
 `coverage-local` on the same 500 questions:
 [`LocalDistinctiveness report`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/segment-longmemeval-500-2026-10-16-v0.6.2-db03d0b8-local.json.gz) ·
@@ -88,27 +88,3 @@ segments costs more time.
 
 The server uses the all-segments ranking by default. It is measured separately
 in [Query modes](benchmark-results.md#query-modes).
-
-## Historical 500-question results (October 5)
-
-This earlier run used LongMemEval-S, Tantivy 0.25.0, the heuristic NER backend,
-no embeddings, `coverage-local` routing, five initial routed segments, and an
-adaptive maximum of twelve. It used the experimental segmented feature and a
-working tree with local changes. Latency is the benchmark's per-query
-measurement and excludes question haystack indexing.
-
-| Strategy | Any-hit @5 | Any-hit @10 | Fractional @5 | MRR | Avg. latency |
-|---|---:|---:|---:|---:|---:|
-| Fixed top-5 | 94.2% | 94.2% | 86.77% | 0.880 | 2.49 ms |
-| Enriched + reranked | 94.2% | 94.2% | 86.77% | 0.881 | 3.85 ms |
-| Adaptive + enrichment + reranking | 94.0% | 96.0% | 86.30% | 0.884 | 7.26 ms |
-| Intent with adaptive fallback | 94.2% | 96.2% | 85.54% | 0.863 | 0.71 ms |
-| Fused adaptive + global | 95.4% | 97.2% | 87.11% | 0.880 | 61.84 ms |
-| Fused temporal + global | **96.0%** | **97.8%** | **88.51%** | **0.885** | 28.05 ms |
-| Single-index control | 94.4% | 96.6% | 86.41% | 0.872 | 13.45 ms |
-
-In this run, temporal fusion had the strongest listed recall and MRR. The
-intent path was fastest, but its score includes adaptive fallback behavior and
-should not be read as the isolated speed of a successful intent decomposition.
-The direct-index benchmark timings should not be compared with the separate
-MemoryService latency headline, which measures a different query path.

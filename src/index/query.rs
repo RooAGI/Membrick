@@ -12,7 +12,6 @@ use chrono::{DateTime, NaiveDate, Utc};
 use roaring::RoaringBitmap;
 use std::collections::{HashMap, HashSet};
 use std::time::{Instant, SystemTime};
-use tantivy::query::Bm25StatisticsProvider;
 
 use super::helpers::*;
 use super::model::*;
@@ -347,7 +346,7 @@ impl MemoryIndex {
         let lexical_hits = match self.lexical_bm25_with_doc_filter(
             query,
             top_k.saturating_mul(5).max(20),
-            statistics.map(|value| value as &dyn Bm25StatisticsProvider),
+            statistics,
             lexical_allowed_doc_ids,
         ) {
             Ok(hits) => Some(hits),
@@ -1199,9 +1198,8 @@ impl MemoryIndex {
                 };
                 let candidate_tokens = candidate_token_ids
                     .iter()
-                    .filter_map(|token_id| {
-                        self.rerank_token_lexicon.get(*token_id as usize).cloned()
-                    })
+                    .filter_map(|token_id| self.rerank_token_lexicon.get(*token_id as usize))
+                    .map(AsRef::<str>::as_ref)
                     .collect::<Vec<_>>();
                 if candidate_tokens.is_empty() {
                     continue;

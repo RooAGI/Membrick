@@ -47,7 +47,6 @@ pub(crate) const TYPED_EVIDENCE_GATE_SATURATION: f32 = 4.0;
 pub(crate) const MISSING_COVERAGE_RECOVERY_POOL_LIMIT: usize = 20;
 pub(crate) const MISSING_COVERAGE_MIN_GAIN: f32 = 1.8;
 pub(crate) const MISSING_COVERAGE_MIN_WEAK_SCORE: f32 = 1.5;
-pub(crate) const MAX_LOCAL_SEGMENT_QUERY_CONCURRENCY: usize = 8;
 pub(crate) const SEGMENT_CANDIDATE_OVERSAMPLE: usize = 2;
 pub(crate) const ROUTING_POSTINGS_PER_TERM: usize = 16;
 pub(crate) const ROUTING_CANDIDATE_POOL_LIMIT: usize = 64;
