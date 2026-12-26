@@ -136,6 +136,8 @@ nav:
               - Retrieval benchmark guide: benchmark.md
               - Retrieval and corpus results: benchmark-results.md
               - HTTP server benchmarks: http-server-benchmarks.md
+              - Search quality history: benchmark-history.md
+              - Server speed history: throughput-history.md
               - LongMemEval strategies: longmemeval-strategies.md
               - Cross-system comparison: comparison.md
   - Case studies:

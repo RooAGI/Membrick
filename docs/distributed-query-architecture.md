@@ -178,7 +178,7 @@ segment; adaptive expansion and that merge are configurable. Diagnostics expose
 selected and executed segments, generation, coverage, and completeness.
 
 For retrieval quality and latency numbers, use the dated tables in the
-[segmented benchmark report](benchmark.md#latest-segmented-index-comparison-v062-2026-10-16).
+[segmented benchmark report](benchmark-history.md#segmented-index-comparison-v062-2026-10-16).
 That report labels its release commit and configuration. Its scores are
 benchmark evidence for that build, not a guarantee for every current working
 tree or corpus. The older 133-query comparison is explicitly historical in

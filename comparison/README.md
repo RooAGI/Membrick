@@ -165,10 +165,10 @@ The 2026-10-05 Apple M5 Pro diagnostic measured medians of 3.42, 13.76, 26.58,
 and 94.20 records/s at batch sizes 1, 8, 32, and 128, respectively. All writes
 succeeded and final-record visibility checks passed. See the
 [`throughput-write-only-2026-10-05.json`](results/throughput-write-only-2026-10-05.json)
-artifact and [server performance notes](../docs/server.md#write-only-throughput).
+artifact and [server performance notes](../docs/throughput-history.md#write-only-throughput).
 This is a working-tree diagnostic, not a release capacity claim.
 
-The [follow-up profile](../docs/comparison.md#write-path-optimization-profile-2026-10-05)
+The [follow-up profile](../docs/throughput-history.md#write-path-optimization-profile-2026-10-05)
 records the compact-persistence and receipt-journal changes. It preserves the
 documented lifecycle sidecar and includes a full three-repetition rerun.
 
@@ -180,7 +180,7 @@ repetitions to cross multiple periodic checkpoints. On the default schedule,
 the updated writer measured median acknowledged/published rates of 49.12/48.77
 records/s for single adds and 304.13/293.56 records/s for batches of 128.
 Details, the earlier baseline and raw results are in the
-[sustained staged-write profile](../docs/comparison.md#sustained-staged-write-profile-and-rerun-2026-10-05).
+[sustained staged-write profile](../docs/throughput-history.md#sustained-staged-write-profile-and-rerun-2026-10-05).
 
 ```bash
 python3 comparison/write_only.py --batch-sizes 1 128 --seconds 65 --repetitions 3 \
@@ -204,7 +204,7 @@ while `/search` takes the corresponding read lock. The measurement captures
 the user-visible effect; it does not split time spent waiting for the lock from
 time spent building and publishing the new snapshot. See
 [`throughput-mixed-read-write-2026-10-04.json`](results/throughput-mixed-read-write-2026-10-04.json)
-and [server performance notes](../docs/server.md#mixed-read-write-load).
+and [server performance notes](../docs/throughput-history.md#mixed-readwrite-load).
 
 The original Linux layout run is recorded in
 [`results/throughput-layout-v0.2.0.json`](results/throughput-layout-v0.2.0.json).
@@ -251,7 +251,7 @@ req/s at C=1 and 1,775.21 req/s at C=10. Each run used 23,366 records, 100
 requests and 10 warm-ups per concurrency cell, disabled query caching, and ran
 once on a dirty working tree. These are diagnostic results, not release
 claims. The pre-fix server feature set was not recorded. See the
-[server performance notes](../docs/server.md#why-the-one-segment-path-is-slower)
+[server performance notes](../docs/throughput-history.md#why-the-one-segment-path-is-slower)
 and the raw artifacts:
 [`pre-fix`](results/throughput-global-segmented-2026-10-03.json),
 [`after-fix`](results/throughput-global-one-segment-2026-10-03.json).
@@ -262,7 +262,7 @@ was 0.034 ms versus 2.959 ms median, with throughput moving from 304 to 124
 req/s at C=1 and 1,310 to 453 req/s at C=10. This was a single-run diagnostic
 with 25 requests and 3 warm-ups per cell. See
 [`throughput-routed-multisegment-profile-2026-10-04.json`](results/throughput-routed-multisegment-profile-2026-10-04.json)
-and the [server profile notes](../docs/server.md#multi-segment-routed-filter-cost).
+and the [server profile notes](../docs/throughput-history.md#multi-segment-routed-filter-cost).
 
 The multi-segment filter fix uses per-segment bitmaps for route eligibility
 when semantic supersession does not need an ID allow-list. In a follow-up
@@ -335,7 +335,7 @@ allocation work. Partial ranking reduced measured per-shard rank time from
 0.075 ms to 0.017 ms, but improved C=10 throughput only modestly (1,024 to
 1,054 req/s in that paired diagnostic). Removing the candidate-ID vector
 lowered one internal timer but gave mixed end-to-end throughput, so it was not
-kept. The [server performance notes](../docs/server.md#multi-segment-routed-filter-cost)
+kept. The [server performance notes](../docs/throughput-history.md#multi-segment-routed-filter-cost)
 record these iterations, including their workload differences and artifacts.
 
 Detailed reports:
@@ -391,19 +391,11 @@ and the larger in-process corpus benchmark is in
 The shared scorer is available as [`score_retrieval.py`](score_retrieval.py)
 (a wrapper around the canonical [`../benchmark/score_retrieval.py`](../benchmark/score_retrieval.py)).
 It uses the same any-hit Recall@K, MRR, and NDCG@10 formulas for both result
-formats. The recorded 500-question LongMemEval comparison is in
+formats. The September 2026 comparison on 500 LongMemEval questions is in
 [`results/retrieval-longmemeval-500.json`](results/retrieval-longmemeval-500.json).
 
-The canonical retrieval headline is:
-
-| System | Any-hit Recall@5 | Any-hit Recall@10 | Any-hit Recall@20 | MRR | NDCG@10 |
-|---|---:|---:|---:|---:|---:|
-| Membrick | 92.4% | 95.6% | 97.0% | 84.0% | 81.8% |
-| AgentMemory | 87.0% | 94.8% | 98.4% | 71.6% | 73.0% |
-
-These comparison values are the numbers used on the Home page and in the
-benchmark overview. Standalone benchmark runs may also report fractional
-recall; those are diagnostic results and should not be mixed with this table.
+For the current numbers, see
+[Retrieval quality](../docs/comparison.md#retrieval-quality).
 
 Latency results measure service behavior only; they are not a quality
 comparison. Corpus contents, endpoint implementations, and response formats
