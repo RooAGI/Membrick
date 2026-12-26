@@ -3,29 +3,29 @@
 This is Membrick's standalone benchmark track: it measures retrieval quality,
 recency behavior, and corpus-scale performance without an agent client.
 
-## Latest standalone LongMemEval-S result
+## Current result
 
-This latest 500-question single-index run is the current standalone headline.
-The fair cross-system comparison and segmented route experiments below are
-different benchmark tracks and retain their own reports.
+These are the numbers in the README, on the website and in the release notes.
+They use the server's default search. See [Query modes](#query-modes) for the
+comparison with v0.12.0. The other runs on this page are older or use a
+different setup. They are kept for reference and are not comparable with this
+table.
 
-<!-- BEGIN GENERATED LONGMEMEVAL-S 500-QUESTION HEADLINE -->
-**LongMemEval-S, 500 questions · 2026-10-16 · single index · heuristic NER · structured-fact retrieval · no embeddings**
+<!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+| Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
+|---|---:|---:|---:|---:|---:|
+| LongMemEval-S | 500 | **97.6%** | **99.0%** | **100.0%** | **90.9%** |
+| LoCoMo | 1,536 | **90.4%** | **95.4%** | **99.2%** | **77.1%** |
 
-| Metric | Result |
-|---|---:|
-| Fractional Recall@5 / @10 / @20 | 89.78% / 95.20% / 98.34% |
-| Any-hit Recall@5 / @10 / @20 | 96.6% / 98.8% / 100.0% |
-| MRR | 88.85% |
-| NDCG@10 | 87.91% |
-| Mean search time | 3.48 ms |
+Measured 2026-12-25 with the server's default search and no embeddings. Recall is
+any-hit: the share of questions where at least one right session is in the top
+results. It measures search, not whether an agent answers correctly.
+[Per-question results](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
+<!-- END GENERATED BENCHMARK HEADLINE -->
 
-Source report: [`retrieval-longmemeval-500-2026-10-16-v0.6.1-32abbd6.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/retrieval-longmemeval-500-2026-10-16-v0.6.1-32abbd6.json).
-<!-- END GENERATED LONGMEMEVAL-S 500-QUESTION HEADLINE -->
+## Comparison with AgentMemory (2026-09-28)
 
-## Canonical LongMemEval-S comparison result
-
-The public headline uses the fair 500-question comparison track: both systems
+This older run compares two systems on the same 500 questions. Both
 were evaluated with the same scorer and top-k protocol. These are **any-hit
 recall** values, meaning a question scores as a hit when any relevant session
 appears in the top *k*. The Membrick run uses the single index (not segmented),
@@ -40,7 +40,7 @@ on commit dbf6496a.
 | MRR | 87.0% |
 | NDCG@10 | 85.0% |
 
-The canonical comparison artifact is
+The comparison artifact is
 [`retrieval-longmemeval-500.json`](https://github.com/RooAGI/Membrick/blob/main/comparison/results/retrieval-longmemeval-500.json).
 
 ## Miss-analysis run (2026-10-12)

@@ -67,17 +67,17 @@ you inspect memory and agent activity. Bundled Rust integrations communicate
 with their resident memory owner over local IPC; see the
 [transport architecture](local-ipc-architecture.md).
 
-<!-- BEGIN GENERATED LONGMEMEVAL-S 500-QUESTION HEADLINE -->
-<section class="proof-grid proof-grid--six" aria-label="Membrick production results">
-  <div><strong>79%</strong><span>fewer tokens · Claude Code</span></div>
-  <div><strong>89.78%</strong><span>fractional Recall@5</span></div>
-  <div><strong>98.8%</strong><span>any-hit Recall@10</span></div>
-  <div><strong>88.85%</strong><span>MRR</span></div>
-  <div><strong>87.91%</strong><span>NDCG@10</span></div>
-  <div><strong>3.48 ms</strong><span>mean search time</span></div>
+<!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+<section class="proof-grid proof-grid--six" aria-label="Membrick benchmark results">
+  <div><strong>75%</strong><span>fewer fresh input tokens · Claude Code</span></div>
+  <div><strong>97.6%</strong><span>LongMemEval-S Recall@5</span></div>
+  <div><strong>99.0%</strong><span>LongMemEval-S Recall@10</span></div>
+  <div><strong>90.9%</strong><span>LongMemEval-S MRR</span></div>
+  <div><strong>90.4%</strong><span>LoCoMo Recall@5</span></div>
+  <div><strong>95.4%</strong><span>LoCoMo Recall@10</span></div>
 </section>
-<p class="benchmark-note">LongMemEval-S · 500 questions · 2026-10-16 · <a href="benchmark-results/">Methods</a> · <a href="performance/">Agent performance</a>.</p>
-<!-- END GENERATED LONGMEMEVAL-S 500-QUESTION HEADLINE -->
+<p class="benchmark-note">Any-hit session recall, no embeddings · 2026-12-25 · <a href="benchmark-results/">Methods</a> · <a href="performance/">Agent performance</a>.</p>
+<!-- END GENERATED BENCHMARK HEADLINE -->
 
 <section class="final-cta">
   <p>Context that persists.</p>

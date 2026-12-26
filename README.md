@@ -106,17 +106,20 @@ See [observability](docs/observability.md).
 
 ## Benchmarks
 
-LongMemEval-S, 500 questions, 2026-10-16, heuristic backend, no embeddings:
-any-hit Recall@5 / @10 / @20 **96.6% / 98.8% / 100.0%**, MRR **88.85%**,
-NDCG@10 **87.91%**, mean search **3.48 ms**.
-[Details](docs/benchmark-results.md)
+<!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+| Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
+|---|---:|---:|---:|---:|---:|
+| LongMemEval-S | 500 | **97.6%** | **99.0%** | **100.0%** | **90.9%** |
+| LoCoMo | 1,536 | **90.4%** | **95.4%** | **99.2%** | **77.1%** |
 
-LoCoMo session retrieval, 1,536 questions, 2026-12-25, server default search:
-any-hit Recall@5 / @10 / @20 **90.4% / 95.4% / 99.2%**. This measures whether
-search finds the right session, not whether an agent answers correctly, so it is
-not comparable to the answer scores other projects publish. BEAM has not been
-run. [Details](docs/benchmark-results.md#query-modes) ·
-[Per-question results](comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
+Measured 2026-12-25 with the server's default search and no embeddings. Recall is
+any-hit: the share of questions where at least one right session is in the top
+results. It measures search, not whether an agent answers correctly.
+[Per-question results](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
+<!-- END GENERATED BENCHMARK HEADLINE -->
+
+[Methods and earlier results](docs/benchmark-results.md). These are not comparable to
+the answer scores other projects publish. BEAM has not been run.
 
 Token savings, same `routing-decision-supersession` scenario, diagnostics not
 guarantees: Claude, 3 runs per setup, fresh input tokens 128 → 32 (-75.0%),

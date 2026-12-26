@@ -88,6 +88,10 @@ correct answer session appears in the top K results.
 | Membrick | 94.2% | 96.8% | 97.6% | 87.0% | 85.0% |
 | AgentMemory | 87.0% | 94.8% | 98.4% | 71.6% | 73.0% |
 
+This comparison was measured on 2026-09-28 with an earlier version of Membrick
+and a single index. See [Current result](benchmark-results.md#current-result)
+for the current version.
+
 The full scorer and per-question outputs are available in
 `comparison/results/retrieval-longmemeval-500.json`.
 
