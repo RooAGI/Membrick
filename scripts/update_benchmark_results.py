@@ -41,6 +41,8 @@ COMPARISON = (
     "https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md"
     "#compared-with-other-systems"
 )
+# Uteke's own number for the strict measure, from the same comparison table.
+UTEKE_STRICT = 87.9
 
 
 def replace_generated_block(text: str, body: str, path: str) -> str:
@@ -78,6 +80,26 @@ def summarize(report: dict, prefix: str, expected: int) -> dict[str, str]:
     return {name: f"{100 * total / expected:.1f}%" for name, total in result.items()}
 
 
+def strict_sentence(report: dict) -> str:
+    """How often every needed session is in the top 5, over questions with an answer."""
+    questions = [
+        question
+        for run in report["runs"]
+        if run["dataset"].startswith("longmemeval") and run["mode"] == "all-segments"
+        for question in run["per_query"]
+        if not question["question_id"].endswith("_abs")
+    ]
+    if len(questions) != 470:
+        raise ValueError(f"expected 470 LongMemEval-S questions with an answer; found {len(questions)}")
+    strict = 100 * sum(q["recall_at_5"] == 1 for q in questions) / len(questions)
+    if round(strict, 1) <= UTEKE_STRICT:
+        raise ValueError(f"strict recall {strict:.1f}% is no longer ahead of Uteke; reword the headline")
+    return (
+        f"It also finds every needed session in the top 5 for {strict:.1f}% of the 470 questions\n"
+        f"that have an answer, ahead of the {UTEKE_STRICT}% Uteke gets with embeddings."
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", help="session recall JSON report")
@@ -96,9 +118,11 @@ def main() -> int:
     rows = [(name, count, summarize(report, prefix, count)) for name, prefix, count in DATASETS]
 
     longmemeval, locomo = rows[0][2], rows[1][2]
+    strict = strict_sentence(report)
     table = "\n".join((
         f"**{longmemeval['@5']} Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the",
         f"highest published score we have found for search that uses neither, as of {CLAIM_CHECKED}.",
+        strict,
         f"[How it compares]({COMPARISON})",
         "",
         "| Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |",
@@ -123,7 +147,8 @@ def main() -> int:
     homepage = "\n".join((
         f"<p><strong>{longmemeval['@5']} Recall@5 on LongMemEval-S, with no embeddings and no LLM.</strong> The highest "
         f"published score we have found for search that uses neither, as of {CLAIM_CHECKED}. "
-        '<a href="benchmark-results/#compared-with-other-systems">How it compares</a>.</p>',
+        + strict.replace("\n", " ")
+        + ' <a href="benchmark-results/#compared-with-other-systems">How it compares</a>.</p>',
         '<section class="proof-grid proof-grid--six" aria-label="Membrick benchmark results">',
         *(f"  <div><strong>{value}</strong><span>{label}</span></div>" for value, label in cards),
         "</section>",

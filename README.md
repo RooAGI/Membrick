@@ -109,6 +109,8 @@ See [observability](docs/observability.md).
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
 **97.8% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
 highest published score we have found for search that uses neither, as of December 2026.
+It also finds every needed session in the top 5 for 89.4% of the 470 questions
+that have an answer, ahead of the 87.9% Uteke gets with embeddings.
 [How it compares](https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md#compared-with-other-systems)
 
 | Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |

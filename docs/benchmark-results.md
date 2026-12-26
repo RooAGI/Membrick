@@ -14,6 +14,8 @@ table.
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
 **97.8% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
 highest published score we have found for search that uses neither, as of December 2026.
+It also finds every needed session in the top 5 for 89.4% of the 470 questions
+that have an answer, ahead of the 87.9% Uteke gets with embeddings.
 [How it compares](https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md#compared-with-other-systems)
 
 | Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
@@ -29,18 +31,21 @@ results. It measures search, not whether an agent answers correctly.
 
 ## Compared with other systems
 
-LongMemEval-S Recall@5, any-hit, as published by each project and read in
-December 2026. Some projects leave out the 30 questions that have no answer, so
-Membrick is scored both ways.
+LongMemEval-S Recall@5, as published by each project and read in December 2026.
 
-| System | Embeddings | LLM | 470 questions | All 500 |
-|---|---|---|---:|---:|
-| **Membrick 0.13.0** | **no** | **no** | **98.3%** | **97.8%** |
-| [open-memex](https://unpkg.com/open-memex@0.12.0/docs/retrieval-ablation-study.md) | no | no | 97.0% | |
-| [agentmemory](https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md), BM25 component | no | no | 96.2% | |
-| [Uteke](https://github.com/codecoradev/uteke), keyword search alone | no | no | | 91.4% |
-| [Uteke](https://github.com/codecoradev/uteke) | yes | no | 98.3% | 98.2% |
-| [MemPalace](https://github.com/MemPalace/mempalace/blob/HEAD/benchmarks/BENCHMARKS.md), raw | yes | no | | 96.6% |
+- **Any-hit:** at least one needed session is in the top 5. Some projects leave
+  out the 30 questions that have no answer, so Membrick is scored both ways.
+- **Strict:** every needed session is in the top 5. A blank means we found no
+  published number.
+
+| System | Embeddings | LLM | Any-hit, 470 questions | Any-hit, all 500 | Strict, 470 questions |
+|---|---|---|---:|---:|---:|
+| **Membrick 0.13.0** | **no** | **no** | **98.3%** | **97.8%** | **89.4%** |
+| [open-memex](https://unpkg.com/open-memex@0.12.0/docs/retrieval-ablation-study.md) | no | no | 97.0% | | |
+| [agentmemory](https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md), BM25 component | no | no | 96.2% | | 84.7% |
+| [Uteke](https://github.com/codecoradev/uteke), keyword search alone | no | no | | 91.4% | |
+| [Uteke](https://github.com/codecoradev/uteke) | yes | no | 98.3% | 98.2% | 87.9% |
+| [MemPalace](https://github.com/MemPalace/mempalace/blob/HEAD/benchmarks/BENCHMARKS.md), raw | yes | no | | 96.6% | |
 
 MemPalace also reports 98.4% for its hybrid mode, with embeddings and no LLM, on
 450 questions it did not tune on, and higher scores when an LLM reranks the
@@ -50,9 +55,6 @@ results.
   have missed one. Please open an issue if you know of a higher score.
 - Membrick's ranking was tuned on LongMemEval-S, so its score may be a little
   generous.
-- On a stricter measure, every needed session must be in the top 5. Membrick
-  finds them all for 89.4% of the 470 questions, Uteke with embeddings for
-  87.9%, and agentmemory's BM25 component for 84.7%.
 
 ## Comparison with AgentMemory (2026-09-28)
 

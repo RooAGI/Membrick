@@ -68,7 +68,7 @@ with their resident memory owner over local IPC; see the
 [transport architecture](local-ipc-architecture.md).
 
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
-<p><strong>97.8% Recall@5 on LongMemEval-S, with no embeddings and no LLM.</strong> The highest published score we have found for search that uses neither, as of December 2026. <a href="benchmark-results/#compared-with-other-systems">How it compares</a>.</p>
+<p><strong>97.8% Recall@5 on LongMemEval-S, with no embeddings and no LLM.</strong> The highest published score we have found for search that uses neither, as of December 2026. It also finds every needed session in the top 5 for 89.4% of the 470 questions that have an answer, ahead of the 87.9% Uteke gets with embeddings. <a href="benchmark-results/#compared-with-other-systems">How it compares</a>.</p>
 <section class="proof-grid proof-grid--six" aria-label="Membrick benchmark results">
   <div><strong>75%</strong><span>fewer fresh input tokens · Claude Code</span></div>
   <div><strong>97.8%</strong><span>LongMemEval-S Recall@5</span></div>
