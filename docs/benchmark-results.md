@@ -12,14 +12,14 @@ different setup. They are kept for reference and are not comparable with this
 table.
 
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
-**97.6% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
+**97.8% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
 highest published score we have found for search that uses neither, as of December 2026.
 [How it compares](https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md#compared-with-other-systems)
 
 | Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
 |---|---:|---:|---:|---:|---:|
-| LongMemEval-S | 500 | **97.6%** | **99.0%** | **100.0%** | **90.9%** |
-| LoCoMo | 1,536 | **90.4%** | **95.4%** | **99.2%** | **77.1%** |
+| LongMemEval-S | 500 | **97.8%** | **99.2%** | **99.8%** | **92.5%** |
+| LoCoMo | 1,536 | **92.3%** | **96.0%** | **99.4%** | **81.2%** |
 
 Measured 2026-12-25 with the server's default search. Recall is
 any-hit: the share of questions where at least one right session is in the top
@@ -35,7 +35,7 @@ Membrick is scored both ways.
 
 | System | Embeddings | LLM | 470 questions | All 500 |
 |---|---|---|---:|---:|
-| **Membrick 0.13.0** | **no** | **no** | **98.1%** | **97.6%** |
+| **Membrick 0.13.0** | **no** | **no** | **98.3%** | **97.8%** |
 | [open-memex](https://unpkg.com/open-memex@0.12.0/docs/retrieval-ablation-study.md) | no | no | 97.0% | |
 | [agentmemory](https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md), BM25 component | no | no | 96.2% | |
 | [Uteke](https://github.com/codecoradev/uteke), keyword search alone | no | no | | 91.4% |
@@ -50,10 +50,9 @@ results.
   have missed one. Please open an issue if you know of a higher score.
 - Membrick's ranking was tuned on LongMemEval-S, so its score may be a little
   generous.
-- This holds for any-hit recall. On the stricter measure, where every needed
-  session must be in the top 5, Membrick finds them for 84.5% of the 470
-  questions, agentmemory's BM25 component for 84.7%, and Uteke with embeddings
-  for 87.9%.
+- On a stricter measure, every needed session must be in the top 5. Membrick
+  finds them all for 89.4% of the 470 questions, Uteke with embeddings for
+  87.9%, and agentmemory's BM25 component for 84.7%.
 
 ## Comparison with AgentMemory (2026-09-28)
 
@@ -458,19 +457,20 @@ matches in other segments out of the top 5.
 Any-hit session recall with the heuristic backend. Routed-only and fused used
 the server's default coverage-local router and five routed segments, and were
 measured on 2026-12-23. All segments was measured on 2026-12-25, after search
-also stopped matching the question against the extracted terms and names fields:
+also stopped matching the question against the extracted terms and names fields
+and started ranking whole conversations:
 
 | Dataset | Mode | @5 | @10 | @20 | MRR |
 |---|---|---:|---:|---:|---:|
 | LoCoMo, conversations 1, 3, 5, 7, 9 (786 questions) | Routed-only, v0.12.0 | 82.8% | 82.8% | 82.8% | 67.4% |
 | | Fused, v0.12.0 | 84.1% | 94.7% | 99.5% | 69.8% |
-| | All segments | **92.2%** | **96.3%** | 99.5% | **78.5%** |
+| | All segments | **93.3%** | **96.7%** | 99.5% | **82.3%** |
 | LoCoMo, conversations 2, 4, 6, 8, 10 (750 questions) | Routed-only, v0.12.0 | 83.5% | 83.5% | 83.5% | 67.0% |
 | | Fused, v0.12.0 | 83.9% | 94.0% | 98.4% | 68.7% |
-| | All segments | **88.5%** | **94.5%** | **98.8%** | **75.6%** |
+| | All segments | **91.3%** | **95.3%** | **99.3%** | **80.0%** |
 | LongMemEval-S (500 questions) | Routed-only, v0.12.0 | 94.6% | 94.6% | 94.6% | 88.2% |
 | | Fused, v0.12.0 | 95.4% | 99.0% | 99.8% | 89.3% |
-| | All segments | **97.6%** | 99.0% | **100.0%** | **90.9%** |
+| | All segments | **97.8%** | **99.2%** | 99.8% | **92.5%** |
 
 The changes were chosen by looking at the first LoCoMo half and LongMemEval-S.
 The second LoCoMo half was not used to choose them, so its gain is the fairer
