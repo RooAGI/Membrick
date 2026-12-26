@@ -15,10 +15,10 @@ query, so each search has to rank all of them.
 
 | Search | Clients | Searches/s | p50 | p99 |
 |---|---:|---:|---:|---:|
-| Default: ranks every session | 1 | **93.15** | 10.9 ms | 14.0 ms |
-| Default: ranks every session | 10 | **263.03** | 36.0 ms | 71.8 ms |
-| `--no-fuse-global`: ranks only the sessions the router picks | 1 | 111.65 | 9.0 ms | 12.0 ms |
-| `--no-fuse-global`: ranks only the sessions the router picks | 10 | 381.55 | 26.0 ms | 41.5 ms |
+| Default: ranks every session | 1 | **229.48** | 4.3 ms | 5.2 ms |
+| Default: ranks every session | 10 | **417.40** | 21.7 ms | 50.6 ms |
+| `--no-fuse-global`: ranks only the sessions the router picks | 1 | 362.04 | 2.8 ms | 3.6 ms |
+| `--no-fuse-global`: ranks only the sessions the router picks | 10 | 1,193.83 | 8.1 ms | 17.0 ms |
 
 The [published recall](benchmark-results.md) is for the default search.
 
@@ -30,11 +30,11 @@ until the last one can be found.
 
 | Request | Accepted/s | Searchable/s | p50 | p99 |
 |---|---:|---:|---:|---:|
-| `POST /add`, one memory | **134.72** | 122.55 | 7.0 ms | 18.6 ms |
-| `POST /add/batch`, 128 memories | **2,729.35** | 2,139.22 | see below | see below |
+| `POST /add`, one memory | **132.45** | 120.19 | 7.0 ms | 19.1 ms |
+| `POST /add/batch`, 128 memories | **2,735.26** | 2,070.41 | see below | see below |
 
 No `/add` request was refused. The batch client sent far more than the server
-takes: about 76,000 to 78,000 of its requests per run were refused with HTTP
+takes: about 72,000 to 79,000 of its requests per run were refused with HTTP
 429, so its rate is a short-term peak, and its response times mostly measure
 refusals.
 
@@ -45,10 +45,10 @@ runs of 65 seconds. Each run is paired with the same searches without writes.
 
 | Load | Searches/s | p50 | p99 |
 |---|---:|---:|---:|
-| Searches only | 246.37 | 38.7 ms | 78.2 ms |
-| Searches with one add per second | **221.10** | 39.0 ms | 135.1 ms |
+| Searches only | 412.54 | 23.9 ms | 52.0 ms |
+| Searches with one add per second | **378.74** | 24.0 ms | 108.8 ms |
 
-An add took 17.1 ms (p50). None was refused, and the last one was searchable in
+An add took 19.5 ms (p50). None was refused, and the last one was searchable in
 every run.
 
 ## HTTP and the local socket
@@ -59,9 +59,9 @@ documents, for three runs of 10 seconds. Every request opens a new connection.
 
 | Transport | Searches/s | Search p50 | Search p99 | Add p50 |
 |---|---:|---:|---:|---:|
-| HTTP | 1,875.4 | 1.7 ms | 7.6 ms | 39.1 ms |
-| Local socket | 1,948.8 | 1.6 ms | 8.9 ms | 39.7 ms |
-| File queue | 302.7 | 12.8 ms | 29.4 ms | 37.7 ms |
+| HTTP | 1,844.5 | 1.7 ms | 7.3 ms | 41.5 ms |
+| Local socket | 1,953.8 | 1.5 ms | 6.7 ms | 41.1 ms |
+| File queue | 303.8 | 12.8 ms | 27.1 ms | 35.8 ms |
 
 HTTP and the socket are equally fast here: single runs varied by more than the
 difference between them.

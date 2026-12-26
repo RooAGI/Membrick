@@ -1,8 +1,8 @@
 {
-  "server_revision": "2026d3f6c5fec2c62d9836e3aa654015c88849c3",
+  "server_revision": "6697ee7dcf16a7fee9dda15e4340f8d57190bf4b",
   "benchmark": "search-throughput-harness",
   "platform": "macOS-26.6.2-arm64-arm-64bit",
-  "server_binary_sha256": "8c0af0cb05ea793fe43299a68ee6a5a12e8bcece925be232518ea86dde67d8ab",
+  "server_binary_sha256": "416c98a3229b4f0aa3d97f4b66a0ed6282f3247039f8c3a7ba0011403de978b3",
   "records": 23366,
   "sessions": 23,
   "requests_per_cell": 1000,
@@ -13,26 +13,26 @@
   "summary": {
     "default": {
       "c1": {
-        "throughput_median_req_s": 93.15,
-        "p50_median_ms": 10.863,
-        "p99_median_ms": 14.01
+        "throughput_median_req_s": 229.48,
+        "p50_median_ms": 4.296,
+        "p99_median_ms": 5.237
       },
       "c10": {
-        "throughput_median_req_s": 263.03,
-        "p50_median_ms": 35.955,
-        "p99_median_ms": 71.8
+        "throughput_median_req_s": 417.4,
+        "p50_median_ms": 21.722,
+        "p99_median_ms": 50.586
       }
     },
     "routed": {
       "c1": {
-        "throughput_median_req_s": 111.65,
-        "p50_median_ms": 8.962,
-        "p99_median_ms": 11.988
+        "throughput_median_req_s": 362.04,
+        "p50_median_ms": 2.753,
+        "p99_median_ms": 3.64
       },
       "c10": {
-        "throughput_median_req_s": 381.55,
-        "p50_median_ms": 25.964,
-        "p99_median_ms": 41.531
+        "throughput_median_req_s": 1193.83,
+        "p50_median_ms": 8.107,
+        "p99_median_ms": 16.964
       }
     }
   },
@@ -44,20 +44,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 10.846,
-            "p90_ms": 11.066,
-            "p99_ms": 14.01,
-            "mean_ms": 10.625,
-            "throughput_per_s": 93.97
+            "p50_ms": 4.617,
+            "p90_ms": 5.042,
+            "p99_ms": 6.523,
+            "mean_ms": 4.735,
+            "throughput_per_s": 210.47
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 35.145,
-            "p90_ms": 54.661,
-            "p99_ms": 72.057,
-            "mean_ms": 37.53,
-            "throughput_per_s": 265.69
+            "p50_ms": 22.496,
+            "p90_ms": 34.987,
+            "p99_ms": 64.01,
+            "mean_ms": 24.173,
+            "throughput_per_s": 412.87
           }
         ]
       },
@@ -67,20 +67,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 10.931,
-            "p90_ms": 11.629,
-            "p99_ms": 14.053,
-            "mean_ms": 10.832,
-            "throughput_per_s": 92.17
+            "p50_ms": 4.252,
+            "p90_ms": 4.481,
+            "p99_ms": 5.046,
+            "mean_ms": 4.284,
+            "throughput_per_s": 232.64
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 35.471,
-            "p90_ms": 53.416,
-            "p99_ms": 71.8,
-            "mean_ms": 37.364,
-            "throughput_per_s": 266.52
+            "p50_ms": 21.653,
+            "p90_ms": 30.111,
+            "p99_ms": 44.792,
+            "mean_ms": 22.345,
+            "throughput_per_s": 446.16
           }
         ]
       },
@@ -90,20 +90,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 10.943,
-            "p90_ms": 11.993,
-            "p99_ms": 15.674,
-            "mean_ms": 10.931,
-            "throughput_per_s": 91.32
+            "p50_ms": 4.315,
+            "p90_ms": 4.632,
+            "p99_ms": 6.344,
+            "mean_ms": 4.421,
+            "throughput_per_s": 225.45
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 38.97,
-            "p90_ms": 59.704,
-            "p99_ms": 85.747,
-            "mean_ms": 41.986,
-            "throughput_per_s": 237.24
+            "p50_ms": 21.402,
+            "p90_ms": 32.649,
+            "p99_ms": 43.232,
+            "mean_ms": 22.478,
+            "throughput_per_s": 443.72
           }
         ]
       },
@@ -113,20 +113,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 10.057,
-            "p90_ms": 11.044,
-            "p99_ms": 13.982,
-            "mean_ms": 10.455,
-            "throughput_per_s": 95.49
+            "p50_ms": 4.258,
+            "p90_ms": 4.51,
+            "p99_ms": 5.054,
+            "mean_ms": 4.304,
+            "throughput_per_s": 231.58
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 36.788,
-            "p90_ms": 55.791,
-            "p99_ms": 71.523,
-            "mean_ms": 39.152,
-            "throughput_per_s": 254.7
+            "p50_ms": 21.722,
+            "p90_ms": 37.449,
+            "p99_ms": 58.488,
+            "mean_ms": 23.906,
+            "throughput_per_s": 417.4
           }
         ]
       },
@@ -136,20 +136,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 10.863,
-            "p90_ms": 11.463,
-            "p99_ms": 13.909,
-            "mean_ms": 10.718,
-            "throughput_per_s": 93.15
+            "p50_ms": 4.296,
+            "p90_ms": 4.628,
+            "p99_ms": 5.237,
+            "mean_ms": 4.343,
+            "throughput_per_s": 229.48
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 35.955,
-            "p90_ms": 54.21,
-            "p99_ms": 65.796,
-            "mean_ms": 37.892,
-            "throughput_per_s": 263.03
+            "p50_ms": 23.188,
+            "p90_ms": 33.863,
+            "p99_ms": 50.586,
+            "mean_ms": 24.072,
+            "throughput_per_s": 414.1
           }
         ]
       }
@@ -161,20 +161,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 8.962,
-            "p90_ms": 9.094,
-            "p99_ms": 11.988,
-            "mean_ms": 8.882,
-            "throughput_per_s": 112.37
+            "p50_ms": 2.493,
+            "p90_ms": 2.719,
+            "p99_ms": 3.219,
+            "mean_ms": 2.538,
+            "throughput_per_s": 392.14
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 26.147,
-            "p90_ms": 33.116,
-            "p99_ms": 41.531,
-            "mean_ms": 26.332,
-            "throughput_per_s": 378.06
+            "p50_ms": 8.107,
+            "p90_ms": 11.68,
+            "p99_ms": 15.63,
+            "mean_ms": 8.339,
+            "throughput_per_s": 1193.83
           }
         ]
       },
@@ -184,20 +184,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 8.842,
-            "p90_ms": 9.056,
-            "p99_ms": 10.011,
-            "mean_ms": 8.549,
-            "throughput_per_s": 116.77
+            "p50_ms": 2.85,
+            "p90_ms": 3.244,
+            "p99_ms": 3.929,
+            "mean_ms": 2.913,
+            "throughput_per_s": 341.68
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 25.964,
-            "p90_ms": 32.617,
-            "p99_ms": 38.922,
-            "mean_ms": 26.021,
-            "throughput_per_s": 382.56
+            "p50_ms": 8.84,
+            "p90_ms": 13.179,
+            "p99_ms": 18.394,
+            "mean_ms": 9.175,
+            "throughput_per_s": 1084.76
           }
         ]
       },
@@ -207,20 +207,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 8.936,
-            "p90_ms": 9.215,
-            "p99_ms": 19.0,
-            "mean_ms": 9.446,
-            "throughput_per_s": 105.66
+            "p50_ms": 2.753,
+            "p90_ms": 2.985,
+            "p99_ms": 3.64,
+            "mean_ms": 2.751,
+            "throughput_per_s": 362.04
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 26.942,
-            "p90_ms": 34.912,
-            "p99_ms": 44.015,
-            "mean_ms": 27.04,
-            "throughput_per_s": 367.91
+            "p50_ms": 8.074,
+            "p90_ms": 11.642,
+            "p99_ms": 15.033,
+            "mean_ms": 8.297,
+            "throughput_per_s": 1199.02
           }
         ]
       },
@@ -230,20 +230,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 8.985,
-            "p90_ms": 9.751,
-            "p99_ms": 12.012,
-            "mean_ms": 9.074,
-            "throughput_per_s": 110.0
+            "p50_ms": 2.538,
+            "p90_ms": 2.966,
+            "p99_ms": 3.51,
+            "mean_ms": 2.628,
+            "throughput_per_s": 378.7
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 25.934,
-            "p90_ms": 32.932,
-            "p99_ms": 41.246,
-            "mean_ms": 26.035,
-            "throughput_per_s": 381.55
+            "p50_ms": 8.654,
+            "p90_ms": 12.939,
+            "p99_ms": 17.712,
+            "mean_ms": 9.039,
+            "throughput_per_s": 1100.49
           }
         ]
       },
@@ -253,20 +253,20 @@
           {
             "concurrency": 1,
             "requests": 1000,
-            "p50_ms": 8.978,
-            "p90_ms": 9.769,
-            "p99_ms": 11.797,
-            "mean_ms": 8.94,
-            "throughput_per_s": 111.65
+            "p50_ms": 2.776,
+            "p90_ms": 2.982,
+            "p99_ms": 4.002,
+            "mean_ms": 2.793,
+            "throughput_per_s": 356.59
           },
           {
             "concurrency": 10,
             "requests": 1000,
-            "p50_ms": 24.229,
-            "p90_ms": 33.068,
-            "p99_ms": 44.507,
-            "mean_ms": 25.18,
-            "throughput_per_s": 394.96
+            "p50_ms": 7.806,
+            "p90_ms": 11.758,
+            "p99_ms": 16.964,
+            "mean_ms": 8.238,
+            "throughput_per_s": 1209.66
           }
         ]
       }

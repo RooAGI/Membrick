@@ -1,10 +1,10 @@
 {
-  "server_revision": "2026d3f6c5fec2c62d9836e3aa654015c88849c3",
+  "server_revision": "6697ee7dcf16a7fee9dda15e4340f8d57190bf4b",
   "benchmark": "write-only-http-load",
   "write_acknowledgement": "durable-staged",
-  "created_at_utc": "2026-12-26T21:36:37.249865+00:00",
+  "created_at_utc": "2026-12-26T22:52:47.066905+00:00",
   "server_binary": "membrick-server 0.14.0, release build",
-  "server_binary_sha256": "8c0af0cb05ea793fe43299a68ee6a5a12e8bcece925be232518ea86dde67d8ab",
+  "server_binary_sha256": "416c98a3229b4f0aa3d97f4b66a0ed6282f3247039f8c3a7ba0011403de978b3",
   "tantivy_version": "v0.25.0",
   "platform": "macOS-26.6.2-arm64-arm-64bit",
   "processor": "arm",
@@ -26,12 +26,12 @@
   "repetitions": 3,
   "summary": {
     "128": {
-      "request_throughput_median_per_s": 21.32,
-      "published_record_throughput_median_per_s": 2139.22,
-      "record_throughput_median_per_s": 2729.35,
-      "p50_latency_median_ms": 0.493,
-      "p95_latency_median_ms": 0.549,
-      "p99_latency_median_ms": 7.953
+      "request_throughput_median_per_s": 21.37,
+      "published_record_throughput_median_per_s": 2070.41,
+      "record_throughput_median_per_s": 2735.26,
+      "p50_latency_median_ms": 0.479,
+      "p95_latency_median_ms": 0.658,
+      "p99_latency_median_ms": 7.972
     }
   },
   "runs": [
@@ -40,22 +40,22 @@
       "batch_size_add_requests": 128,
       "seed_records": 23366,
       "measured_seconds": 65.0,
-      "requests": 77796,
-      "successful_requests": 1386,
-      "rejected_429": 76410,
+      "requests": 73397,
+      "successful_requests": 1391,
+      "rejected_429": 72006,
       "other_errors": 0,
-      "accepted_records": 177408,
-      "request_throughput_per_s": 21.32,
-      "record_throughput_per_s": 2729.35,
+      "accepted_records": 178048,
+      "request_throughput_per_s": 21.4,
+      "record_throughput_per_s": 2739.18,
       "latency_ms": {
-        "p50": 0.493,
-        "p95": 0.549,
-        "p99": 7.965,
-        "mean": 0.795
+        "p50": 0.488,
+        "p95": 0.744,
+        "p99": 8.004,
+        "mean": 0.843
       },
-      "flush_seconds": 17.931,
+      "flush_seconds": 23.546,
       "flush_status": 204,
-      "published_record_throughput_per_s": 2139.22,
+      "published_record_throughput_per_s": 2010.8,
       "last_written_record_searchable": true
     },
     {
@@ -63,22 +63,22 @@
       "batch_size_add_requests": 128,
       "seed_records": 23366,
       "measured_seconds": 65.0,
-      "requests": 78625,
-      "successful_requests": 1386,
-      "rejected_429": 77239,
+      "requests": 77740,
+      "successful_requests": 1389,
+      "rejected_429": 76351,
       "other_errors": 0,
-      "accepted_records": 177408,
-      "request_throughput_per_s": 21.32,
-      "record_throughput_per_s": 2729.35,
+      "accepted_records": 177792,
+      "request_throughput_per_s": 21.37,
+      "record_throughput_per_s": 2735.26,
       "latency_ms": {
-        "p50": 0.496,
-        "p95": 0.55,
-        "p99": 7.953,
-        "mean": 0.787
+        "p50": 0.479,
+        "p95": 0.658,
+        "p99": 7.972,
+        "mean": 0.795
       },
-      "flush_seconds": 18.01,
+      "flush_seconds": 20.873,
       "flush_status": 204,
-      "published_record_throughput_per_s": 2137.2,
+      "published_record_throughput_per_s": 2070.41,
       "last_written_record_searchable": true
     },
     {
@@ -86,22 +86,22 @@
       "batch_size_add_requests": 128,
       "seed_records": 23366,
       "measured_seconds": 65.0,
-      "requests": 79285,
-      "successful_requests": 1386,
-      "rejected_429": 77899,
+      "requests": 80340,
+      "successful_requests": 1385,
+      "rejected_429": 78955,
       "other_errors": 0,
-      "accepted_records": 177408,
-      "request_throughput_per_s": 21.32,
-      "record_throughput_per_s": 2729.35,
+      "accepted_records": 177280,
+      "request_throughput_per_s": 21.31,
+      "record_throughput_per_s": 2727.37,
       "latency_ms": {
-        "p50": 0.489,
-        "p95": 0.543,
-        "p99": 7.952,
-        "mean": 0.78
+        "p50": 0.476,
+        "p95": 0.566,
+        "p99": 7.951,
+        "mean": 0.768
       },
-      "flush_seconds": 17.338,
+      "flush_seconds": 19.263,
       "flush_status": 204,
-      "published_record_throughput_per_s": 2154.64,
+      "published_record_throughput_per_s": 2103.88,
       "last_written_record_searchable": true
     }
   ]

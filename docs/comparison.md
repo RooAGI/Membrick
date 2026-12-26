@@ -20,10 +20,10 @@ workloads, so the rates cannot be added up or compared with each other.
 
 | Workload | Median rate |
 |---|---:|
-| `POST /search`, 10 clients | 263.03 searches/s |
-| `POST /add`, one memory per request | 134.72 memories/s |
-| `POST /add/batch`, 128 memories per request | 2,729.35 memories/s, a short-term peak |
-| `POST /search`, 10 clients, while one memory per second is added | 221.10 searches/s |
+| `POST /search`, 10 clients | 417.40 searches/s |
+| `POST /add`, one memory per request | 132.45 memories/s |
+| `POST /add/batch`, 128 memories per request | 2,735.26 memories/s, a short-term peak |
+| `POST /search`, 10 clients, while one memory per second is added | 378.74 searches/s |
 
 ## Retrieval quality
 

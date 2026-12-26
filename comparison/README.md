@@ -35,10 +35,10 @@ Keep the read and write workloads separate when quoting throughput:
 
 | Workload | Endpoint | Median rate | Conditions |
 |---|---|---:|---|
-| Read only | `/search` | 263.03 searches/s | Membrick 0.14.0, default search, C=10, 23,366 records; five-run measurement. |
-| Single-record write | `/add` | 134.72 accepted / 122.55 completed records/s | Three 65-second repetitions, no 429s. |
-| Batched write | `/add/batch`, 128 records/call | 2,729.35 accepted / 2,139.22 completed records/s | Three 65-second repetitions; rejected 76.4k–77.9k requests per run, so this is burst throughput. |
-| Sparse mixed load | 10 readers, one `/add` per second | 221.10 searches/s during writes; 246.37 without writes | Three paired runs; all writes visible after flush, no 429s. |
+| Read only | `/search` | 417.40 searches/s | Membrick 0.14.0, default search, C=10, 23,366 records; five-run measurement. |
+| Single-record write | `/add` | 132.45 accepted / 120.19 completed records/s | Three 65-second repetitions, no 429s. |
+| Batched write | `/add/batch`, 128 records/call | 2,735.26 accepted / 2,070.41 completed records/s | Three 65-second repetitions; rejected 72.0k–79.0k requests per run, so this is burst throughput. |
+| Sparse mixed load | 10 readers, one `/add` per second | 378.74 searches/s during writes; 412.54 without writes | Three paired runs; all writes visible after flush, no 429s. |
 
 “Accepted” means the durable journal acknowledged the record. “Completed”
 includes final flush time. The batch result is not a sustainable rate because
