@@ -192,12 +192,14 @@ backend; experimental model-backed query semantics stay separate.
 
 ## License and credit
 
-[Apache-2.0](LICENSE). You may use, change and sell software that includes Membrick.
-If you give others a copy of it, changed or not, the license requires you to include
-the [LICENSE](LICENSE), keep the copyright notices, and pass on the credit in
-[NOTICE](NOTICE), for example on your app's page of open-source licenses.
+**Please credit RooAGI when you use Membrick**, also in an online service or inside your
+company. You can copy this line:
 
-If you use it in a service or inside your company, we would appreciate a mention, but
-it is not required:
+```md
+Powered by [Membrick](https://github.com/RooAGI/Membrick) from [RooAGI](https://www.rooagi.com)
+```
 
-> Uses [Membrick](https://github.com/RooAGI/Membrick) by [RooAGI](https://www.rooagi.com)
+Membrick is open source under [Apache-2.0](LICENSE): you may use, change and sell software
+that includes it. If you give others a copy, changed or not, credit is required: include
+the [LICENSE](LICENSE), keep the copyright notices, and pass on the [NOTICE](NOTICE), for
+example on your app's page of open-source licenses.
