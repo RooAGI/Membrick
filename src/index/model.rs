@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use tantivy::query::Bm25StatisticsProvider;
 use tantivy::schema::Field;
 use tantivy::{Index, IndexReader, Searcher, Term};
@@ -729,6 +729,8 @@ pub(crate) struct LexicalIndex {
     /// Whether the segment's folder on disk holds this index. Snapshots share
     /// the index, so a checkpoint writes each changed segment once.
     pub(crate) saved: std::sync::atomic::AtomicBool,
+    /// Built when a search first needs it.
+    pub(crate) conversations: OnceLock<super::whole_conversation::ConversationMap>,
     pub(crate) doc_id_f: Field,
     pub(crate) content_f: Field,
     pub(crate) headings_f: Field,

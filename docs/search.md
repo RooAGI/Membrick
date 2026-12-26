@@ -123,6 +123,12 @@ A code or file name in the question, such as `run_search`, `Store::open` or
 `query.rs`, favors memories that contain that exact name over memories that only
 contain its words.
 
+A conversation that keeps coming back to the topic of the question ranks higher
+than one that mentions it once. Membrick compares the question with all the
+messages of each conversation together, leaving out what the assistant said.
+Only memories that the search may return count. Searches that compare two things
+skip this step.
+
 In sessions recorded from Codex and Claude Code, what the agent wrote in its
 replies ranks somewhat higher than tool output and pasted text. A memory that
 contains a name you asked for keeps its place, whatever it is made of.

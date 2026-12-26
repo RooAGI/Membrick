@@ -1951,6 +1951,35 @@ impl IndexStore {
             .map(|(results, _, _)| results)
     }
 
+    /// Reorder results by how well their whole conversations match `question`.
+    /// `allowed_doc_ids` limits which memories count.
+    pub(crate) fn rank_whole_conversations(
+        &self,
+        question: &str,
+        results: Vec<SearchResult>,
+        allowed_doc_ids: Option<&HashSet<String>>,
+    ) -> Vec<SearchResult> {
+        let indexes: Vec<&MemoryIndex> = match self.snapshot.as_deref() {
+            Some(MemoryIndexSnapshot::Single(index)) => vec![index],
+            Some(MemoryIndexSnapshot::Segmented(index)) => index
+                .segments
+                .iter()
+                .map(|segment| segment.index.as_ref())
+                .collect(),
+            None => return results,
+        };
+        crate::index::rank_whole_conversations(
+            &indexes,
+            question,
+            results,
+            allowed_doc_ids,
+            |doc_id, names| {
+                self.source_document_by_id(doc_id)
+                    .is_some_and(|doc| names.iter().any(|name| doc.content.contains(name)))
+            },
+        )
+    }
+
     pub(crate) fn query_prepared_cached_with_allowed_doc_ids(
         &self,
         prepared: &PreparedQuery,

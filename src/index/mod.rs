@@ -9,9 +9,11 @@ mod semantic;
 #[cfg(test)]
 mod tests;
 mod transcript_replies;
+mod whole_conversation;
 pub(crate) mod write_lock;
 
 pub use model::*;
 
 pub(crate) use query_terms::prepare_query_terms;
 pub(crate) use semantic::build_semantic_doc_state;
+pub(crate) use whole_conversation::rank_whole_conversations;

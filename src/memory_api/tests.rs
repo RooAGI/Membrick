@@ -6248,3 +6248,77 @@ fn agent_search_hides_expired_and_replaced_memories() {
     assert_eq!(listed["count"], 1, "{listed}");
     assert_eq!(listed["memories"][0]["content"], "captured-live");
 }
+
+/// Sessions, best first, for a question about a trip that `spread` mentions a
+/// little in each message and `single` mentions in one message only.
+/// `expires_at_ms` applies to every message of `spread` but the first.
+fn sessions_about_the_trip(spread_role: &str, expires_at_ms: Option<u64>) -> Vec<String> {
+    let mut service = service();
+    let spread = [
+        "We paid for a lake cabin with a view of the mountains",
+        "The kayaks were great fun for everybody in the family",
+        "Kayaking again on the second morning, then lunch",
+        "The cabins next door were empty the whole week",
+        "My sister wants to see that lake again next summer",
+    ];
+    let single = ["Is a kayak or a cabin cheaper to rent near here?"];
+    for (session, role, texts, expires_at_ms) in [
+        ("spread", spread_role, &spread[..], expires_at_ms),
+        ("single", "user", &single[..], None),
+    ] {
+        let messages = texts
+            .iter()
+            .enumerate()
+            .map(|(place, text)| Message {
+                role: role.into(),
+                timestamp: None,
+                content: (*text).into(),
+                expires_at_ms: expires_at_ms.filter(|_| place > 0),
+                supersedes_id: None,
+            })
+            .collect();
+        service
+            .add(AddRequest {
+                request_id: session.into(),
+                messages,
+                user_id: "user-a".into(),
+                session_id: session.into(),
+            })
+            .unwrap();
+    }
+    let found = service
+        .search(SearchRequest {
+            query: "kayak cabin lake".into(),
+            user_id: "user-a".into(),
+            top_k: 10,
+            session_id: None,
+            scope: None,
+            filters: None,
+            options: None,
+            reference_date: None,
+        })
+        .unwrap();
+    let mut sessions: Vec<String> = Vec::new();
+    for memory in found.data {
+        let session = memory.session_id.unwrap();
+        if !sessions.contains(&session) {
+            sessions.push(session);
+        }
+    }
+    sessions
+}
+
+#[test]
+fn a_conversation_about_the_topic_outranks_one_message_that_names_it() {
+    assert_eq!(sessions_about_the_trip("user", None), ["spread", "single"]);
+}
+
+#[test]
+fn an_assistants_messages_do_not_raise_their_conversation() {
+    assert_eq!(sessions_about_the_trip("assistant", None)[0], "single");
+}
+
+#[test]
+fn hidden_messages_do_not_raise_their_conversation() {
+    assert_eq!(sessions_about_the_trip("user", Some(1)), ["single", "spread"]);
+}

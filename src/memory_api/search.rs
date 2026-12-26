@@ -737,14 +737,15 @@ impl MemoryService {
                 .freshness_as_of
                 .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
                 .is_some();
-        let depth = if do_rerank || relative_freshness_enabled {
+        let is_explicit_comparison = prepared.analysis().intent
+            == crate::query_semantics::QueryIntent::Compare
+            && comparison_operands.len() == 2;
+        // A whole conversation can only move up if a result of it was found.
+        let depth = if do_rerank || relative_freshness_enabled || !is_explicit_comparison {
             top_k.max(RERANK_DEEP_TOP_K)
         } else {
             top_k
         };
-        let is_explicit_comparison = prepared.analysis().intent
-            == crate::query_semantics::QueryIntent::Compare
-            && comparison_operands.len() == 2;
         let mut lexical = if is_explicit_comparison {
             let mut per_operand = Vec::with_capacity(comparison_operands.len());
             for operand in &comparison_operands {
@@ -846,11 +847,17 @@ impl MemoryService {
                 filters,
                 RERANK_WEIGHTS,
             );
-            lexical.truncate(if relative_freshness_enabled {
-                depth
-            } else {
-                top_k
-            });
+            lexical.truncate(depth);
+        }
+        if !is_explicit_comparison {
+            // Memories that the filters leave out must not count.
+            let matching = (additional_allowed_doc_ids.is_none() && !filters.is_empty())
+                .then(|| self.visible_doc_ids_matching(filters));
+            lexical = self.store.rank_whole_conversations(
+                query,
+                lexical,
+                additional_allowed_doc_ids.or(matching.as_ref()),
+            );
         }
         // Structured-fact path: dependency-parse relation evidence blends
         // ahead of the lexical results. The ownership filter comes from the

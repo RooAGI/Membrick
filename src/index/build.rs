@@ -1218,6 +1218,7 @@ impl MemoryIndex {
             tag_links_f: previous.tag_links_f,
             ram_only: true,
             saved: false.into(),
+            conversations: Default::default(),
         })
     }
 
@@ -1393,6 +1394,7 @@ impl MemoryIndex {
             reader,
             ram_only: lexical_dir.is_none(),
             saved: lexical_dir.is_some().into(),
+            conversations: Default::default(),
             doc_id_f,
             content_f,
             headings_f,
