@@ -426,14 +426,18 @@ impl MemoryService {
         // write before anything is accepted, and a retry starts clean. If the
         // journal append below fails instead, the log lists an add that was
         // reported as failed, which is safer than a missing record.
-        for (request, memory_ids) in new_requests.iter().zip(&new_memory_ids) {
-            self.append_mutation_audit(
-                "add",
-                &request.request.user_id,
-                Some(&request.request.request_id),
+        let audits: Vec<_> = new_requests
+            .iter()
+            .zip(&new_memory_ids)
+            .map(|(request, memory_ids)| super::MutationAuditRecord {
+                recorded_at_ms: super::unix_time_ms(),
+                action: "add",
+                user_id: &request.request.user_id,
+                request_id: Some(&request.request.request_id),
                 memory_ids,
-            )?;
-        }
+            })
+            .collect();
+        self.append_mutation_audits(&audits)?;
         if !new_requests.is_empty() {
             self.append_journal_entry(&serde_json::to_vec(&JournalAddWithMetadata {
                 add_with_metadata: &new_requests,
@@ -809,6 +813,26 @@ mod tests {
             super::super::memory_document_id("alice", "r1", 0)
         );
         assert!(!text.contains("quartz"));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_batch_audits_every_new_add_once() {
+        let path = root();
+        let mut service = MemoryService::at_path(&path, options()).unwrap();
+        service.stage_add(request("r1")).unwrap();
+        service
+            .stage_add_batch(vec![request("r1"), request("r2"), request("r3")])
+            .unwrap();
+        service.stage_add_batch(vec![request("r2")]).unwrap();
+
+        let text = std::fs::read_to_string(path.join("mutations.jsonl")).unwrap();
+        let requests = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|record| record["request_id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(requests, ["r1", "r2", "r3"]);
         std::fs::remove_dir_all(path).unwrap();
     }
 

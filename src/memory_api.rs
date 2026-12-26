@@ -866,21 +866,32 @@ impl MemoryService {
         request_id: Option<&str>,
         memory_ids: &[String],
     ) -> anyhow::Result<()> {
-        let Some(receipts_path) = self.receipts_path.as_ref() else {
-            return Ok(());
-        };
-        let record = MutationAuditRecord {
+        self.append_mutation_audits(&[MutationAuditRecord {
             recorded_at_ms: unix_time_ms(),
             action,
             user_id,
             request_id,
             memory_ids,
+        }])
+    }
+
+    /// Append one event per record with a single sync, so a batch does not
+    /// wait for the disk once per memory.
+    fn append_mutation_audits(&self, records: &[MutationAuditRecord]) -> anyhow::Result<()> {
+        let Some(receipts_path) = self.receipts_path.as_ref() else {
+            return Ok(());
         };
+        if records.is_empty() {
+            return Ok(());
+        }
         let result = (|| -> std::io::Result<()> {
             use std::io::Write;
             let path = receipts_path.with_file_name("mutations.jsonl");
-            let mut line = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
-            line.push(b'\n');
+            let mut lines = Vec::new();
+            for record in records {
+                serde_json::to_writer(&mut lines, record).map_err(std::io::Error::other)?;
+                lines.push(b'\n');
+            }
             let mut options = std::fs::OpenOptions::new();
             options.create(true).append(true);
             #[cfg(unix)]
@@ -889,7 +900,7 @@ impl MemoryService {
                 options.mode(0o600);
             }
             let mut file = options.open(path)?;
-            file.write_all(&line)?;
+            file.write_all(&lines)?;
             file.sync_all()
         })();
         result.map_err(|error| {
@@ -1072,16 +1083,19 @@ impl MemoryService {
             self.attach_receipt(response, request_key, &doc_ids);
         }
         self.persist_receipts(&new_receipt_keys);
-        for (response, (_, doc_ids)) in responses.iter().zip(audit_inputs.iter()) {
-            if !doc_ids.is_empty() {
-                self.append_mutation_audit(
-                    "add",
-                    &response.user_id,
-                    Some(&response.request_id),
-                    doc_ids,
-                )?;
-            }
-        }
+        let audits: Vec<_> = responses
+            .iter()
+            .zip(&audit_inputs)
+            .filter(|(_, (_, doc_ids))| !doc_ids.is_empty())
+            .map(|(response, (_, doc_ids))| MutationAuditRecord {
+                recorded_at_ms: unix_time_ms(),
+                action: "add",
+                user_id: &response.user_id,
+                request_id: Some(&response.request_id),
+                memory_ids: doc_ids,
+            })
+            .collect();
+        self.append_mutation_audits(&audits)?;
         Ok(responses)
     }
 
