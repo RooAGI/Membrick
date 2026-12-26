@@ -1546,13 +1546,7 @@ fn inspect_index_store(index_path: &Path, view: IndexInspectView) -> Result<()> 
 /// indexes. Operational inspection intentionally reflects durable on-disk
 /// state and may omit changes still pending in the resident's memory.
 fn read_persisted_records_read_only(index_path: &Path) -> Result<Vec<crate::index::DocRecord>> {
-    let semantic_dir = index_path.join("semantic");
-    let records_path = semantic_dir.join("records.json");
-    let shard_manifest = semantic_dir.join("records-shards/manifest.json");
-    if !records_path.is_file() && !shard_manifest.is_file() {
-        return Ok(Vec::new());
-    }
-    crate::pipeline::load_persisted_records(&semantic_dir)
+    crate::pipeline::load_persisted_records(&index_path.join("semantic"))
 }
 
 fn show_project_status(project_root: &Path) -> Result<()> {

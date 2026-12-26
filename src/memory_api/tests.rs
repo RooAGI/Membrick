@@ -5559,8 +5559,7 @@ fn published_key_phrase_enrichment_changes_search_matching() {
 
     let record = service.record_by_id(&document.doc_id).unwrap();
     assert!(record
-        .key_entities
-        .iter()
+        .key_entities()
         .any(|entity| entity.text.eq_ignore_ascii_case("QZXVProtocol")));
     let direct = service.store.query("QZXVProtocol", 5).unwrap();
     assert!(
@@ -5674,7 +5673,7 @@ fn key_phrase_backfill_runs_inside_search_with_filters() {
     // Head-noun admission: the key entity is "phrase", not the whole
     // "canary phrase" (modifiers are not the thing denoted).
     let record = service.store.record_by_id("search-doc").unwrap();
-    assert!(record.key_entities.iter().any(|e| e.text == "phrase"));
+    assert!(record.key_entities().any(|e| e.text == "phrase"));
 }
 
 #[test]

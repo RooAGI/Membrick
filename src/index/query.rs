@@ -994,9 +994,9 @@ impl MemoryIndex {
                     }
                 }
             }
-            if self.claim_scoring && !doc.top_claims.is_empty() {
+            if self.claim_scoring && doc.top_claims().len() > 0 {
                 let mut best_claim_delta = 0.0f32;
-                for (claim_idx, claim) in doc.top_claims.iter().enumerate() {
+                for (claim_idx, claim) in doc.top_claims().enumerate() {
                     let claim_terms = self
                         .doc_claim_tokens
                         .get(doc_u32)
@@ -1662,7 +1662,7 @@ impl MemoryIndex {
                         group_id: d.group_id.clone(),
                         probable_topic: d.probable_topic.clone(),
                         doc_type_guess: d.doc_type_guess.clone(),
-                        provenance: d.provenance.clone(),
+                        provenance: d.provenance(),
                     },
                 )
             })
@@ -1708,10 +1708,9 @@ impl MemoryIndex {
             .filter_map(|(doc_u32, _)| self.doc_u32_to_id.get(*doc_u32))
             .filter_map(|doc_id| self.docs.get(doc_id))
             .flat_map(|doc| {
-                doc.top_claims
-                    .iter()
+                doc.top_claims()
                     .filter(|claim| {
-                        is_participation_claim(&claim.predicate) && claim.confidence >= 0.35
+                        is_participation_claim(claim.predicate) && claim.confidence >= 0.35
                     })
                     .map(|claim| claim.object.trim().to_lowercase())
             })
@@ -1732,8 +1731,8 @@ impl MemoryIndex {
         let normalized = cached_doc_rerank_text(self, doc_u32)?;
         let has_participation_claim =
             evidence_requirements.relation == Some(QueryEvidenceRelation::PersonalParticipation)
-                && doc.top_claims.iter().any(|claim| {
-                    is_participation_claim(&claim.predicate) && claim.confidence >= 0.35
+                && doc.top_claims().any(|claim| {
+                    is_participation_claim(claim.predicate) && claim.confidence >= 0.35
                 });
         let has_participation_text = evidence_requirements.relation
             == Some(QueryEvidenceRelation::PersonalParticipation)
@@ -1773,7 +1772,7 @@ impl MemoryIndex {
             return None;
         }
         let has_date = doc_temporal_date(doc).is_some();
-        let has_temporal_terms = !doc.temporal_terms.is_empty();
+        let has_temporal_terms = doc.temporal_terms().len() > 0;
         let predicate_signal =
             has_predicate_signal(normalized, intent) || has_participation_evidence;
         let distractor_penalty = routing_distractor_penalty(normalized, intent);

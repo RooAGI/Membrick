@@ -1,7 +1,10 @@
+use super::record_details::*;
+use crate::ids::stable_chunk_id;
+use crate::query_expansion::normalize_for_index;
 use crate::interned_text::InternedText;
+use crate::mapped_file::MappedFile;
 use crate::query_semantics::{QueryEvidenceRequirements, QueryIntent, QueryRoutingIntent};
-use crate::source::{KeyPhrase, SourceDocument};
-use crate::tier1::{RankedTerm, Tier1Entity};
+use crate::source::SourceDocument;
 use chrono::NaiveDate;
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
@@ -20,7 +23,7 @@ pub struct Provenance {
     pub index_version: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClaimStatus {
     Planned,
@@ -141,24 +144,72 @@ mod claim_contract_tests {
 }
 
 /// Read-only text that clones by reference. It is all of a text in memory or
-/// one piece of it, so a record and its chunks can use one copy. Two values
-/// are equal when they read the same, wherever the text is held.
+/// one piece of it, so a record and its chunks can use one copy, or a piece of
+/// a saved file that is read in place. Two values are equal when they read the
+/// same, wherever the text is held.
 #[derive(Clone)]
 pub struct SharedText {
-    text: Arc<str>,
+    text: TextHolder,
     /// The piece this value reads, as byte offsets on character boundaries.
     start: usize,
     end: usize,
 }
 
+#[derive(Clone)]
+enum TextHolder {
+    Memory(Arc<str>),
+    /// Every `SharedText` over a file reads bytes that were checked to be text.
+    File(Arc<MappedFile>),
+}
+
 impl SharedText {
-    pub fn as_str(&self) -> &str {
-        &self.text[self.start..self.end]
+    /// The bytes `range` of a saved file.
+    ///
+    /// # Safety
+    ///
+    /// They must be inside the file and valid UTF-8.
+    pub(crate) unsafe fn in_file(file: &Arc<MappedFile>, range: std::ops::Range<usize>) -> Self {
+        Self {
+            text: TextHolder::File(Arc::clone(file)),
+            start: range.start,
+            end: range.end,
+        }
     }
 
-    /// Whether both values read from the same text in memory.
+    pub fn as_str(&self) -> &str {
+        match &self.text {
+            TextHolder::Memory(text) => &text[self.start..self.end],
+            // SAFETY: `in_file` was given valid UTF-8, and pieces of it are
+            // cut on character boundaries.
+            TextHolder::File(file) => unsafe {
+                std::str::from_utf8_unchecked(&file[self.start..self.end])
+            },
+        }
+    }
+
+    /// Whether both values read from the same text in memory or the same file.
     pub fn shares_with(&self, other: &SharedText) -> bool {
-        Arc::ptr_eq(&self.text, &other.text)
+        match (&self.text, &other.text) {
+            (TextHolder::Memory(left), TextHolder::Memory(right)) => Arc::ptr_eq(left, right),
+            (TextHolder::File(left), TextHolder::File(right)) => Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+
+    /// The bytes `start..end` of this text, as a value that shares it.
+    pub(crate) fn piece(&self, start: usize, end: usize) -> Option<SharedText> {
+        self.as_str().get(start..end)?;
+        Some(SharedText {
+            text: self.text.clone(),
+            start: self.start + start,
+            end: self.start + end,
+        })
+    }
+
+    /// Where this value reads from inside `whole`, when it shares its text.
+    pub(crate) fn place_in(&self, whole: &SharedText) -> Option<(usize, usize)> {
+        (self.shares_with(whole) && whole.start <= self.start && self.end <= whole.end)
+            .then(|| (self.start - whole.start, self.end - whole.start))
     }
 
     /// The first place at or after byte `from` where this text reads `piece`,
@@ -167,7 +218,7 @@ impl SharedText {
         let at = from + self.as_str().get(from..)?.find(piece)?;
         let start = self.start + at;
         let found = SharedText {
-            text: Arc::clone(&self.text),
+            text: self.text.clone(),
             start,
             end: start + piece.len(),
         };
@@ -179,7 +230,7 @@ impl From<Arc<str>> for SharedText {
     fn from(text: Arc<str>) -> Self {
         let end = text.len();
         Self {
-            text,
+            text: TextHolder::Memory(text),
             start: 0,
             end,
         }
@@ -313,8 +364,10 @@ pub struct SectionChunk {
     pub important_terms: Vec<InternedText>,
 }
 
-/// What the index derives from one source document. The document's own fields
-/// (id, text, filters and so on) read as fields of the record.
+/// One stored memory: its document, and what the index derived from it. The
+/// document's own fields (id, text, filters and so on) read as fields of the
+/// record. The derived lists are kept in one compact buffer, see
+/// [`super::record_details`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(from = "crate::pipeline::PersistedDocRecord")]
 pub struct DocRecord {
@@ -324,35 +377,141 @@ pub struct DocRecord {
     pub(crate) document: Arc<SourceDocument>,
     pub probable_topic: Option<String>,
     pub doc_type_guess: Option<String>,
-    pub temporal_terms: Vec<InternedText>,
-    pub key_entities: Vec<Tier1Entity>,
-    pub important_terms: Vec<RankedTerm>,
-    pub section_chunks: Vec<SectionChunk>,
-    /// Key phrases extracted from the source content. They feed the lexical
-    /// side of retrieval; persisting them here (in addition to the derived
-    /// `key_entities`) lets a reopened index restore the source document
-    /// verbatim, including its extraction state. Unlike the document's own
-    /// phrases, these include the semantic tags.
-    pub key_phrases: Vec<KeyPhrase>,
-    /// Content hash the key phrases above were extracted from. An empty
-    /// string means extraction has never completed for the current content;
-    /// a hash matching the content means extraction is done (even when
-    /// `key_phrases` is legitimately empty). A mismatch means the content
-    /// changed after extraction and the phrases must be recomputed.
+    /// Content hash the key phrases were extracted from. An empty string means
+    /// extraction has never completed for the current content; a hash matching
+    /// the content means extraction is done (even when there are no phrases).
+    /// A mismatch means the content changed after extraction and the phrases
+    /// must be recomputed.
     pub key_phrase_extraction_hash: String,
-    pub embedding: Option<Vec<f32>>,
-    pub top_claims: Vec<Claim>,
-    pub provenance: Provenance,
     /// SHA-256 over every input that can change the record (source fields +
     /// extraction option identities). Empty means "unknown" (legacy persisted
     /// records) and forces a rebuild. See `doc_record_content_hash`.
     pub content_hash: String,
-    /// Synthetic semantic tags (Luyi 2026-10-07): bekind's canonical
-    /// judgments (scope words like "weekend", "habitual", admitted kind
-    /// tags) indexed as ordinary terms. Computed once at write time by
-    /// MemoryService (the single write path), stored here, read by the
-    /// index builder. No recomputation at index time.
-    pub semantic_tags: Vec<String>,
+    pub(crate) stored: StoredDetails,
+}
+
+/// A record while it is built or edited. [`RecordDraft::finish`] turns it into
+/// the compact form.
+#[derive(Debug, Clone)]
+pub struct RecordDraft {
+    pub(crate) document: Arc<SourceDocument>,
+    pub probable_topic: Option<String>,
+    pub doc_type_guess: Option<String>,
+    pub key_phrase_extraction_hash: String,
+    pub content_hash: String,
+    pub details: RecordDetails,
+}
+
+impl std::ops::Deref for RecordDraft {
+    type Target = SourceDocument;
+
+    fn deref(&self) -> &SourceDocument {
+        &self.document
+    }
+}
+
+impl RecordDraft {
+    /// The whole document as one chunk, for a record without chunks.
+    pub(crate) fn document_chunk(&self) -> SectionChunk {
+        let heading = self.headings.first().map_or("(document)", String::as_str);
+        let end_line = self.content.lines().count().max(1);
+        SectionChunk {
+            chunk_id: stable_chunk_id(&self.doc_id, heading, &self.content, 1, end_line),
+            heading: heading.to_string(),
+            content: self.content.clone(),
+            start_line: 1,
+            end_line,
+            timestamp: self.timestamp.clone(),
+            key_entities: self
+                .details
+                .key_entities
+                .iter()
+                .map(|entity| normalize_for_index(&entity.text))
+                .filter(|value| !value.is_empty())
+                .map(InternedText::from)
+                .collect(),
+            important_terms: self
+                .details
+                .important_terms
+                .iter()
+                .map(|term| normalize_for_index(&term.term))
+                .filter(|value| !value.is_empty())
+                .map(InternedText::from)
+                .collect(),
+        }
+    }
+
+    pub fn finish(self) -> DocRecord {
+        DocRecord {
+            stored: StoredDetails::encode(&self.details, &self.document.content),
+            document: self.document,
+            probable_topic: self.probable_topic,
+            doc_type_guess: self.doc_type_guess,
+            key_phrase_extraction_hash: self.key_phrase_extraction_hash,
+            content_hash: self.content_hash,
+        }
+    }
+}
+
+impl DocRecord {
+    /// An editable copy. Unpacks every derived field, so read through the
+    /// accessors when nothing changes.
+    pub fn to_draft(&self) -> RecordDraft {
+        RecordDraft {
+            document: Arc::clone(&self.document),
+            probable_topic: self.probable_topic.clone(),
+            doc_type_guess: self.doc_type_guess.clone(),
+            key_phrase_extraction_hash: self.key_phrase_extraction_hash.clone(),
+            content_hash: self.content_hash.clone(),
+            details: self.stored.decode(&self.document.content),
+        }
+    }
+
+    /// This record with the whole document as its one chunk, or `None` when it
+    /// already has chunks.
+    pub(crate) fn with_document_chunk(&self) -> Option<DocRecord> {
+        if self.section_chunks().len() > 0 {
+            return None;
+        }
+        let mut draft = self.to_draft();
+        let chunk = draft.document_chunk();
+        draft.details.section_chunks.push(chunk);
+        Some(draft.finish())
+    }
+
+    pub fn temporal_terms(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.stored.temporal_terms().iter()
+    }
+
+    pub fn semantic_tags(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.stored.semantic_tags().iter()
+    }
+
+    pub fn key_entities(&self) -> impl ExactSizeIterator<Item = EntityView<'_>> {
+        self.stored.key_entities()
+    }
+
+    pub fn important_terms(&self) -> impl ExactSizeIterator<Item = TermView<'_>> {
+        self.stored.important_terms()
+    }
+
+    /// Key phrases, semantic tags included. Read these rather than the
+    /// document's own `key_phrases`, which leave the tags out.
+    pub fn all_key_phrases(&self) -> impl ExactSizeIterator<Item = KeyPhraseView<'_>> {
+        self.stored.key_phrases()
+    }
+
+    pub fn top_claims(&self) -> impl ExactSizeIterator<Item = ClaimView<'_>> {
+        self.stored.claims()
+    }
+
+    pub fn section_chunks(&self) -> impl ExactSizeIterator<Item = ChunkView<'_>> {
+        self.stored.chunks(&self.document.content)
+    }
+
+    pub fn provenance(&self) -> Provenance {
+        self.stored.provenance()
+    }
 }
 
 impl std::ops::Deref for DocRecord {
@@ -372,12 +531,23 @@ impl std::ops::DerefMut for DocRecord {
     }
 }
 
+#[cfg(test)]
+impl DocRecord {
+    /// Lets tests adjust the derived lists of a fixture.
+    pub(crate) fn edit_details(&mut self, edit: impl FnOnce(&mut RecordDetails)) {
+        let mut draft = self.to_draft();
+        edit(&mut draft.details);
+        *self = draft.finish();
+    }
+}
+
 /// One flat object without the text. Stored records and cache fingerprints
 /// depend on these names and their order.
 impl Serialize for DocRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let document = &self.document;
+        let details = self.stored.decode(&document.content);
         let mut record = serializer.serialize_struct("DocRecord", 22)?;
         record.serialize_field("doc_id", &document.doc_id)?;
         record.serialize_field("source", &document.source)?;
@@ -390,22 +560,22 @@ impl Serialize for DocRecord {
         record.serialize_field("doc_type_guess", &self.doc_type_guess)?;
         record.serialize_field("headings", &document.headings)?;
         record.serialize_field("doc_links", &document.links)?;
-        record.serialize_field("temporal_terms", &self.temporal_terms)?;
-        record.serialize_field("key_entities", &self.key_entities)?;
-        record.serialize_field("important_terms", &self.important_terms)?;
-        record.serialize_field("section_chunks", &self.section_chunks)?;
-        record.serialize_field("key_phrases", &self.key_phrases)?;
+        record.serialize_field("temporal_terms", &details.temporal_terms)?;
+        record.serialize_field("key_entities", &details.key_entities)?;
+        record.serialize_field("important_terms", &details.important_terms)?;
+        record.serialize_field("section_chunks", &details.section_chunks)?;
+        record.serialize_field("key_phrases", &details.key_phrases)?;
         record.serialize_field("key_phrase_extraction_hash", &self.key_phrase_extraction_hash)?;
-        record.serialize_field("embedding", &self.embedding)?;
-        record.serialize_field("top_claims", &self.top_claims)?;
-        record.serialize_field("provenance", &self.provenance)?;
+        record.serialize_field("embedding", &details.embedding)?;
+        record.serialize_field("top_claims", &details.top_claims)?;
+        record.serialize_field("provenance", &details.provenance)?;
         record.serialize_field("content_hash", &self.content_hash)?;
-        record.serialize_field("semantic_tags", &self.semantic_tags)?;
+        record.serialize_field("semantic_tags", &details.semantic_tags)?;
         record.end()
     }
 }
 
-impl DocRecord {
+impl RecordDraft {
     /// Point every chunk at its piece of the record's text. Without this the
     /// store would hold all of its text twice. A chunk that is not an exact
     /// piece, for example because its line endings differ, keeps its own copy.
@@ -414,7 +584,7 @@ impl DocRecord {
         // Chunks are in reading order, so each search starts where the last
         // chunk was found and a long record is not read again for every chunk.
         let mut last_start = 0;
-        for chunk in &mut self.section_chunks {
+        for chunk in &mut self.details.section_chunks {
             if chunk.content.shares_with(content) {
                 continue;
             }

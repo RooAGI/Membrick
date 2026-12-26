@@ -1075,7 +1075,7 @@ fn index_store_for_corpus_writes_metadata() {
     assert!(metadata_path.exists());
     let metadata = fs::read_to_string(&metadata_path).expect("metadata should be readable");
     assert!(metadata.contains("\"schema_version\": 1"));
-    assert!(metadata.contains("\"layout_version\": \"index-store-v1\""));
+    assert!(metadata.contains("\"layout_version\": \"index-store-v2\""));
 
     let _ = fs::remove_dir_all(corpus_root.join(".membrick"));
 }
@@ -1092,7 +1092,7 @@ fn index_store_persists_and_reloads_semantic_state() {
     drop(first);
 
     let semantic_dir = corpus_root.join(".membrick").join("semantic");
-    assert!(semantic_dir.join("records-shards/manifest.json").exists());
+    assert!(semantic_dir.join("record-files/manifest.json").exists());
     assert!(semantic_dir.join("core.bin").exists());
 
     let mut second =
@@ -1137,7 +1137,7 @@ fn segmented_store_reloads_without_a_compatibility_core() {
     drop(first);
 
     let semantic_dir = index_root.join("semantic");
-    assert!(semantic_dir.join("records-shards/manifest.json").exists());
+    assert!(semantic_dir.join("record-files/manifest.json").exists());
     assert!(!semantic_dir.join("core.bin").exists());
     let manifest: SegmentManifest = serde_json::from_str(
         &fs::read_to_string(semantic_dir.join("segments.json"))
@@ -1472,8 +1472,8 @@ fn chunk_lifecycle_increments_version_and_tracks_latest() {
         .into_iter()
         .find(|record| record.doc_id == "doc-1")
         .expect("doc-1 record should exist");
-    assert_eq!(first_record.section_chunks.len(), 1);
-    let first_chunk_id = first_record.section_chunks[0].chunk_id.clone();
+    assert_eq!(first_record.section_chunks().len(), 1);
+    let first_chunk_id = first_chunk(first_record).chunk_id.to_string();
 
     let first_meta = index
         .chunk_lifecycle()
@@ -1492,8 +1492,8 @@ fn chunk_lifecycle_increments_version_and_tracks_latest() {
         .into_iter()
         .find(|record| record.doc_id == "doc-1")
         .expect("doc-1 record should exist");
-    assert_eq!(second_record.section_chunks.len(), 1);
-    let second_chunk_id = second_record.section_chunks[0].chunk_id.clone();
+    assert_eq!(second_record.section_chunks().len(), 1);
+    let second_chunk_id = first_chunk(second_record).chunk_id.to_string();
     assert_ne!(first_chunk_id, second_chunk_id);
 
     let metas = index
@@ -1536,9 +1536,9 @@ fn section_chunks_inherit_parent_timestamp_and_document_lifecycle_is_derived() {
         .into_iter()
         .find(|record| record.doc_id == "doc-1")
         .expect("doc-1 record should exist");
-    assert_eq!(record.section_chunks.len(), 1);
+    assert_eq!(record.section_chunks().len(), 1);
     assert_eq!(
-        record.section_chunks[0].timestamp.as_deref(),
+        first_chunk(record).timestamp,
         Some("2024-05-10T12:34:56Z")
     );
 
@@ -1598,6 +1598,15 @@ fn segment_index_ptrs(index: &IndexStore) -> Vec<*const crate::index::MemoryInde
     }
 }
 
+fn first_chunk(record: &crate::index::DocRecord) -> crate::index::ChunkView<'_> {
+    record.section_chunks().next().expect("a chunk")
+}
+
+/// Whether `piece` is read from inside `whole`, not from a copy.
+fn reads_from(piece: &str, whole: &str) -> bool {
+    whole.as_bytes().as_ptr_range().contains(&piece.as_ptr())
+}
+
 #[test]
 fn a_single_chunk_record_keeps_one_copy_of_its_text() {
     let options = PipelineOptions::default();
@@ -1605,11 +1614,9 @@ fn a_single_chunk_record_keeps_one_copy_of_its_text() {
     let record = build_doc_records(std::slice::from_ref(&doc), &options)
         .unwrap()
         .remove(0);
-    assert_eq!(record.section_chunks.len(), 1);
+    assert_eq!(record.section_chunks().len(), 1);
     assert!(record.content.shares_with(&doc.content));
-    assert!(record.section_chunks[0]
-        .content
-        .shares_with(&record.content));
+    assert!(reads_from(first_chunk(&record).content, &record.content));
 
     // A record read back from records.json shares its text the same way, and
     // so does the source document a reopened store rebuilds from it.
@@ -1617,9 +1624,10 @@ fn a_single_chunk_record_keeps_one_copy_of_its_text() {
     let reloaded =
         crate::index::DocRecord::from(serde_json::from_str::<PersistedDocRecord>(&json).unwrap());
     assert_eq!(reloaded.content, "one short paragraph");
-    assert!(reloaded.section_chunks[0]
-        .content
-        .shares_with(&reloaded.content));
+    assert!(reads_from(
+        first_chunk(&reloaded).content,
+        &reloaded.content
+    ));
     let rebuilt = source_document_from_record(&reloaded);
     assert!(rebuilt.content.shares_with(&reloaded.content));
 }
@@ -1637,10 +1645,12 @@ fn a_loaded_record_holds_the_document_it_would_rebuild() {
     let records =
         build_doc_records(&[doc, without_headings], &PipelineOptions::default()).unwrap();
     for mut record in records {
-        record.key_phrases.push(crate::source::KeyPhrase {
-            text: "weekend".into(),
-            kind: "semantic_tag".into(),
-            origin: Some(crate::source::KeyPhraseOrigin::SemanticTag),
+        record.edit_details(|details| {
+            details.key_phrases.push(crate::source::KeyPhrase {
+                text: "weekend".into(),
+                kind: "semantic_tag".into(),
+                origin: Some(crate::source::KeyPhraseOrigin::SemanticTag),
+            })
         });
         record.key_phrase_extraction_hash = "stamp".into();
         let loaded = crate::index::DocRecord::from(PersistedDocRecord::from(record));
@@ -1660,28 +1670,31 @@ fn a_record_serializes_as_one_flat_object_in_a_fixed_order() {
     doc.timestamp = Some("2026-01-02".into());
     doc.links = vec!["doc-0".into()];
     doc.filters.insert("provider".into(), "codex".into());
-    let record = crate::index::DocRecord {
+    let record = crate::index::RecordDraft {
         document: std::sync::Arc::new(doc),
         probable_topic: Some("topic".into()),
         doc_type_guess: None,
-        temporal_terms: vec!["today".into()],
-        key_entities: vec![],
-        important_terms: vec![],
-        section_chunks: vec![],
-        key_phrases: vec![],
         key_phrase_extraction_hash: "stamp".into(),
-        embedding: None,
-        top_claims: vec![],
-        provenance: crate::index::Provenance {
-            source: "s".into(),
-            timestamp: None,
-            ner_provider: "n".into(),
-            term_ranker: "t".into(),
-            index_version: "v".into(),
-        },
         content_hash: "hash".into(),
-        semantic_tags: vec!["weekend".into()],
-    };
+        details: crate::index::RecordDetails {
+            temporal_terms: vec!["today".into()],
+            key_entities: vec![],
+            important_terms: vec![],
+            section_chunks: vec![],
+            key_phrases: vec![],
+            embedding: None,
+            top_claims: vec![],
+            provenance: crate::index::Provenance {
+                source: "s".into(),
+                timestamp: None,
+                ner_provider: "n".into(),
+                term_ranker: "t".into(),
+                index_version: "v".into(),
+            },
+            semantic_tags: vec!["weekend".into()],
+        },
+    }
+    .finish();
     assert_eq!(
         serde_json::to_string(&record).unwrap(),
         concat!(
@@ -1697,19 +1710,83 @@ fn a_record_serializes_as_one_flat_object_in_a_fixed_order() {
     );
 }
 
+/// Every field filled, so a field the compact form forgets shows up here.
+#[test]
+fn a_full_record_comes_back_from_the_compact_form_unchanged() {
+    let json = serde_json::json!({
+        "doc_id": "doc-1", "source": "s", "content": "Le café 東京. Second part.",
+        "timestamp": "2026-01-02", "doc_length": 27, "author_agent": "codex",
+        "group_id": "group", "filters": {"provider": "codex"},
+        "probable_topic": "topic", "doc_type_guess": "note",
+        "headings": ["Overview"], "doc_links": ["doc-0"],
+        "temporal_terms": ["today", "", "today"],
+        "key_entities": [
+            {"text": "東京", "label": "GPE", "start": 9, "end": 15, "score": 0.25, "source": "n"},
+            {"text": "café", "label": "GPE", "start": 0, "end": 0, "score": null, "source": "n"}
+        ],
+        "important_terms": [{"term": "café", "score": -1.5, "source": "t"}],
+        "section_chunks": [
+            {"chunk_id": "c0", "heading": "Overview", "content": "Second part.",
+             "start_line": 3, "end_line": 4, "timestamp": "2026-01-03",
+             "key_entities": ["東京"], "important_terms": ["café", "part"]},
+            {"chunk_id": "c1", "heading": "", "content": "not in the text",
+             "start_line": 0, "end_line": 0, "timestamp": null,
+             "key_entities": [], "important_terms": []}
+        ],
+        "key_phrases": [
+            {"text": "a", "kind": "thing", "origin": "extractor"},
+            {"text": "b", "kind": "thing", "origin": "provider_enrichment"},
+            {"text": "c", "kind": "semantic_tag", "origin": "semantic_tag"}
+        ],
+        "key_phrase_extraction_hash": "stamp", "embedding": [0.5, -0.25],
+        "top_claims": [
+            {"subject": "user", "predicate": "p", "object": "o", "confidence": 0.5,
+             "status": "negated", "event_time": "2026",
+             "evidence": {"source_document_id": "doc-1", "source": "s",
+                          "source_turn_id": "17", "source_chunk_id": "c0",
+                          "text": "Second", "start_byte": 0, "end_byte": 6}},
+            {"subject": "a", "predicate": "b", "object": "c", "confidence": 1.0}
+        ],
+        "provenance": {"source": "s", "timestamp": "2026", "ner_provider": "n",
+                       "term_ranker": "t", "index_version": "v"},
+        "content_hash": "hash", "semantic_tags": ["weekend"]
+    });
+    let before: PersistedDocRecord = serde_json::from_value(json).unwrap();
+    let expected = serde_json::to_string(&before).unwrap();
+    let record = std::sync::Arc::new(crate::index::DocRecord::from(before));
+    let after = PersistedDocRecord::from(record.as_ref().clone());
+    assert_eq!(serde_json::to_string(&after).unwrap(), expected);
+
+    // And from a saved file.
+    let dir = unique_temp_dir("full-record");
+    fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let records = std::sync::Arc::new(HashMap::from([("doc-1".to_string(), record)]));
+    let plan = super::record_files::plan_record_files(&records, None);
+    super::record_files::write_record_files(&dir, &plan)
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(
+        persisted_record_values(&dir),
+        [serde_json::from_str::<serde_json::Value>(&expected).unwrap()]
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_chunk_with_other_text_keeps_its_own_copy() {
     let options = PipelineOptions::default();
     let doc = sample_doc("doc-1", "one short paragraph");
     let mut record = build_doc_records(std::slice::from_ref(&doc), &options)
         .unwrap()
-        .remove(0);
-    record.section_chunks[0].content = "a different part".into();
+        .remove(0)
+        .to_draft();
+    record.details.section_chunks[0].content = "a different part".into();
     record.share_chunk_text();
-    assert_eq!(record.section_chunks[0].content, "a different part");
-    assert!(!record.section_chunks[0]
-        .content
-        .shares_with(&record.content));
+    let record = record.finish();
+    assert_eq!(first_chunk(&record).content, "a different part");
+    assert!(!reads_from(first_chunk(&record).content, &record.content));
 }
 
 #[test]
@@ -1723,15 +1800,13 @@ fn every_chunk_of_a_long_record_points_into_the_record_text() {
     let record = build_doc_records(std::slice::from_ref(&doc), &options)
         .unwrap()
         .remove(0);
-    assert!(record.section_chunks.len() > 1);
+    assert!(record.section_chunks().len() > 1);
     let texts = |record: &crate::index::DocRecord| -> Vec<String> {
         assert!(record
-            .section_chunks
-            .iter()
-            .all(|chunk| chunk.content.shares_with(&record.content)));
+            .section_chunks()
+            .all(|chunk| reads_from(chunk.content, &record.content)));
         record
-            .section_chunks
-            .iter()
+            .section_chunks()
             .map(|chunk| chunk.content.to_string())
             .collect()
     };
@@ -1753,10 +1828,11 @@ fn chunks_out_of_reading_order_still_point_into_the_record_text() {
     let doc = sample_doc("doc-1", "première part, second part, third part");
     let mut record = build_doc_records(std::slice::from_ref(&doc), &options)
         .unwrap()
-        .remove(0);
-    let chunk = record.section_chunks[0].clone();
+        .remove(0)
+        .to_draft();
+    let chunk = record.details.section_chunks[0].clone();
     let expected = ["third part", "première", "part", "second part"];
-    record.section_chunks = expected
+    record.details.section_chunks = expected
         .iter()
         .map(|text| crate::index::SectionChunk {
             content: (*text).into(),
@@ -1764,14 +1840,19 @@ fn chunks_out_of_reading_order_still_point_into_the_record_text() {
         })
         .collect();
     record.share_chunk_text();
-    for (chunk, expected) in record.section_chunks.iter().zip(expected) {
+    for (chunk, expected) in record.details.section_chunks.iter().zip(expected) {
         assert_eq!(chunk.content, expected);
         assert!(chunk.content.shares_with(&record.content));
     }
+    let finished = record.clone().finish();
+    assert!(finished
+        .section_chunks()
+        .map(|chunk| chunk.content)
+        .eq(expected));
 
     // Equality, order and hashing follow the text, not where it is held.
     let own = crate::index::SharedText::from("third part");
-    let piece = &record.section_chunks[0].content;
+    let piece = &record.details.section_chunks[0].content;
     assert!(!own.shares_with(piece));
     assert_eq!(own, *piece);
     assert_eq!(own.cmp(piece), std::cmp::Ordering::Equal);

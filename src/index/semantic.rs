@@ -1,10 +1,10 @@
-use crate::ids::stable_chunk_id;
 use crate::interned_text::InternedText;
 use crate::query_expansion::normalize_for_index;
 use std::collections::{HashMap, HashSet};
 
 use super::helpers::*;
 use super::model::*;
+use super::record_details::ChunkView;
 
 pub(crate) fn build_semantic_doc_state(
     record: &DocRecord,
@@ -28,45 +28,10 @@ pub(crate) fn build_semantic_doc_state(
             .map(|doc_type| doc_type.to_lowercase()),
     };
 
-    let chunks = if record.section_chunks.is_empty() {
-        vec![SectionChunk {
-            chunk_id: stable_chunk_id(
-                &record.doc_id,
-                record
-                    .headings
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("(document)"),
-                &record.content,
-                1,
-                record.content.lines().count().max(1),
-            ),
-            heading: record
-                .headings
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "(document)".to_string()),
-            content: record.content.clone(),
-            start_line: 1,
-            end_line: record.content.lines().count().max(1),
-            timestamp: record.timestamp.clone(),
-            key_entities: record
-                .key_entities
-                .iter()
-                .map(|e| normalize_for_index(&e.text))
-                .filter(|v| !v.is_empty())
-                .map(InternedText::from)
-                .collect(),
-            important_terms: record
-                .important_terms
-                .iter()
-                .map(|t| normalize_for_index(&t.term))
-                .filter(|v| !v.is_empty())
-                .map(InternedText::from)
-                .collect(),
-        }]
+    let chunks = if record.section_chunks().len() == 0 {
+        vec![record.to_draft().document_chunk()]
     } else {
-        record.section_chunks.clone()
+        record.section_chunks().map(ChunkView::to_chunk).collect()
     };
 
     for chunk in &chunks {
@@ -123,10 +88,10 @@ pub(crate) fn build_semantic_doc_state(
         }
     }
 
-    for claim in &record.top_claims {
+    for claim in record.top_claims() {
         // beKIND participation evidence is a dedicated candidate channel and
         // must remain available even when general claim scoring is disabled.
-        if is_participation_claim(&claim.predicate) {
+        if is_participation_claim(claim.predicate) {
             state
                 .claim_to_docs
                 .entry(BEKIND_PARTICIPATION_POSTING.to_string())

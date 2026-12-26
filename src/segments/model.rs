@@ -544,7 +544,7 @@ impl MemoryIndexSegment {
         self.index
             .docs
             .values()
-            .any(|record| record.timestamp.is_some() || !record.temporal_terms.is_empty())
+            .any(|record| record.timestamp.is_some() || record.temporal_terms().len() > 0)
     }
 
     pub(crate) fn enriched_query(

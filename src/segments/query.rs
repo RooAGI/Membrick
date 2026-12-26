@@ -1388,11 +1388,11 @@ pub(crate) fn result_evidence_terms(
         terms.extend(query_tokens(doc_type));
     }
     if let Some(record) = segment.index.docs.get(&result.doc_id) {
-        for term in &record.important_terms {
-            terms.extend(query_tokens(&term.term));
+        for term in record.important_terms() {
+            terms.extend(query_tokens(term.term));
         }
-        for entity in &record.key_entities {
-            terms.extend(query_tokens(&entity.text));
+        for entity in record.key_entities() {
+            terms.extend(query_tokens(entity.text));
         }
         if let Some(topic) = &record.probable_topic {
             terms.extend(query_tokens(topic));
@@ -1400,7 +1400,7 @@ pub(crate) fn result_evidence_terms(
         if let Some(doc_type) = &record.doc_type_guess {
             terms.extend(query_tokens(doc_type));
         }
-        for term in &record.temporal_terms {
+        for term in record.temporal_terms() {
             terms.extend(query_tokens(term));
         }
     }
@@ -1419,7 +1419,7 @@ pub(crate) fn result_temporal_score(
     let Some(record) = segment.index.docs.get(&result.doc_id) else {
         return 0.0;
     };
-    let mut score = if record.temporal_terms.is_empty() {
+    let mut score = if record.temporal_terms().len() == 0 {
         0.0
     } else {
         0.4
@@ -1664,12 +1664,12 @@ pub(crate) fn add_local_frequency_candidates(
             let Some(record) = index.docs.get(posting.doc_id.as_str()) else {
                 continue;
             };
-            for target in &record.important_terms {
+            for target in record.important_terms() {
                 // `MemoryIndex.term_to_docs` and `DocRecord.important_terms` are
                 // populated from the normalized index vocabulary. Re-normalizing
                 // every co-occurring term here would turn local enrichment into
                 // a per-query stemming pass over the selected shards.
-                let target_term = target.term.as_str();
+                let target_term = target.term;
                 if target_term.is_empty() || query_terms.contains(target_term) {
                     continue;
                 }

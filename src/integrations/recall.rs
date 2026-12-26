@@ -3,7 +3,7 @@
 //! CLI and desktop-worker callers use the same resident search path as agent
 //! integrations, so they never open a competing writer beside the resident.
 
-use crate::index::{DocRecord, SearchResult, SectionChunk};
+use crate::index::{ChunkView, DocRecord, SearchResult};
 #[cfg(test)]
 use crate::integrations::mcp_index;
 use crate::memory_api::MemoryService;
@@ -305,18 +305,17 @@ fn memory_corpus_path(_source: &str) -> String {
 fn best_chunk(record: &DocRecord, query: &str, matched_terms: &[String]) -> RecallChunk {
     let terms = excerpt_terms(query, matched_terms);
     let selected = record
-        .section_chunks
-        .iter()
-        .max_by_key(|chunk| chunk_score(chunk, &terms));
+        .section_chunks()
+        .max_by_key(|chunk| chunk_score(*chunk, &terms));
     match selected {
         Some(chunk) => {
             let (content, first_line) =
-                skip_recorder_header(&chunk.content, &terms, chunk.start_line.max(1));
+                skip_recorder_header(chunk.content, &terms, chunk.start_line.max(1));
             let (text, start_line, end_line, truncated) =
                 bounded_window(content, first_line, &terms);
             RecallChunk {
                 text,
-                chunk_id: Some(chunk.chunk_id.clone()),
+                chunk_id: Some(chunk.chunk_id.to_string()),
                 start_line,
                 end_line,
                 truncated,
@@ -340,7 +339,7 @@ fn best_chunk(record: &DocRecord, query: &str, matched_terms: &[String]) -> Reca
     }
 }
 
-fn chunk_score(chunk: &SectionChunk, terms: &HashSet<String>) -> usize {
+fn chunk_score(chunk: ChunkView<'_>, terms: &HashSet<String>) -> usize {
     let haystack = format!("{}\n{}", chunk.heading, chunk.content).to_ascii_lowercase();
     terms
         .iter()
@@ -628,7 +627,7 @@ fn is_numbered_list_item(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{Provenance, ScoreBreakdown};
+    use crate::index::{Provenance, ScoreBreakdown, SectionChunk};
     use crate::pipeline::{IndexStore, PipelineOptions};
     use crate::source::SourceDocument;
     use std::collections::BTreeMap;

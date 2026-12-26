@@ -44,28 +44,27 @@ pub(super) struct LexicalDocTexts {
 
 impl LexicalDocTexts {
     pub(super) fn new(doc: &DocRecord, tags: &[String]) -> Self {
-        let chunks = &doc.section_chunks;
         Self {
             doc_id: doc.doc_id.clone(),
             content: super::build::lexical_content_text(doc),
-            headings: chunks
-                .iter()
-                .map(|chunk| chunk.heading.as_str())
+            headings: doc
+                .section_chunks()
+                .map(|chunk| chunk.heading)
                 .collect::<Vec<_>>()
                 .join(" "),
-            terms: chunks
-                .iter()
-                .flat_map(|chunk| chunk.important_terms.iter().map(|term| term.as_str()))
+            terms: doc
+                .section_chunks()
+                .flat_map(|chunk| chunk.important_terms())
                 .collect::<Vec<_>>()
                 .join(" "),
-            entities: chunks
-                .iter()
-                .flat_map(|chunk| chunk.key_entities.iter().map(|entity| entity.as_str()))
+            entities: doc
+                .section_chunks()
+                .flat_map(|chunk| chunk.key_entities())
                 .collect::<Vec<_>>()
                 .join(" "),
             // Tags stay in their own field: categories ("leisure", "travel")
             // in the content would let unrelated documents match.
-            temporal: doc.temporal_terms.join(" "),
+            temporal: doc.temporal_terms().collect::<Vec<_>>().join(" "),
             tags: tags.join(" "),
         }
     }

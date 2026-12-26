@@ -1,4 +1,3 @@
-use crate::ids::stable_chunk_id;
 use crate::index::lexical_reuse::{lexical_fingerprint, reuse_refusal, LexicalDocTexts};
 use crate::index::write_lock::with_guarded_index_writer;
 use crate::interned_text::InternedText;
@@ -166,9 +165,8 @@ fn bekind_tags_query(index: &Index, tags_field: Field, tags: &[String]) -> Optio
 /// text bekind judges for definitional semantic tags). Single helper so the
 /// indexed text and the judged text cannot drift apart.
 pub(super) fn lexical_content_text(doc: &DocRecord) -> String {
-    doc.section_chunks
-        .iter()
-        .map(|c| c.content.as_str())
+    doc.section_chunks()
+        .map(|c| c.content)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -194,7 +192,7 @@ fn build_doc_scoring_tokens(
             doc_types[idx] = tokenize_query_terms(doc_type);
         }
         if claim_scoring {
-            claims[idx] = doc.top_claims.iter().map(claim_tokens).collect();
+            claims[idx] = doc.top_claims().map(claim_tokens).collect();
         }
     }
     (topics, doc_types, claims)
@@ -353,44 +351,8 @@ impl MemoryIndex {
         let mut doc_has_number: Vec<bool> = Vec::new();
 
         for mut record in records {
-            if record.section_chunks.is_empty() {
-                let record = std::sync::Arc::make_mut(&mut record);
-                record.section_chunks.push(SectionChunk {
-                    chunk_id: stable_chunk_id(
-                        &record.doc_id,
-                        record
-                            .headings
-                            .first()
-                            .map(String::as_str)
-                            .unwrap_or("(document)"),
-                        &record.content,
-                        1,
-                        record.content.lines().count().max(1),
-                    ),
-                    heading: record
-                        .headings
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "(document)".to_string()),
-                    content: record.content.clone(),
-                    start_line: 1,
-                    end_line: record.content.lines().count().max(1),
-                    timestamp: record.timestamp.clone(),
-                    key_entities: record
-                        .key_entities
-                        .iter()
-                        .map(|entity| normalize_for_index(&entity.text))
-                        .filter(|value| !value.is_empty())
-                        .map(InternedText::from)
-                        .collect(),
-                    important_terms: record
-                        .important_terms
-                        .iter()
-                        .map(|term| normalize_for_index(&term.term))
-                        .filter(|value| !value.is_empty())
-                        .map(InternedText::from)
-                        .collect(),
-                });
+            if let Some(whole) = record.with_document_chunk() {
+                record = std::sync::Arc::new(whole);
             }
             let doc_id = record.doc_id.clone();
             let posting_doc_id = InternedText::from(&doc_id);
@@ -419,7 +381,7 @@ impl MemoryIndex {
                     .insert(doc_u32);
             }
             doc_to_chunks.push(Vec::new());
-            doc_key_entities.push(normalized_entity_keys(&record.key_entities));
+            doc_key_entities.push(normalized_entity_keys(&record));
             let (rerank_text, rerank_tokens) = build_doc_rerank_cache(&record);
             doc_has_number.push(contains_number_like(&rerank_text));
             doc_rerank_texts.push(rerank_text);
@@ -429,12 +391,12 @@ impl MemoryIndex {
                 &mut rerank_token_ids,
             ));
             if semantic_aggregate.is_none() {
-                for chunk in &record.section_chunks {
+                for chunk in record.section_chunks() {
                     let chunk_u32 = chunks.len() as u32;
-                    chunk_id_to_u32.insert(chunk.chunk_id.clone(), chunk_u32);
+                    chunk_id_to_u32.insert(chunk.chunk_id.to_string(), chunk_u32);
                     chunks.push(ChunkMeta {
                         doc_u32,
-                        chunk_id: chunk.chunk_id.clone(),
+                        chunk_id: chunk.chunk_id.to_string(),
                         start_line: chunk.start_line,
                         end_line: chunk.end_line,
                     });
@@ -442,7 +404,7 @@ impl MemoryIndex {
                     chunk_terms.push(Vec::new());
                     chunk_entities.push(Vec::new());
 
-                    for term in &chunk.important_terms {
+                    for term in chunk.important_terms() {
                         let key = normalize_for_index(term);
                         if key.is_empty() {
                             continue;
@@ -454,7 +416,7 @@ impl MemoryIndex {
                         term_postings_chunk[term_u32 as usize].push((chunk_u32, 0.8));
                         chunk_terms[chunk_u32 as usize].push(term_u32);
                     }
-                    let heading_tokens = tokenize_query_terms(&chunk.heading);
+                    let heading_tokens = tokenize_query_terms(chunk.heading);
                     for token in heading_tokens {
                         let term_u32 = *term_lexicon.entry(token).or_insert_with(|| {
                             term_postings_chunk.push(Vec::new());
@@ -463,7 +425,7 @@ impl MemoryIndex {
                         term_postings_chunk[term_u32 as usize].push((chunk_u32, 0.4));
                         chunk_terms[chunk_u32 as usize].push(term_u32);
                     }
-                    for entity in &chunk.key_entities {
+                    for entity in chunk.key_entities() {
                         let key = normalize_for_index(entity);
                         if key.is_empty() {
                             continue;
@@ -478,8 +440,8 @@ impl MemoryIndex {
                 }
             }
             if semantic_aggregate.is_none() {
-                for entity in &record.key_entities {
-                    let key = normalize_for_index(&entity.text);
+                for entity in record.key_entities() {
+                    let key = normalize_for_index(entity.text);
                     if key.is_empty() {
                         continue;
                     }
@@ -502,8 +464,8 @@ impl MemoryIndex {
                         .push(doc_id.clone());
                 }
             }
-            for claim in &record.top_claims {
-                if is_participation_claim(&claim.predicate) {
+            for claim in record.top_claims() {
+                if is_participation_claim(claim.predicate) {
                     claim_to_docs
                         .entry(BEKIND_PARTICIPATION_POSTING.to_string())
                         .or_default()
@@ -665,8 +627,8 @@ impl MemoryIndex {
         // they lack chunk-local text evidence; a full entity confidence must
         // not outweigh direct lexical matches for a narrower query.
         for record in docs.values() {
-            for entity in &record.key_entities {
-                let key = normalize_for_index(&entity.text);
+            for entity in record.key_entities() {
+                let key = normalize_for_index(entity.text);
                 if key.is_empty() {
                     continue;
                 }
@@ -866,43 +828,8 @@ impl MemoryIndex {
         }
         let mut docs = HashMap::new();
         for mut record in records {
-            if record.section_chunks.is_empty() {
-                record.section_chunks.push(SectionChunk {
-                    chunk_id: stable_chunk_id(
-                        &record.doc_id,
-                        record
-                            .headings
-                            .first()
-                            .map(String::as_str)
-                            .unwrap_or("(document)"),
-                        &record.content,
-                        1,
-                        record.content.lines().count().max(1),
-                    ),
-                    heading: record
-                        .headings
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "(document)".to_string()),
-                    content: record.content.clone(),
-                    start_line: 1,
-                    end_line: record.content.lines().count().max(1),
-                    timestamp: record.timestamp.clone(),
-                    key_entities: record
-                        .key_entities
-                        .iter()
-                        .map(|e| normalize_for_index(&e.text))
-                        .filter(|v| !v.is_empty())
-                        .map(InternedText::from)
-                        .collect(),
-                    important_terms: record
-                        .important_terms
-                        .iter()
-                        .map(|t| normalize_for_index(&t.term))
-                        .filter(|v| !v.is_empty())
-                        .map(InternedText::from)
-                        .collect(),
-                });
+            if let Some(whole) = record.with_document_chunk() {
+                record = whole;
             }
             docs.insert(record.doc_id.clone(), std::sync::Arc::new(record));
         }
@@ -911,9 +838,8 @@ impl MemoryIndex {
         core.claim_to_docs.remove(BEKIND_PARTICIPATION_POSTING);
         for (doc_id, record) in &docs {
             let confidence = record
-                .top_claims
-                .iter()
-                .filter(|claim| is_participation_claim(&claim.predicate))
+                .top_claims()
+                .filter(|claim| is_participation_claim(claim.predicate))
                 .map(|claim| claim.confidence.max(0.1))
                 .fold(0.0f32, f32::max);
             if confidence > 0.0 {
@@ -959,7 +885,7 @@ impl MemoryIndex {
         let mut doc_has_number = vec![false; core.doc_u32_to_id.len()];
         for (doc_id, record) in &docs {
             if let Some(&doc_u32) = core.doc_id_to_u32.get(doc_id) {
-                doc_key_entities[doc_u32 as usize] = normalized_entity_keys(&record.key_entities);
+                doc_key_entities[doc_u32 as usize] = normalized_entity_keys(record);
                 let (rerank_text, rerank_tokens) = build_doc_rerank_cache(record);
                 doc_has_number[doc_u32 as usize] = contains_number_like(&rerank_text);
                 doc_rerank_texts[doc_u32 as usize] = rerank_text;
@@ -1110,10 +1036,9 @@ impl MemoryIndex {
     /// 2026-10-08: "use key_phrases for semantic tags"), sorted and deduped.
     fn semantic_tags_for(doc: &DocRecord) -> Vec<String> {
         let mut tags: Vec<String> = doc
-            .key_phrases
-            .iter()
+            .all_key_phrases()
             .filter(|kp| kp.kind == "semantic_tag")
-            .map(|kp| kp.text.clone())
+            .map(|kp| kp.text.to_string())
             .collect();
         tags.sort();
         tags.dedup();

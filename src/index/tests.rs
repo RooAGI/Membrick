@@ -234,10 +234,12 @@ fn extracted_terms_and_names_do_not_count_as_text_but_still_find_the_record() {
         score: Some(1.0),
         source: "test".into(),
     };
-    labelled.important_terms = vec![term];
-    labelled.key_entities = vec![entity];
-    labelled.section_chunks[0].important_terms = vec!["pineapple".into()];
-    labelled.section_chunks[0].key_entities = vec!["pineapple".into()];
+    labelled.edit_details(|details| {
+        details.important_terms = vec![term];
+        details.key_entities = vec![entity];
+        details.section_chunks[0].important_terms = vec!["pineapple".into()];
+        details.section_chunks[0].key_entities = vec!["pineapple".into()];
+    });
     let index = MemoryIndex::from_records(vec![
         labelled,
         lexical_test_doc("written", "pineapple canning notes"),
@@ -528,21 +530,27 @@ mod lexical_reuse {
         type Change = (&'static str, fn(&mut Vec<DocRecord>));
         let changes: [Change; 7] = [
             ("content", |docs| {
-                docs[0].section_chunks[0].content = "mango harvest schedule".into()
+                docs[0].edit_details(|details| {
+                    details.section_chunks[0].content = "mango harvest schedule".into()
+                })
             }),
             ("heading", |docs| {
-                docs[0].section_chunks[0].heading = "Mango".into()
+                docs[0].edit_details(|details| details.section_chunks[0].heading = "Mango".into())
             }),
             ("terms", |docs| {
-                docs[0].section_chunks[0]
-                    .important_terms
-                    .push("mango".into())
+                docs[0].edit_details(|details| {
+                    details.section_chunks[0]
+                        .important_terms
+                        .push("mango".into())
+                })
             }),
             ("entities", |docs| {
-                docs[0].section_chunks[0].key_entities.push("mango".into())
+                docs[0].edit_details(|details| {
+                    details.section_chunks[0].key_entities.push("mango".into())
+                })
             }),
             ("temporal", |docs| {
-                docs[0].temporal_terms.push("mango".into())
+                docs[0].edit_details(|details| details.temporal_terms.push("mango".into()))
             }),
             ("added", |docs| {
                 docs.push(lexical_test_doc("doc-c", "mango crates"))
@@ -581,10 +589,12 @@ mod lexical_reuse {
             before,
             "the content hash is not indexed"
         );
-        tagged[0].key_phrases.push(crate::source::KeyPhrase {
-            text: "mango".into(),
-            kind: "semantic_tag".into(),
-            origin: None,
+        tagged[0].edit_details(|details| {
+            details.key_phrases.push(crate::source::KeyPhrase {
+                text: "mango".into(),
+                kind: "semantic_tag".into(),
+                origin: None,
+            })
         });
         let reopened = build(tagged, &root.dir());
         assert_ne!(state(&root.dir()), before);

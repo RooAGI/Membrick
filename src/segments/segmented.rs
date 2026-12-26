@@ -976,27 +976,25 @@ impl SegmentedMemoryIndex {
 /// in place and append only the new turn's document. Other edits still use the
 /// normal delete-and-add path when their indexed fields change.
 fn lexical_fields_match(left: &DocRecord, right: &DocRecord) -> bool {
-    left.temporal_terms == right.temporal_terms
-        && left.section_chunks.len() == right.section_chunks.len()
+    left.temporal_terms().eq(right.temporal_terms())
+        && left.section_chunks().len() == right.section_chunks().len()
         && left
-            .section_chunks
-            .iter()
-            .zip(&right.section_chunks)
+            .section_chunks()
+            .zip(right.section_chunks())
             .all(|(left, right)| {
                 left.heading == right.heading
                     && left.content == right.content
-                    && left.important_terms == right.important_terms
-                    && left.key_entities == right.key_entities
+                    && left.important_terms().eq(right.important_terms())
+                    && left.key_entities().eq(right.key_entities())
             })
         && semantic_tags(left) == semantic_tags(right)
 }
 
 fn semantic_tags(record: &DocRecord) -> Vec<&str> {
     let mut tags = record
-        .key_phrases
-        .iter()
+        .all_key_phrases()
         .filter(|phrase| phrase.kind == "semantic_tag")
-        .map(|phrase| phrase.text.as_str())
+        .map(|phrase| phrase.text)
         .collect::<Vec<_>>();
     tags.sort_unstable();
     tags.dedup();

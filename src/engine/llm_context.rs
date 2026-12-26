@@ -1,7 +1,7 @@
 use super::LLM_CONTEXT_DUPLICATE_DOC_PENALTY;
 use crate::cli::LlmChunkStrategy;
 use crate::graph::{normalize_concept, Tier0Record};
-use crate::index::{MemoryIndex, SectionChunk};
+use crate::index::{ChunkView, MemoryIndex};
 use crate::query_semantics::QueryAnalysis;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -87,7 +87,7 @@ fn truncate_for_llm(text: &str, max_chars: usize) -> String {
 }
 
 fn score_chunk_for_query(
-    chunk: &SectionChunk,
+    chunk: ChunkView<'_>,
     matched_entities_l: &[String],
     matched_terms_l: &[String],
     weights: ChunkRankingWeights,
@@ -148,8 +148,8 @@ pub(crate) fn build_llm_context_output(
     let mut anchor_entities: HashSet<String> = HashSet::new();
     for r in chunk_candidates.iter().take(5) {
         if let Some(doc) = index.docs.get(&r.doc_id) {
-            for e in &doc.key_entities {
-                let k = normalize_concept(&e.text);
+            for e in doc.key_entities() {
+                let k = normalize_concept(e.text);
                 if !k.is_empty() {
                     anchor_entities.insert(k);
                 }
@@ -179,7 +179,7 @@ pub(crate) fn build_llm_context_output(
             .collect::<Vec<_>>();
 
         let mut chunk_scores = Vec::new();
-        for chunk in &doc.section_chunks {
+        for chunk in doc.section_chunks() {
             let link_hits = doc
                 .links
                 .iter()
@@ -187,9 +187,8 @@ pub(crate) fn build_llm_context_output(
                 .count();
             let link_bonus = (0.15 * link_hits as f32).min(0.6);
             let entity_overlap = chunk
-                .key_entities
-                .iter()
-                .map(|e| normalize_concept(e))
+                .key_entities()
+                .map(normalize_concept)
                 .filter(|e| !e.is_empty() && anchor_entities.contains(e))
                 .count();
             let entity_graph_bonus = (0.10 * entity_overlap as f32).min(0.6);
@@ -216,15 +215,15 @@ pub(crate) fn build_llm_context_output(
                 LlmContextChunk {
                     doc_id: doc.doc_id.clone(),
                     source: doc.source.clone(),
-                    chunk_id: chunk.chunk_id.clone(),
-                    heading: chunk.heading.clone(),
+                    chunk_id: chunk.chunk_id.to_string(),
+                    heading: chunk.heading.to_string(),
                     start_line: chunk.start_line,
                     end_line: chunk.end_line,
                     matched_entities: result.matched_entities.clone(),
                     matched_terms: result.matched_terms.clone(),
                     score: combined_score,
                     score_breakdown: breakdown,
-                    text: truncate_for_llm(&chunk.content, 1200),
+                    text: truncate_for_llm(chunk.content, 1200),
                 },
             ));
         }

@@ -404,9 +404,8 @@ impl MemoryService {
                     let overlap = self
                         .record_by_id(&result.doc_id)
                         .map(|r| {
-                            r.semantic_tags
-                                .iter()
-                                .filter(|t| query_tags.contains(&t.as_str()))
+                            r.semantic_tags()
+                                .filter(|t| query_tags.contains(t))
                                 .count()
                         })
                         .unwrap_or(0);
@@ -456,15 +455,15 @@ impl MemoryService {
                         continue;
                     }
                 }
-                for tag in &record.semantic_tags {
+                for tag in record.semantic_tags() {
                     tag_to_docs
-                        .entry(tag.clone())
+                        .entry(tag.to_string())
                         .or_default()
                         .push(result.doc_id.clone());
                     doc_to_tags
                         .entry(result.doc_id.clone())
                         .or_default()
-                        .push(tag.clone());
+                        .push(tag.to_string());
                 }
             }
         }
@@ -1243,7 +1242,7 @@ fn native_relationship_results(
         {
             continue;
         }
-        let claim = record.top_claims.iter().find(|claim| {
+        let claim = record.top_claims().find(|claim| {
             claim.predicate == predicate
                 && claim.confidence >= 0.35
                 && (is_participation || claim.status == Some(ClaimStatus::Completed))
@@ -1254,13 +1253,12 @@ fn native_relationship_results(
         let event_of = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "event_of" && edge.subject == claim.object)
             })
             .flatten();
         let relative_edge = event_of.and_then(|event_of| {
-            record.top_claims.iter().find(|claim| {
+            record.top_claims().find(|claim| {
                 claim.predicate == "relative_of"
                     && claim.subject == event_of.object
                     && claim.object == "user"
@@ -1284,24 +1282,21 @@ fn native_relationship_results(
         let role = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "participant_role" && edge.subject == "user")
             })
             .flatten();
         let event_type = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "event_type" && edge.subject == claim.object)
             })
             .flatten();
         let event_time = is_participation
             .then(|| {
                 record
-                    .top_claims
-                    .iter()
+                    .top_claims()
                     .find(|edge| edge.predicate == "event_time" && edge.subject == claim.object)
             })
             .flatten();
@@ -1336,7 +1331,7 @@ fn native_relationship_results(
             group_id: record.group_id.clone(),
             score: 100.0 + claim.confidence * 10.0 + recency,
             score_breakdown: crate::index::ScoreBreakdown::default(),
-            matched_entities: vec![claim.object.clone()],
+            matched_entities: vec![claim.object.to_string()],
             matched_terms: Vec::new(),
             probable_topic: record.probable_topic.clone(),
             doc_type_guess: record.doc_type_guess.clone(),

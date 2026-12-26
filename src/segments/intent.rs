@@ -789,8 +789,8 @@ fn corpus_entity_mentions(index: &SegmentedMemoryIndex) -> HashSet<String> {
     let mut out = HashSet::new();
     for seg in &index.segments {
         for doc in seg.index.docs.values() {
-            for entity in &doc.key_entities {
-                let norm = normalize_mention(&entity.text);
+            for entity in doc.key_entities() {
+                let norm = normalize_mention(entity.text);
                 if !norm.is_empty() {
                     out.insert(norm);
                 }

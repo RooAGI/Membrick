@@ -100,7 +100,7 @@ pub(crate) fn segment_catalog_fingerprint(segment: &MemoryIndexSegment) -> Strin
                 hasher.update(record.content_hash.as_bytes());
             }
             hasher.update([0]);
-            for tag in &record.semantic_tags {
+            for tag in record.semantic_tags() {
                 hasher.update(tag.as_bytes());
                 hasher.update([0]);
             }
@@ -521,8 +521,8 @@ fn segment_connection_profile(
 ) -> SegmentConnectionProfile {
     let mut profile = SegmentConnectionProfile::default();
     for record in segment.index.docs.values() {
-        for entity in &record.key_entities {
-            let tokens = query_tokens(&entity.text);
+        for entity in record.key_entities() {
+            let tokens = query_tokens(entity.text);
             let label = entity.label.to_ascii_lowercase();
             if label.contains("person") || label == "per" {
                 profile.people.extend(tokens.clone());
@@ -535,8 +535,8 @@ fn segment_connection_profile(
         for heading in &record.headings {
             profile.subjects.extend(query_tokens(heading));
         }
-        for term in &record.important_terms {
-            for token in query_tokens(&term.term) {
+        for term in record.important_terms() {
+            for token in query_tokens(term.term) {
                 if looks_like_action(&token) {
                     profile.actions.insert(token);
                 } else if is_segment_enrichment_candidate(&token) {
@@ -558,7 +558,7 @@ fn segment_connection_profile(
                 }
             }
         }
-        for temporal_term in &record.temporal_terms {
+        for temporal_term in record.temporal_terms() {
             profile.times.extend(query_tokens(temporal_term));
         }
     }
@@ -684,12 +684,12 @@ impl SegmentRoutingSummary {
     pub fn from_records(records: &[DocRecord]) -> Self {
         let mut profile = Self::default();
         for record in records {
-            for term in &record.important_terms {
-                add_weight(&mut profile.terms, &term.term, term.score.max(0.1));
+            for term in record.important_terms() {
+                add_weight(&mut profile.terms, term.term, term.score.max(0.1));
             }
-            for entity in &record.key_entities {
+            for entity in record.key_entities() {
                 let weight = entity.score.unwrap_or(1.0);
-                add_weight(&mut profile.entities, &entity.text, weight);
+                add_weight(&mut profile.entities, entity.text, weight);
                 if entity.source == BEHOOD_NP_ENTITY_SOURCE {
                     // Grammar-accepted entity mentions are indexed literally
                     // (in addition to the stemmed form above): the Porter
@@ -697,7 +697,7 @@ impl SegmentRoutingSummary {
                     // "confer"), destroying the discriminative mention.
                     // The 2x score (set in assemble_doc_record) reflects the
                     // higher precision of grammar-accepted mentions.
-                    add_weight_literal(&mut profile.entities, &entity.text, weight);
+                    add_weight_literal(&mut profile.entities, entity.text, weight);
                 }
             }
             if let Some(topic) = &record.probable_topic {
@@ -1772,7 +1772,7 @@ pub(crate) fn segment_temporal_route_boost(
         .index
         .docs
         .values()
-        .any(|record| !record.temporal_terms.is_empty());
+        .any(|record| record.temporal_terms().len() > 0);
 
     let mut factor = best_proximity + best_hint;
     if has_temporal_terms {
@@ -1813,7 +1813,7 @@ fn collect_segment_temporal_terms(
         if record.timestamp.is_some() {
             signal = true;
         }
-        for term in &record.temporal_terms {
+        for term in record.temporal_terms() {
             signal = true;
             for token in query_tokens(term) {
                 if query_terms.contains(&token) || !is_segment_enrichment_candidate(&token) {
@@ -1883,15 +1883,13 @@ pub(crate) fn is_segment_enrichment_candidate(token: &str) -> bool {
 pub(super) fn gated_local_memory_profile(record: &DocRecord) -> HashMap<String, f32> {
     let important_terms = weighted_terms(
         record
-            .important_terms
-            .iter()
-            .map(|term| (term.term.as_str(), term.score.max(0.1))),
+            .important_terms()
+            .map(|term| (term.term, term.score.max(0.1))),
     );
     let entity_terms = weighted_terms(
         record
-            .key_entities
-            .iter()
-            .map(|entity| (entity.text.as_str(), entity.score.unwrap_or(1.0))),
+            .key_entities()
+            .map(|entity| (entity.text, entity.score.unwrap_or(1.0))),
     );
     let topic_terms = record
         .probable_topic
@@ -1959,15 +1957,13 @@ pub(super) fn gated_local_memory_profile(record: &DocRecord) -> HashMap<String, 
 pub(super) fn gated_local_memory_profile_reference(record: &DocRecord) -> HashMap<String, f32> {
     let important_terms = weighted_terms(
         record
-            .important_terms
-            .iter()
-            .map(|term| (term.term.as_str(), term.score.max(0.1))),
+            .important_terms()
+            .map(|term| (term.term, term.score.max(0.1))),
     );
     let entity_terms = weighted_terms(
         record
-            .key_entities
-            .iter()
-            .map(|entity| (entity.text.as_str(), entity.score.unwrap_or(1.0))),
+            .key_entities()
+            .map(|entity| (entity.text, entity.score.unwrap_or(1.0))),
     );
     let topic_terms = record
         .probable_topic

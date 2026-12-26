@@ -30,9 +30,117 @@ struct Related {
     confidence: f32,
 }
 
+/// Related words for every word, best first. The dictionary holds hundreds of
+/// thousands of them and stays loaded, so it is a few large arrays rather than
+/// a string and a list for each.
 #[derive(Debug, Default)]
 struct LexicalStore {
-    by_term: HashMap<String, Vec<Related>>,
+    /// Every word once, one after the other.
+    text: String,
+    /// Where each word ends in `text`; it starts where the previous one ends.
+    word_ends: Vec<u32>,
+    /// The words with related ones, in text order, each with the end of its
+    /// list in `related`; the list starts where the previous one ends.
+    keys: Vec<(u32, u32)>,
+    related: Vec<u32>,
+}
+
+impl LexicalStore {
+    fn word(&self, id: u32) -> &str {
+        let id = id as usize;
+        let start = id.checked_sub(1).map_or(0, |at| self.word_ends[at]);
+        &self.text[start as usize..self.word_ends[id] as usize]
+    }
+
+    fn related(&self, term: &str) -> Option<impl Iterator<Item = &str>> {
+        let at = self
+            .keys
+            .binary_search_by(|(word, _)| self.word(*word).cmp(term))
+            .ok()?;
+        let start = at.checked_sub(1).map_or(0, |before| self.keys[before].1);
+        let list = &self.related[start as usize..self.keys[at].1 as usize];
+        Some(list.iter().map(|word| self.word(*word)))
+    }
+}
+
+/// Collects the dictionary while it is read.
+#[derive(Default)]
+struct LexicalStoreBuilder {
+    ids: HashMap<String, u32>,
+    text: String,
+    word_ends: Vec<u32>,
+    /// By word id: related words with their confidence.
+    related: Vec<Vec<(u32, f32)>>,
+    /// By word id: the word normalized once more, which a stemmer can change.
+    normalized: Vec<Option<u32>>,
+}
+
+impl LexicalStoreBuilder {
+    fn id(&mut self, word: String) -> u32 {
+        if let Some(id) = self.ids.get(&word) {
+            return *id;
+        }
+        let id = self.word_ends.len() as u32;
+        self.text.push_str(&word);
+        self.word_ends.push(self.text.len() as u32);
+        self.related.push(Vec::new());
+        self.normalized.push(None);
+        self.ids.insert(word, id);
+        id
+    }
+
+    fn add(&mut self, key: &str, rel: &Related) {
+        let key_id = self.id(key.to_string());
+        let related_key = normalize_for_index(&rel.term);
+        if related_key.is_empty() {
+            return;
+        }
+        let related_id = self.id(related_key);
+        self.related[key_id as usize].push((related_id, rel.confidence));
+        if related_id == key_id || !matches!(rel.relation.as_str(), "Synonym" | "SimilarTo") {
+            return;
+        }
+        let normalized = match self.normalized[key_id as usize] {
+            Some(id) => id,
+            None => {
+                let id = self.id(normalize_for_index(key));
+                self.normalized[key_id as usize] = Some(id);
+                id
+            }
+        };
+        self.related[related_id as usize].push((normalized, rel.confidence));
+    }
+
+    fn finish(self) -> LexicalStore {
+        let mut store = LexicalStore {
+            text: self.text,
+            word_ends: self.word_ends,
+            ..LexicalStore::default()
+        };
+        store.text.shrink_to_fit();
+        store.word_ends.shrink_to_fit();
+        let mut words = self.ids.into_iter().collect::<Vec<_>>();
+        words.sort_unstable();
+        let mut lists = self.related;
+        for (_, id) in words {
+            let mut list = std::mem::take(&mut lists[id as usize]);
+            if list.is_empty() {
+                continue;
+            }
+            list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            // A word that comes up again never adds anything to a query.
+            let mut seen = HashSet::new();
+            store.related.extend(
+                list.into_iter()
+                    .map(|(word, _)| word)
+                    .filter(|word| seen.insert(*word)),
+            );
+            store.keys.push((id, store.related.len() as u32));
+        }
+        store.related.shrink_to_fit();
+        store.keys.shrink_to_fit();
+        store
+    }
 }
 
 static WORDNET_DATA: &[u8] = include_bytes!("../data/lexical/wordnet_subset.json.gz");
@@ -115,19 +223,18 @@ pub fn expand_query_terms(input_terms: &[String], lang: Lang) -> ExpandedQuery {
             continue;
         }
         let mut count = 0usize;
-        if let Some(related) = store.by_term.get(term) {
-            for rel in related {
+        if let Some(related) = store.related(term) {
+            for candidate in related {
                 if count >= MAX_EXPANSIONS_PER_TERM {
                     break;
                 }
-                let candidate = normalize_for_index(&rel.term);
                 if candidate.is_empty()
-                    || original_set.contains(&candidate)
-                    || expanded.contains(&candidate)
+                    || original_set.contains(candidate)
+                    || expanded.iter().any(|word: &String| word == candidate)
                 {
                     continue;
                 }
-                expanded.push(candidate);
+                expanded.push(candidate.to_string());
                 count += 1;
             }
         } else if term
@@ -149,7 +256,7 @@ pub fn expand_query_terms(input_terms: &[String], lang: Lang) -> ExpandedQuery {
 }
 
 fn load_store() -> Option<LexicalStore> {
-    let mut store = LexicalStore::default();
+    let mut store = LexicalStoreBuilder::default();
     let wn: Vec<Entry> = serde_json::from_slice(&decompress_gzip(WORDNET_DATA)?).ok()?;
     let cn: Vec<Entry> = serde_json::from_slice(&decompress_gzip(CONCEPTNET_DATA)?).ok()?;
 
@@ -162,7 +269,7 @@ fn load_store() -> Option<LexicalStore> {
             if !matches!(rel.relation.as_str(), "Synonym" | "SimilarTo") {
                 continue;
             }
-            add_related(&mut store, &key, rel);
+            store.add(&key, &rel);
         }
     }
 
@@ -178,18 +285,11 @@ fn load_store() -> Option<LexicalStore> {
             if rel.relation == "RelatedTo" && rel.confidence < CONCEPTNET_MIN_CONFIDENCE {
                 continue;
             }
-            add_related(&mut store, &key, rel);
+            store.add(&key, &rel);
         }
     }
 
-    for rels in store.by_term.values_mut() {
-        rels.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    }
-    Some(store)
+    Some(store.finish())
 }
 
 /// The lexical files are stored gzip-compressed so the embedded vocabulary
@@ -200,27 +300,6 @@ fn decompress_gzip(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     decoder.read_to_end(&mut out).ok()?;
     Some(out)
-}
-
-fn add_related(store: &mut LexicalStore, key: &str, rel: Related) {
-    let related_key = normalize_for_index(&rel.term);
-    store
-        .by_term
-        .entry(key.to_string())
-        .or_default()
-        .push(rel.clone());
-
-    if related_key.is_empty() || related_key == key {
-        return;
-    }
-    if !matches!(rel.relation.as_str(), "Synonym" | "SimilarTo") {
-        return;
-    }
-    store.by_term.entry(related_key).or_default().push(Related {
-        term: key.to_string(),
-        relation: rel.relation,
-        confidence: rel.confidence,
-    });
 }
 
 pub fn normalize_for_index(input: &str) -> String {

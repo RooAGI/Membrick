@@ -1,3 +1,5 @@
+use super::json_records::upgrade_json_store;
+use super::record_files::SavedRecords;
 use super::{
     attach_bekind_evidence_claims, build_doc_record_with_entities, chunk_lineage_key,
     current_time_ms, doc_record_content_hash, ensure_store_metadata,
@@ -9,7 +11,7 @@ use super::{
 use crate::conversational_rerank::{RerankDocSource, RerankDocView};
 use crate::index::{
     build_semantic_doc_state, DocRecord, MemoryIndex, Provenance, QueryDiagnostics, QueryTimings,
-    SearchResult, SemanticAggregate, SemanticDocState,
+    RecordDetails, RecordDraft, SearchResult, SemanticAggregate, SemanticDocState,
 };
 use crate::query_plan::PreparedQuery;
 use crate::segments::{
@@ -37,8 +39,9 @@ pub struct StorePaths {
 }
 
 pub(crate) const STORE_SCHEMA_VERSION: u32 = 1;
-pub(crate) const STORE_LAYOUT_VERSION: &str = "index-store-v1";
-pub(crate) const SEMANTIC_RECORDS_FILE: &str = "records.json";
+pub(crate) const STORE_LAYOUT_VERSION: &str = "index-store-v2";
+/// Records as JSON: dumps, and stores written before version 2.
+pub(crate) const JSON_LAYOUT_VERSION: &str = "index-store-v1";
 pub(crate) const SEMANTIC_CORE_FILE: &str = "core.bin";
 pub(crate) const SEGMENT_MANIFEST_FILE: &str = "segments.json";
 pub(crate) const CHUNK_LIFECYCLE_FILE: &str = "chunk_lifecycle.json";
@@ -129,7 +132,9 @@ pub(crate) struct PersistedDocRecord {
 
 impl From<DocRecord> for PersistedDocRecord {
     fn from(record: DocRecord) -> Self {
+        let record = record.to_draft();
         let document = Arc::unwrap_or_clone(record.document);
+        let details = record.details;
         Self {
             doc_id: document.doc_id,
             source: document.source,
@@ -143,17 +148,17 @@ impl From<DocRecord> for PersistedDocRecord {
             doc_type_guess: record.doc_type_guess,
             headings: document.headings,
             doc_links: document.links,
-            temporal_terms: record.temporal_terms,
-            key_entities: record.key_entities,
-            important_terms: record.important_terms,
-            key_phrases: record.key_phrases,
+            temporal_terms: details.temporal_terms,
+            key_entities: details.key_entities,
+            important_terms: details.important_terms,
+            key_phrases: details.key_phrases,
             key_phrase_extraction_hash: record.key_phrase_extraction_hash,
-            section_chunks: record.section_chunks,
-            embedding: record.embedding,
-            top_claims: record.top_claims,
-            provenance: record.provenance,
+            section_chunks: details.section_chunks,
+            embedding: details.embedding,
+            top_claims: details.top_claims,
+            provenance: details.provenance,
             content_hash: record.content_hash,
-            semantic_tags: record.semantic_tags,
+            semantic_tags: details.semantic_tags,
         }
     }
 }
@@ -181,24 +186,26 @@ impl From<PersistedDocRecord> for DocRecord {
             key_phrases: record.key_phrases.clone(),
             key_phrase_extraction_hash: record.key_phrase_extraction_hash.clone(),
         };
-        let mut record = Self {
+        let mut draft = RecordDraft {
             document: Arc::new(document),
             probable_topic: record.probable_topic,
             doc_type_guess: record.doc_type_guess,
-            temporal_terms: record.temporal_terms,
-            key_entities: record.key_entities,
-            important_terms: record.important_terms,
-            key_phrases: record.key_phrases,
             key_phrase_extraction_hash: record.key_phrase_extraction_hash,
-            section_chunks: record.section_chunks,
-            embedding: record.embedding,
-            top_claims: record.top_claims,
-            provenance: record.provenance,
             content_hash: record.content_hash,
-            semantic_tags: record.semantic_tags,
+            details: RecordDetails {
+                temporal_terms: record.temporal_terms,
+                key_entities: record.key_entities,
+                important_terms: record.important_terms,
+                key_phrases: record.key_phrases,
+                section_chunks: record.section_chunks,
+                embedding: record.embedding,
+                top_claims: record.top_claims,
+                provenance: record.provenance,
+                semantic_tags: record.semantic_tags,
+            },
         };
-        record.share_chunk_text();
-        record
+        draft.share_chunk_text();
+        draft.finish()
     }
 }
 
@@ -284,14 +291,12 @@ pub struct IndexStore {
     store_revision: u64,
     dirty: bool,
     checkpoint_pending: bool,
-    /// The records whose shards are on disk, so a checkpoint rewrites only
-    /// the shards that changed since. `None` writes every shard.
-    persisted_records: Option<Arc<HashMap<String, Arc<DocRecord>>>>,
+    /// The records that are on disk, so a checkpoint writes only what changed
+    /// since. `None` writes every record.
+    saved_records: Option<Arc<SavedRecords>>,
 }
 
 pub(crate) struct PreparedCheckpoint {
-    /// The records this checkpoint writes, which become the persisted set.
-    records: Arc<HashMap<String, Arc<DocRecord>>>,
     semantic: super::PreparedSemanticState,
     manifest: Option<String>,
     /// Relation cache for the same generation, when one could be prepared.
@@ -484,8 +489,12 @@ impl IndexStore {
         );
         persist_store_metadata(&self.store_paths, &self.options)?;
         if let Some(prepared) = prepared {
-            super::persist_prepared_semantic_state(&self.store_paths, &prepared.semantic)?;
-            self.persisted_records = Some(prepared.records.clone());
+            // After a failure it is not certain which files are in use, so
+            // the next checkpoint writes every record.
+            self.saved_records = None;
+            self.saved_records =
+                super::persist_prepared_semantic_state(&self.store_paths, &prepared.semantic)?
+                    .map(Arc::new);
             if let Some(manifest) = &prepared.manifest {
                 let path = self
                     .store_paths
@@ -546,12 +555,11 @@ impl IndexStore {
             None
         });
         Ok(PreparedCheckpoint {
-            records: self.records.clone(),
             semantic: super::prepare_semantic_state(
                 single,
                 &self.records,
                 &self.chunk_lifecycle,
-                self.persisted_records.as_deref(),
+                self.saved_records.as_deref(),
             )?,
             manifest,
             relations,
@@ -656,7 +664,7 @@ impl IndexStore {
             store_revision: self.snapshot_revision,
             dirty: false,
             checkpoint_pending: false,
-            persisted_records: self.persisted_records.clone(),
+            saved_records: self.saved_records.clone(),
         }
     }
 
@@ -694,7 +702,7 @@ impl IndexStore {
             .collect();
         let persisted = PersistedSemanticRecords {
             schema_version: STORE_SCHEMA_VERSION,
-            layout_version: STORE_LAYOUT_VERSION.to_string(),
+            layout_version: JSON_LAYOUT_VERSION.to_string(),
             records,
             chunk_lifecycle: Vec::new(),
         };
@@ -940,7 +948,7 @@ impl IndexStore {
             snapshot,
             dirty: false,
             checkpoint_pending: false,
-            persisted_records: None,
+            saved_records: None,
         })
     }
 
@@ -970,12 +978,6 @@ impl IndexStore {
                 .map(|metadata| metadata.len())
                 .unwrap_or(0)
         };
-        let records_file_bytes = file_size(
-            store_paths
-                .semantic_dir
-                .as_deref()
-                .map(|path| path.join(SEMANTIC_RECORDS_FILE)),
-        );
         let core_file_bytes = file_size(
             store_paths
                 .semantic_dir
@@ -995,11 +997,16 @@ impl IndexStore {
                 .map(|path| path.join(SEMANTIC_RELATIONS_FILE)),
         );
         let state_load_started = Instant::now();
-        let (source_docs, records, chunk_lifecycle, loaded_snapshot, from_shards) =
+        upgrade_json_store(&store_paths, &options)?;
+        let (source_docs, records, chunk_lifecycle, loaded_snapshot, saved_records) =
             load_semantic_state(&store_paths, &options.memory_index_layout)?;
-        // Taken before any change to the loaded records, so it matches the
-        // shards on disk.
-        let persisted_records = from_shards.then(|| Arc::new(records.clone()));
+        let records_file_bytes = saved_records.as_ref().map_or(0, |saved| {
+            saved
+                .files
+                .iter()
+                .map(|file| file.record_bytes as u64)
+                .sum::<u64>()
+        });
         let state_load_ms = state_load_started.elapsed().as_millis() as u64;
         let source_content_bytes = source_docs
             .values()
@@ -1162,7 +1169,7 @@ impl IndexStore {
             store_revision: 0,
             dirty: false,
             checkpoint_pending: false,
-            persisted_records,
+            saved_records: saved_records.map(Arc::new),
         })
     }
 
@@ -1208,23 +1215,25 @@ impl IndexStore {
         if paths.semantic_dir.is_none() {
             return Ok(());
         }
-        let persisted = self.persisted_records.as_deref();
-        match self.snapshot.as_deref().expect("snapshot should exist") {
+        // Emptied first for the same reason as in `checkpoint_publication_view`.
+        let previous = self.saved_records.take();
+        let previous = previous.as_deref();
+        self.saved_records = match self.snapshot.as_deref().expect("snapshot should exist") {
             MemoryIndexSnapshot::Single(index) => persist_semantic_state(
                 paths,
                 Some(index),
                 &self.records,
                 &self.chunk_lifecycle,
-                persisted,
+                previous,
             )?,
             MemoryIndexSnapshot::Segmented(segmented) => {
                 segmented.save_lexical_dirs_best_effort();
-                persist_semantic_state(
+                let saved = persist_semantic_state(
                     paths,
                     None,
                     &self.records,
                     &self.chunk_lifecycle,
-                    persisted,
+                    previous,
                 )?;
                 persist_segment_manifest(paths, &segmented.manifest())?;
                 if let Some(root) = &paths.root {
@@ -1235,9 +1244,10 @@ impl IndexStore {
                         }
                     }
                 }
+                saved
             }
         }
-        self.persisted_records = Some(self.records.clone());
+        .map(Arc::new);
         super::persist_semantic_relations_best_effort(
             paths,
             &self.semantic_relations,
@@ -1265,7 +1275,7 @@ impl IndexStore {
             self.chunk_lifecycle.values().cloned().collect();
         let persisted = PersistedSemanticRecords {
             schema_version: STORE_SCHEMA_VERSION,
-            layout_version: STORE_LAYOUT_VERSION.to_string(),
+            layout_version: JSON_LAYOUT_VERSION.to_string(),
             records,
             chunk_lifecycle,
         };
@@ -1287,11 +1297,11 @@ impl IndexStore {
                 STORE_SCHEMA_VERSION
             );
         }
-        if persisted.layout_version != STORE_LAYOUT_VERSION {
+        if persisted.layout_version != JSON_LAYOUT_VERSION {
             anyhow::bail!(
                 "index dump layout mismatch: found {}, expected {}",
                 persisted.layout_version,
-                STORE_LAYOUT_VERSION
+                JSON_LAYOUT_VERSION
             );
         }
         let restored_records: Vec<DocRecord> =
@@ -1317,11 +1327,11 @@ impl IndexStore {
         }
         if chunk_lifecycle.is_empty() {
             for record in records.values().map(AsRef::as_ref) {
-                for chunk in &record.section_chunks {
+                for chunk in record.section_chunks() {
                     chunk_lifecycle.insert(
-                        chunk.chunk_id.clone(),
+                        chunk.chunk_id.to_string(),
                         ChunkLifecycleMeta {
-                            chunk_id: chunk.chunk_id.clone(),
+                            chunk_id: chunk.chunk_id.to_string(),
                             doc_id: record.doc_id.clone(),
                             lineage_key: chunk_lineage_key(&record.doc_id, chunk),
                             version: 1,
@@ -1380,7 +1390,7 @@ impl IndexStore {
             store_revision: 1,
             dirty: false,
             checkpoint_pending: false,
-            persisted_records: None,
+            saved_records: None,
         })
     }
 
@@ -1623,8 +1633,8 @@ impl IndexStore {
             let mut updated_at_ms = 0u64;
             let mut latest_chunk_ids = Vec::new();
             let mut superseded_chunk_ids = Vec::new();
-            for chunk in &record.section_chunks {
-                if let Some(meta) = self.chunk_lifecycle.get(&chunk.chunk_id) {
+            for chunk in record.section_chunks() {
+                if let Some(meta) = self.chunk_lifecycle.get(chunk.chunk_id) {
                     version = version.max(meta.version);
                     updated_at_ms = updated_at_ms.max(meta.updated_at_ms);
                     if meta.is_latest {
@@ -1636,7 +1646,7 @@ impl IndexStore {
             }
             latest_chunk_ids.sort();
             superseded_chunk_ids.sort();
-            let chunk_count = record.section_chunks.len();
+            let chunk_count = record.section_chunks().len();
             entries.push(DocumentLifecycleMeta {
                 doc_id: record.doc_id.clone(),
                 version: version.max(1),
@@ -2141,7 +2151,8 @@ impl IndexStore {
         attach_bekind_evidence_claims(&mut rebuilt_records);
 
         let mut reprocessed_doc_ids = HashSet::new();
-        for (doc_id, record) in rebuild_ids.iter().zip(rebuilt_records) {
+        for (doc_id, draft) in rebuild_ids.iter().zip(rebuilt_records) {
+            let record = draft.finish();
             if matches!(self.options.memory_index_layout, MemoryIndexLayout::Single) {
                 self.semantic_aggregate.remove_doc(doc_id);
                 let semantic_state =
@@ -2193,19 +2204,19 @@ impl IndexStore {
     ) {
         let now = current_time_ms();
         let mut current_lineage_keys = HashSet::new();
-        for chunk in &current_record.section_chunks {
+        for chunk in current_record.section_chunks() {
             let lineage_key = chunk_lineage_key(doc_id, chunk);
             current_lineage_keys.insert(lineage_key.clone());
 
             if let Some(existing) =
-                Arc::make_mut(&mut self.chunk_lifecycle).get_mut(&chunk.chunk_id)
+                Arc::make_mut(&mut self.chunk_lifecycle).get_mut(chunk.chunk_id)
             {
                 existing.doc_id = doc_id.to_string();
                 existing.lineage_key = lineage_key.clone();
                 existing.is_latest = true;
                 existing.updated_at_ms = now;
                 self.chunk_latest_by_lineage
-                    .insert(lineage_key.clone(), chunk.chunk_id.clone());
+                    .insert(lineage_key.clone(), chunk.chunk_id.to_string());
                 continue;
             }
 
@@ -2229,9 +2240,9 @@ impl IndexStore {
                 };
 
             Arc::make_mut(&mut self.chunk_lifecycle).insert(
-                chunk.chunk_id.clone(),
+                chunk.chunk_id.to_string(),
                 ChunkLifecycleMeta {
-                    chunk_id: chunk.chunk_id.clone(),
+                    chunk_id: chunk.chunk_id.to_string(),
                     doc_id: doc_id.to_string(),
                     lineage_key: lineage_key.clone(),
                     version,
@@ -2242,15 +2253,15 @@ impl IndexStore {
                 },
             );
             self.chunk_latest_by_lineage
-                .insert(lineage_key, chunk.chunk_id.clone());
+                .insert(lineage_key, chunk.chunk_id.to_string());
         }
 
         if let Some(previous_record) = previous_record {
-            for chunk in &previous_record.section_chunks {
+            for chunk in previous_record.section_chunks() {
                 let lineage_key = chunk_lineage_key(doc_id, chunk);
                 if !current_lineage_keys.contains(&lineage_key) {
                     if let Some(meta) =
-                        Arc::make_mut(&mut self.chunk_lifecycle).get_mut(&chunk.chunk_id)
+                        Arc::make_mut(&mut self.chunk_lifecycle).get_mut(chunk.chunk_id)
                     {
                         meta.is_latest = false;
                         meta.updated_at_ms = now;
