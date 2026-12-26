@@ -4408,7 +4408,7 @@ mod tests {
         // publishes the endpoint, and the full suite loads the machine.
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
-                if crate::local_ipc::socket_path(&root).is_ok() {
+                if crate::local_ipc::read_resident_record(&root).is_ok() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
