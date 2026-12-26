@@ -34,6 +34,13 @@ TARGETS = (
 # The published LoCoMo result covers both halves of its conversations.
 DATASETS = (("LongMemEval-S", "longmemeval", 500), ("LoCoMo", "locomo", 1536))
 CUTOFFS = (5, 10, 20)
+# The headline says no other published score without embeddings or an LLM is
+# higher. Look again, and update the comparison table, before changing the date.
+CLAIM_CHECKED = "December 2026"
+COMPARISON = (
+    "https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md"
+    "#compared-with-other-systems"
+)
 
 
 def replace_generated_block(text: str, body: str, path: str) -> str:
@@ -88,19 +95,23 @@ def main() -> int:
     raw_report = f"https://github.com/RooAGI/Membrick/blob/main/{report_path.relative_to(ROOT).as_posix()}"
     rows = [(name, count, summarize(report, prefix, count)) for name, prefix, count in DATASETS]
 
+    longmemeval, locomo = rows[0][2], rows[1][2]
     table = "\n".join((
+        f"**{longmemeval['@5']} Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the",
+        f"highest published score we have found for search that uses neither, as of {CLAIM_CHECKED}.",
+        f"[How it compares]({COMPARISON})",
+        "",
         "| Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |",
         "|---|---:|---:|---:|---:|---:|",
         *(f"| {name} | {count:,} | " + " | ".join(f"**{value}**" for value in values.values()) + " |"
           for name, count, values in rows),
         "",
-        f"Measured {run_date} with the server's default search and no embeddings. Recall is",
+        f"Measured {run_date} with the server's default search. Recall is",
         "any-hit: the share of questions where at least one right session is in the top",
         "results. It measures search, not whether an agent answers correctly.",
         f"[Per-question results]({raw_report})",
     ))
 
-    longmemeval, locomo = rows[0][2], rows[1][2]
     cards = (
         ("75%", "fewer fresh input tokens · Claude Code"),
         (longmemeval["@5"], "LongMemEval-S Recall@5"),
@@ -110,10 +121,13 @@ def main() -> int:
         (locomo["@10"], "LoCoMo Recall@10"),
     )
     homepage = "\n".join((
+        f"<p><strong>{longmemeval['@5']} Recall@5 on LongMemEval-S, with no embeddings and no LLM.</strong> The highest "
+        f"published score we have found for search that uses neither, as of {CLAIM_CHECKED}. "
+        '<a href="benchmark-results/#compared-with-other-systems">How it compares</a>.</p>',
         '<section class="proof-grid proof-grid--six" aria-label="Membrick benchmark results">',
         *(f"  <div><strong>{value}</strong><span>{label}</span></div>" for value, label in cards),
         "</section>",
-        f'<p class="benchmark-note">Any-hit session recall, no embeddings · {run_date} · '
+        f'<p class="benchmark-note">Any-hit session recall · {run_date} · '
         '<a href="benchmark-results/">Methods</a> · <a href="performance/">Agent performance</a>.</p>',
     ))
 

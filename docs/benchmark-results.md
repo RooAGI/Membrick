@@ -12,16 +12,48 @@ different setup. They are kept for reference and are not comparable with this
 table.
 
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+**97.6% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
+highest published score we have found for search that uses neither, as of December 2026.
+[How it compares](https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md#compared-with-other-systems)
+
 | Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
 |---|---:|---:|---:|---:|---:|
 | LongMemEval-S | 500 | **97.6%** | **99.0%** | **100.0%** | **90.9%** |
 | LoCoMo | 1,536 | **90.4%** | **95.4%** | **99.2%** | **77.1%** |
 
-Measured 2026-12-25 with the server's default search and no embeddings. Recall is
+Measured 2026-12-25 with the server's default search. Recall is
 any-hit: the share of questions where at least one right session is in the top
 results. It measures search, not whether an agent answers correctly.
 [Per-question results](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
 <!-- END GENERATED BENCHMARK HEADLINE -->
+
+## Compared with other systems
+
+LongMemEval-S Recall@5, any-hit, as published by each project and read in
+December 2026. Some projects leave out the 30 questions that have no answer, so
+Membrick is scored both ways.
+
+| System | Embeddings | LLM | 470 questions | All 500 |
+|---|---|---|---:|---:|
+| **Membrick 0.13.0** | **no** | **no** | **98.1%** | **97.6%** |
+| [open-memex](https://unpkg.com/open-memex@0.12.0/docs/retrieval-ablation-study.md) | no | no | 97.0% | |
+| [agentmemory](https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md), BM25 component | no | no | 96.2% | |
+| [Uteke](https://github.com/codecoradev/uteke), keyword search alone | no | no | | 91.4% |
+| [Uteke](https://github.com/codecoradev/uteke) | yes | no | 98.3% | 98.2% |
+| [MemPalace](https://github.com/MemPalace/mempalace/blob/HEAD/benchmarks/BENCHMARKS.md), raw | yes | no | | 96.6% |
+
+MemPalace also reports 98.4% for its hybrid mode, with embeddings and no LLM, on
+450 questions it did not tune on, and higher scores when an LLM reranks the
+results.
+
+- Each project measured itself. We did not run the other systems, and we may
+  have missed one. Please open an issue if you know of a higher score.
+- Membrick's ranking was tuned on LongMemEval-S, so its score may be a little
+  generous.
+- This holds for any-hit recall. On the stricter measure, where every needed
+  session must be in the top 5, Membrick finds them for 84.5% of the 470
+  questions, agentmemory's BM25 component for 84.7%, and Uteke with embeddings
+  for 87.9%.
 
 ## Comparison with AgentMemory (2026-09-28)
 

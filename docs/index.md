@@ -68,6 +68,7 @@ with their resident memory owner over local IPC; see the
 [transport architecture](local-ipc-architecture.md).
 
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+<p><strong>97.6% Recall@5 on LongMemEval-S, with no embeddings and no LLM.</strong> The highest published score we have found for search that uses neither, as of December 2026. <a href="benchmark-results/#compared-with-other-systems">How it compares</a>.</p>
 <section class="proof-grid proof-grid--six" aria-label="Membrick benchmark results">
   <div><strong>75%</strong><span>fewer fresh input tokens · Claude Code</span></div>
   <div><strong>97.6%</strong><span>LongMemEval-S Recall@5</span></div>
@@ -76,7 +77,7 @@ with their resident memory owner over local IPC; see the
   <div><strong>90.4%</strong><span>LoCoMo Recall@5</span></div>
   <div><strong>95.4%</strong><span>LoCoMo Recall@10</span></div>
 </section>
-<p class="benchmark-note">Any-hit session recall, no embeddings · 2026-12-25 · <a href="benchmark-results/">Methods</a> · <a href="performance/">Agent performance</a>.</p>
+<p class="benchmark-note">Any-hit session recall · 2026-12-25 · <a href="benchmark-results/">Methods</a> · <a href="performance/">Agent performance</a>.</p>
 <!-- END GENERATED BENCHMARK HEADLINE -->
 
 <section class="final-cta">

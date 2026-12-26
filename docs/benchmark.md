@@ -87,12 +87,16 @@ is the average fraction of all correct answer sessions recovered in the top
 fractional recall measures how much of the relevant evidence it found.
 
 <!-- BEGIN GENERATED BENCHMARK HEADLINE -->
+**97.6% Recall@5 on LongMemEval-S, with no embeddings and no LLM.** This is the
+highest published score we have found for search that uses neither, as of December 2026.
+[How it compares](https://github.com/RooAGI/Membrick/blob/main/docs/benchmark-results.md#compared-with-other-systems)
+
 | Benchmark | Questions | Recall@5 | Recall@10 | Recall@20 | MRR |
 |---|---:|---:|---:|---:|---:|
 | LongMemEval-S | 500 | **97.6%** | **99.0%** | **100.0%** | **90.9%** |
 | LoCoMo | 1,536 | **90.4%** | **95.4%** | **99.2%** | **77.1%** |
 
-Measured 2026-12-25 with the server's default search and no embeddings. Recall is
+Measured 2026-12-25 with the server's default search. Recall is
 any-hit: the share of questions where at least one right session is in the top
 results. It measures search, not whether an agent answers correctly.
 [Per-question results](https://github.com/RooAGI/Membrick/blob/main/comparison/results/session-recall-locomo-longmemeval-2026-12-25.json)
