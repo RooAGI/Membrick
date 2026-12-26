@@ -929,11 +929,6 @@ impl MemoryService {
     pub(crate) fn new(store: IndexStore) -> Self {
         crate::extension_host::initialize()
             .expect("compiled-in extensions must initialize successfully");
-        // Eagerly load the WordNet/ConceptNet lexical expansion store at
-        // service creation, not on the first query. The store is a
-        // process-wide OnceLock; lazy init costs ~2s (decompress + parse
-        // 2.3MB gzipped JSON) on the first query's hot path.
-        crate::preload_lexical_store();
         let source_documents = store.source_documents();
         let has_expiring_documents = source_documents
             .iter()
@@ -1832,7 +1827,6 @@ impl MemoryService {
         )?;
         let mut composed = composed;
         composed.set_published_generation(provider_generation);
-        crate::preload_lexical_store();
         Ok(Self {
             store: composed,
             workspace_owner_lock: None,

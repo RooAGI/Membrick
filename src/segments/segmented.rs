@@ -12,6 +12,7 @@ use super::diagnostics::*;
 use super::model::*;
 use super::query::*;
 use super::routing::*;
+use super::routing_postings::CatalogPostings;
 
 pub struct SegmentedMemoryIndex {
     pub segments: Vec<MemoryIndexSegment>,
@@ -145,9 +146,11 @@ impl SegmentedMemoryIndex {
         let mut segments = Vec::new();
         let mut summaries = HashMap::new();
         let mut connection_profiles = HashMap::new();
+        let mut postings = CatalogPostings::default();
         for (namespace, index) in std::iter::once(("workspace", workspace))
             .chain(provider.map(|index| ("provider", index)))
         {
+            postings.add_store(namespace, &index.catalog.postings);
             for segment in &index.segments {
                 let old_id = segment.segment_id.as_str();
                 let next_id = format!("{namespace}:{old_id}");
@@ -167,8 +170,13 @@ impl SegmentedMemoryIndex {
             }
         }
         validate_segments(&segments)?;
-        let catalog =
-            SegmentCatalog::from_parts(&segments, summaries, connection_profiles, generation);
+        let catalog = SegmentCatalog::with_postings(
+            &segments,
+            summaries,
+            connection_profiles,
+            postings,
+            generation,
+        );
         let global_statistics = GlobalBm25Statistics::from_indexes_with_generation(
             segments.iter().map(|segment| segment.index.as_ref()),
             generation,

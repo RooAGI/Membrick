@@ -18,10 +18,12 @@ use std::sync::Arc;
 use super::diagnostics::*;
 use super::model::*;
 use super::routing::*;
+use super::routing_postings::{typed_evidence_keys, CatalogPostings, RoutingPostings};
 
 /// Version 2 stores one fingerprint per segment so a reopened store rebuilds
-/// only the segments whose documents changed.
-const SEGMENT_CATALOG_CACHE_VERSION: u32 = 2;
+/// only the segments whose documents changed. Version 3 stores each word's
+/// segments once.
+const SEGMENT_CATALOG_CACHE_VERSION: u32 = 3;
 pub(crate) const SEGMENT_CATALOG_CACHE_DIR: &str = "segment-catalog";
 const SEGMENT_CATALOG_CACHE_FILE: &str = "catalog.bin";
 
@@ -40,10 +42,7 @@ pub(crate) struct SegmentCatalog {
     pub(crate) ordered_segment_ids: Vec<String>,
     pub(crate) segment_positions: HashMap<String, usize>,
     pub(crate) summaries: HashMap<String, Arc<SegmentRoutingSummary>>,
-    term_segment_counts: HashMap<String, usize>,
-    pub(crate) term_to_segments: HashMap<String, Vec<String>>,
-    weighted_term_to_segments: HashMap<String, Vec<(String, f32)>>,
-    typed_evidence_to_segments: HashMap<String, Vec<String>>,
+    pub(super) postings: CatalogPostings,
     pub(crate) connection_profiles: HashMap<String, Arc<SegmentConnectionProfile>>,
 }
 
@@ -63,6 +62,88 @@ struct PersistedSegmentCatalog {
     version: u32,
     segment_fingerprints: HashMap<String, String>,
     catalog: SegmentCatalog,
+}
+
+/// What version 0.13.0 and earlier wrote. Its summaries take long to build
+/// again, so they are kept; the postings are built from them.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct PersistedSegmentCatalogV2 {
+    version: u32,
+    segment_fingerprints: HashMap<String, String>,
+    catalog: SegmentCatalogV2,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[allow(dead_code)]
+struct SegmentCatalogV2 {
+    generation: u64,
+    segment_count: usize,
+    ordered_segment_ids: Vec<String>,
+    segment_positions: HashMap<String, usize>,
+    summaries: HashMap<String, Arc<SegmentRoutingSummary>>,
+    term_segment_counts: HashMap<String, usize>,
+    term_to_segments: HashMap<String, Vec<String>>,
+    weighted_term_to_segments: HashMap<String, Vec<(String, f32)>>,
+    typed_evidence_to_segments: HashMap<String, Vec<String>>,
+    connection_profiles: HashMap<String, Arc<SegmentConnectionProfile>>,
+}
+
+impl From<PersistedSegmentCatalogV2> for PersistedSegmentCatalog {
+    fn from(old: PersistedSegmentCatalogV2) -> Self {
+        let SegmentCatalogV2 {
+            generation,
+            segment_count,
+            ordered_segment_ids,
+            segment_positions,
+            summaries,
+            connection_profiles,
+            ..
+        } = old.catalog;
+        let postings = RoutingPostings::from_parts(&summaries, &connection_profiles).into();
+        Self {
+            // Shows the caller that the file has to be written again.
+            version: old.version,
+            segment_fingerprints: old.segment_fingerprints,
+            catalog: SegmentCatalog {
+                generation,
+                segment_count,
+                ordered_segment_ids,
+                segment_positions,
+                summaries,
+                postings,
+                connection_profiles,
+            },
+        }
+    }
+}
+
+/// Write `catalog` the way version 2 did.
+#[cfg(test)]
+pub(crate) fn write_segment_catalog_cache_v2(
+    path: &Path,
+    segments: &[MemoryIndexSegment],
+    catalog: &SegmentCatalog,
+) {
+    let old = PersistedSegmentCatalogV2 {
+        version: 2,
+        segment_fingerprints: segment_catalog_fingerprints(segments),
+        catalog: SegmentCatalogV2 {
+            generation: catalog.generation,
+            segment_count: catalog.segment_count,
+            ordered_segment_ids: catalog.ordered_segment_ids.clone(),
+            segment_positions: catalog.segment_positions.clone(),
+            summaries: catalog.summaries.clone(),
+            term_segment_counts: HashMap::from([("term".to_string(), 1)]),
+            term_to_segments: HashMap::new(),
+            weighted_term_to_segments: HashMap::new(),
+            typed_evidence_to_segments: HashMap::new(),
+            connection_profiles: catalog.connection_profiles.clone(),
+        },
+    };
+    let bytes = oxicode::serde::encode_to_vec(&old, oxicode::config::standard()).unwrap();
+    write_segment_catalog_cache(path, &bytes).unwrap();
 }
 
 #[derive(Serialize)]
@@ -970,14 +1051,24 @@ impl SegmentCatalog {
 
     fn load_cache(path: &Path) -> Option<PersistedSegmentCatalog> {
         let bytes = fs::read(path).ok()?;
-        let (cached, _): (PersistedSegmentCatalog, _) =
-            oxicode::serde::decode_from_slice(&bytes, oxicode::config::standard()).ok()?;
+        let config = oxicode::config::standard();
+        let (version, _): (u32, _) = oxicode::serde::decode_from_slice(&bytes, config).ok()?;
+        let cached = if version == 2 {
+            let (cached, _): (PersistedSegmentCatalogV2, _) =
+                oxicode::serde::decode_from_slice(&bytes, config).ok()?;
+            cached.into()
+        } else {
+            let (cached, _): (PersistedSegmentCatalog, _) =
+                oxicode::serde::decode_from_slice(&bytes, config).ok()?;
+            cached
+        };
         let complete = cached.segment_fingerprints.len() == cached.catalog.summaries.len()
             && cached.segment_fingerprints.keys().all(|segment_id| {
                 cached.catalog.summaries.contains_key(segment_id)
                     && cached.catalog.connection_profiles.contains_key(segment_id)
             });
-        (cached.version == SEGMENT_CATALOG_CACHE_VERSION && complete).then_some(cached)
+        ((2..=SEGMENT_CATALOG_CACHE_VERSION).contains(&cached.version) && complete)
+            .then_some(cached)
     }
 
     /// Build the catalog, reusing the cached summary and connection profile of
@@ -1027,7 +1118,8 @@ impl SegmentCatalog {
                         changed_segment_ids.insert(segment_id.clone());
                     }
                 }
-                let changed = !changed_segment_ids.is_empty();
+                let changed = !changed_segment_ids.is_empty()
+                    || cached.version != SEGMENT_CATALOG_CACHE_VERSION;
                 let catalog = Self::from_parts_incremental(
                     &cached.catalog,
                     segments,
@@ -1159,48 +1251,31 @@ impl SegmentCatalog {
         changed_segment_ids: &HashSet<String>,
         generation: u64,
     ) -> Self {
-        let mut term_segment_counts = previous.term_segment_counts.clone();
-        let mut term_to_segments = previous.term_to_segments.clone();
-        let mut weighted_term_to_segments = previous.weighted_term_to_segments.clone();
-        let mut typed_evidence_to_segments = previous.typed_evidence_to_segments.clone();
-        for segment_id in changed_segment_ids {
-            apply_term_delta(
-                &mut term_segment_counts,
-                &mut term_to_segments,
-                &mut weighted_term_to_segments,
-                segment_id,
-                previous.summaries.get(segment_id).map(Arc::as_ref),
-                summaries.get(segment_id).map(Arc::as_ref),
-            );
-            apply_typed_evidence_delta(
-                &mut typed_evidence_to_segments,
-                segment_id,
-                previous
-                    .connection_profiles
-                    .get(segment_id)
-                    .map(Arc::as_ref),
-                connection_profiles.get(segment_id).map(Arc::as_ref),
-            );
-        }
-        let mut ordered_segment_ids = summaries.keys().cloned().collect::<Vec<_>>();
-        ordered_segment_ids.sort();
-        let segment_positions = segments
-            .iter()
-            .enumerate()
-            .map(|(position, segment)| (segment.segment_id.clone(), position))
-            .collect();
-        Self {
-            generation,
-            segment_count: segments.len(),
-            ordered_segment_ids,
-            segment_positions,
-            summaries,
-            term_segment_counts,
-            term_to_segments,
-            weighted_term_to_segments,
-            typed_evidence_to_segments,
-            connection_profiles,
-        }
+        let Some(postings) = previous.postings.single() else {
+            return Self::from_parts(segments, summaries, connection_profiles, generation);
+        };
+        let postings = if changed_segment_ids.is_empty() {
+            previous.postings.clone()
+        } else {
+            let mut postings = postings.clone();
+            for segment_id in changed_segment_ids {
+                postings.update_terms(
+                    segment_id,
+                    previous.summaries.get(segment_id).map(Arc::as_ref),
+                    summaries.get(segment_id).map(Arc::as_ref),
+                );
+                postings.update_typed_evidence(
+                    segment_id,
+                    previous
+                        .connection_profiles
+                        .get(segment_id)
+                        .map(Arc::as_ref),
+                    connection_profiles.get(segment_id).map(Arc::as_ref),
+                );
+            }
+            postings.into()
+        };
+        Self::with_postings(segments, summaries, connection_profiles, postings, generation)
     }
 
     pub(crate) fn from_parts(
@@ -1209,70 +1284,18 @@ impl SegmentCatalog {
         connection_profiles: HashMap<String, Arc<SegmentConnectionProfile>>,
         generation: u64,
     ) -> Self {
-        let mut term_segment_counts = HashMap::new();
-        let mut term_to_segments: HashMap<String, Vec<String>> = HashMap::new();
-        for (segment_id, summary) in &summaries {
-            let mut segment_terms = HashSet::new();
-            segment_terms.extend(summary.terms.keys().cloned());
-            segment_terms.extend(summary.entities.keys().cloned());
-            segment_terms.extend(summary.topics.keys().cloned());
-            segment_terms.extend(summary.local_memory.keys().cloned());
-            for term in segment_terms {
-                *term_segment_counts.entry(term.clone()).or_default() += 1;
-                term_to_segments
-                    .entry(term)
-                    .or_default()
-                    .push(segment_id.clone());
-            }
-        }
-        for segment_ids in term_to_segments.values_mut() {
-            segment_ids.sort();
-        }
-        let mut weighted_term_to_segments: HashMap<String, Vec<(String, f32)>> = HashMap::new();
-        for (segment_id, summary) in &summaries {
-            for term in summary
-                .terms
-                .keys()
-                .chain(summary.entities.keys())
-                .chain(summary.topics.keys())
-                .chain(summary.local_memory.keys())
-            {
-                let postings = weighted_term_to_segments.entry(term.clone()).or_default();
-                if postings.iter().any(|(existing, _)| existing == segment_id) {
-                    continue;
-                }
-                postings.push((segment_id.clone(), summary.local_term_weight(term)));
-            }
-        }
-        for postings in weighted_term_to_segments.values_mut() {
-            postings.sort_by(|left, right| {
-                right
-                    .1
-                    .total_cmp(&left.1)
-                    .then_with(|| left.0.cmp(&right.0))
-            });
-        }
-        let mut typed_evidence_to_segments: HashMap<String, Vec<String>> = HashMap::new();
-        for (segment_id, profile) in &connection_profiles {
-            for (prefix, terms) in [
-                ("person", &profile.people),
-                ("subject", &profile.subjects),
-                ("time", &profile.times),
-                ("action", &profile.actions),
-                ("object", &profile.objects),
-            ] {
-                for term in terms {
-                    typed_evidence_to_segments
-                        .entry(format!("{prefix}:{term}"))
-                        .or_default()
-                        .push(segment_id.clone());
-                }
-            }
-        }
-        for segment_ids in typed_evidence_to_segments.values_mut() {
-            segment_ids.sort();
-            segment_ids.dedup();
-        }
+        let postings = RoutingPostings::from_parts(&summaries, &connection_profiles).into();
+        Self::with_postings(segments, summaries, connection_profiles, postings, generation)
+    }
+
+    /// `postings` has to be what [`Self::from_parts`] would build.
+    pub(crate) fn with_postings(
+        segments: &[MemoryIndexSegment],
+        summaries: HashMap<String, Arc<SegmentRoutingSummary>>,
+        connection_profiles: HashMap<String, Arc<SegmentConnectionProfile>>,
+        postings: CatalogPostings,
+        generation: u64,
+    ) -> Self {
         let mut ordered_segment_ids = summaries.keys().cloned().collect::<Vec<_>>();
         ordered_segment_ids.sort();
         let segment_positions = segments
@@ -1286,10 +1309,7 @@ impl SegmentCatalog {
             ordered_segment_ids,
             segment_positions,
             summaries,
-            term_segment_counts,
-            term_to_segments,
-            weighted_term_to_segments,
-            typed_evidence_to_segments,
+            postings,
             connection_profiles,
         }
     }
@@ -1301,48 +1321,13 @@ impl SegmentCatalog {
             .unwrap_or_else(|| panic!("segment catalog missing summary for {segment_id}"))
     }
 
-    /// Canonical snapshot of the derived routing maps for differential
-    /// tests: sorted term counts, weighted postings in postings order with
-    /// weights as bits, and sorted typed-evidence postings.
+    /// The routing postings in a fixed order, to compare catalogs in tests.
     #[cfg(test)]
+    #[allow(clippy::type_complexity)]
     pub(crate) fn derived_maps_snapshot(
         &self,
-    ) -> (
-        Vec<(String, usize)>,
-        Vec<(String, Vec<(String, u32)>)>,
-        Vec<(String, Vec<String>)>,
-    ) {
-        let mut counts: Vec<(String, usize)> = self
-            .term_segment_counts
-            .iter()
-            .map(|(term, count)| (term.clone(), *count))
-            .collect();
-        counts.sort();
-        let mut weighted: Vec<(String, Vec<(String, u32)>)> = self
-            .weighted_term_to_segments
-            .iter()
-            .map(|(term, postings)| {
-                (
-                    term.clone(),
-                    postings
-                        .iter()
-                        .map(|(segment_id, weight)| (segment_id.clone(), weight.to_bits()))
-                        .collect(),
-                )
-            })
-            .collect();
-        weighted.sort();
-        let mut typed: Vec<(String, Vec<String>)> = self
-            .typed_evidence_to_segments
-            .iter()
-            .map(|(key, segment_ids)| {
-                let mut sorted = segment_ids.clone();
-                sorted.sort();
-                (key.clone(), sorted)
-            })
-            .collect();
-        typed.sort();
-        (counts, weighted, typed)
+    ) -> (Vec<(String, Vec<(String, u32)>)>, Vec<(String, Vec<String>)>) {
+        self.postings.snapshot()
     }
 
     pub(crate) fn bounded_candidate_segment_ids(
@@ -1351,11 +1336,12 @@ impl SegmentCatalog {
     ) -> Vec<String> {
         let mut scores = HashMap::<String, f32>::new();
         for term in query_terms {
-            let Some(postings) = self.weighted_term_to_segments.get(term) else {
-                continue;
-            };
-            for (segment_id, weight) in postings.iter().take(ROUTING_POSTINGS_PER_TERM) {
-                *scores.entry(segment_id.clone()).or_default() += *weight * self.idf(term);
+            let idf = self.idf(term);
+            for (segment_id, weight) in self
+                .postings
+                .heaviest_segments(term, ROUTING_POSTINGS_PER_TERM)
+            {
+                *scores.entry(segment_id).or_default() += weight * idf;
             }
         }
         let mut candidates = scores.into_iter().collect::<Vec<_>>();
@@ -1376,32 +1362,17 @@ impl SegmentCatalog {
         &self,
         profile: &SegmentConnectionProfile,
     ) -> HashSet<String> {
-        let mut candidates = HashSet::new();
-        for (prefix, terms) in [
-            ("person", &profile.people),
-            ("subject", &profile.subjects),
-            ("time", &profile.times),
-            ("action", &profile.actions),
-            ("object", &profile.objects),
-        ] {
-            for term in terms {
-                if let Some(segment_ids) = self
-                    .typed_evidence_to_segments
-                    .get(&format!("{prefix}:{term}"))
-                {
-                    candidates.extend(segment_ids.iter().take(ROUTING_POSTINGS_PER_TERM).cloned());
-                }
-            }
-        }
-        candidates
+        typed_evidence_keys(profile)
+            .iter()
+            .flat_map(|key| {
+                self.postings
+                    .segments_with_evidence(key, ROUTING_POSTINGS_PER_TERM)
+            })
+            .collect()
     }
 
     pub(crate) fn is_unique_to_segment(&self, term: &str, segment_id: &str) -> bool {
-        self.term_segment_counts.get(term).copied() == Some(1)
-            && self
-                .term_to_segments
-                .get(term)
-                .is_some_and(|segments| segments.first().is_some_and(|id| id == segment_id))
+        self.postings.is_only_segment(term, segment_id)
     }
 
     pub(crate) fn idf(&self, term: &str) -> f32 {
@@ -1409,162 +1380,8 @@ impl SegmentCatalog {
         if segment_count <= 0.0 {
             return LOCAL_IDF_FLOOR;
         }
-        let containing_segments = self
-            .term_segment_counts
-            .get(term)
-            .copied()
-            .unwrap_or_default() as f32;
+        let containing_segments = self.postings.segment_count(term) as f32;
         ((segment_count + 1.0) / (containing_segments + 1.0)).ln() + LOCAL_IDF_FLOOR
-    }
-}
-
-/// Term -> routing weight for one segment summary: the union of the four
-/// evidence maps, weighted exactly as [`SegmentRoutingSummary::local_term_weight`].
-fn summary_term_weights(summary: &SegmentRoutingSummary) -> HashMap<&str, f32> {
-    let mut weights = HashMap::new();
-    for term in summary
-        .terms
-        .keys()
-        .chain(summary.entities.keys())
-        .chain(summary.topics.keys())
-        .chain(summary.local_memory.keys())
-    {
-        weights
-            .entry(term.as_str())
-            .or_insert_with(|| summary.local_term_weight(term));
-    }
-    weights
-}
-
-/// The exact postings comparator used by [`SegmentCatalog::from_parts`].
-fn sort_weighted_postings(postings: &mut Vec<(String, f32)>) {
-    postings.sort_by(|left, right| {
-        right
-            .1
-            .total_cmp(&left.1)
-            .then_with(|| left.0.cmp(&right.0))
-    });
-}
-
-/// Update the term-level routing maps for one segment whose summary changed
-/// from `old` to `new` (either may be absent for removed/added segments).
-/// Only terms in the union of the two summaries are touched; every touched
-/// postings list ends up exactly as [`SegmentCatalog::from_parts`] would
-/// build it.
-fn apply_term_delta(
-    term_segment_counts: &mut HashMap<String, usize>,
-    term_to_segments: &mut HashMap<String, Vec<String>>,
-    weighted_term_to_segments: &mut HashMap<String, Vec<(String, f32)>>,
-    segment_id: &str,
-    old: Option<&SegmentRoutingSummary>,
-    new: Option<&SegmentRoutingSummary>,
-) {
-    let old_weights = old.map(summary_term_weights).unwrap_or_default();
-    let new_weights = new.map(summary_term_weights).unwrap_or_default();
-    let mut terms: HashSet<&str> = old_weights.keys().copied().collect();
-    terms.extend(new_weights.keys().copied());
-    for term in terms {
-        match (old_weights.get(term), new_weights.get(term)) {
-            (None, None) => unreachable!("term came from one of the weight maps"),
-            (Some(_), None) => {
-                if let Some(segment_ids) = term_to_segments.get_mut(term) {
-                    let pos = segment_ids
-                        .binary_search_by(|id| id.as_str().cmp(segment_id))
-                        .expect("removed segment must be listed for its term");
-                    segment_ids.remove(pos);
-                    if segment_ids.is_empty() {
-                        term_to_segments.remove(term);
-                    }
-                }
-                if let Some(count) = term_segment_counts.get_mut(term) {
-                    *count -= 1;
-                    if *count == 0 {
-                        term_segment_counts.remove(term);
-                    }
-                } else {
-                    unreachable!("removed segment must have been counted for its term");
-                }
-                if let Some(postings) = weighted_term_to_segments.get_mut(term) {
-                    let pos = postings
-                        .iter()
-                        .position(|(id, _)| id == segment_id)
-                        .expect("removed segment must have a weighted posting for its term");
-                    postings.remove(pos);
-                    if postings.is_empty() {
-                        weighted_term_to_segments.remove(term);
-                    }
-                }
-            }
-            (None, Some(&weight)) => {
-                let segment_ids = term_to_segments.entry(term.to_string()).or_default();
-                if let Err(pos) = segment_ids.binary_search_by(|id| id.as_str().cmp(segment_id)) {
-                    segment_ids.insert(pos, segment_id.to_string());
-                } else {
-                    unreachable!("added segment must not already be listed for its term");
-                }
-                *term_segment_counts.entry(term.to_string()).or_default() += 1;
-                let postings = weighted_term_to_segments
-                    .entry(term.to_string())
-                    .or_default();
-                postings.push((segment_id.to_string(), weight));
-                sort_weighted_postings(postings);
-            }
-            (Some(&old_weight), Some(&new_weight)) => {
-                if old_weight.to_bits() != new_weight.to_bits() {
-                    let postings = weighted_term_to_segments
-                        .get_mut(term)
-                        .expect("kept term must have weighted postings");
-                    let entry = postings
-                        .iter_mut()
-                        .find(|(id, _)| id == segment_id)
-                        .expect("kept segment must have a weighted posting for its term");
-                    entry.1 = new_weight;
-                    sort_weighted_postings(postings);
-                }
-            }
-        }
-    }
-}
-
-/// Typed evidence keys (`"prefix:term"`) for one connection profile.
-fn typed_evidence_keys(profile: &SegmentConnectionProfile) -> HashSet<String> {
-    [
-        ("person", &profile.people),
-        ("subject", &profile.subjects),
-        ("time", &profile.times),
-        ("action", &profile.actions),
-        ("object", &profile.objects),
-    ]
-    .iter()
-    .flat_map(|(prefix, terms)| terms.iter().map(move |term| format!("{prefix}:{term}")))
-    .collect()
-}
-
-/// Update the typed-evidence routing map for one segment whose connection
-/// profile changed. Postings stay sorted and deduplicated, as in
-/// [`SegmentCatalog::from_parts`].
-fn apply_typed_evidence_delta(
-    typed_evidence_to_segments: &mut HashMap<String, Vec<String>>,
-    segment_id: &str,
-    old: Option<&SegmentConnectionProfile>,
-    new: Option<&SegmentConnectionProfile>,
-) {
-    let old_keys = old.map(typed_evidence_keys).unwrap_or_default();
-    let new_keys = new.map(typed_evidence_keys).unwrap_or_default();
-    for key in old_keys.symmetric_difference(&new_keys) {
-        if new_keys.contains(key) {
-            let segment_ids = typed_evidence_to_segments.entry(key.clone()).or_default();
-            if let Err(pos) = segment_ids.binary_search_by(|id| id.as_str().cmp(segment_id)) {
-                segment_ids.insert(pos, segment_id.to_string());
-            }
-        } else if let Some(segment_ids) = typed_evidence_to_segments.get_mut(key) {
-            if let Ok(pos) = segment_ids.binary_search_by(|id| id.as_str().cmp(segment_id)) {
-                segment_ids.remove(pos);
-            }
-            if segment_ids.is_empty() {
-                typed_evidence_to_segments.remove(key);
-            }
-        }
     }
 }
 

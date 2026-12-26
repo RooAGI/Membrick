@@ -409,17 +409,25 @@ fn retire_replaced_lexical_dirs(
     retire_replaced_segment_lexical_dirs(segments(previous), segments(next));
 }
 
-fn merge_composed_map<T>(
-    target: &mut HashMap<String, T>,
-    additions: HashMap<String, T>,
+/// Both maps in one. When one of them is empty the other is shared, not copied.
+fn merge_composed_map<T: Clone>(
+    target: Arc<HashMap<String, T>>,
+    additions: Arc<HashMap<String, T>>,
     label: &str,
-) -> Result<()> {
-    for (id, value) in additions {
-        if target.insert(id.clone(), value).is_some() {
+) -> Result<Arc<HashMap<String, T>>> {
+    if additions.is_empty() {
+        return Ok(target);
+    }
+    if target.is_empty() {
+        return Ok(additions);
+    }
+    let mut merged = Arc::unwrap_or_clone(target);
+    for (id, value) in Arc::unwrap_or_clone(additions) {
+        if merged.insert(id.clone(), value).is_some() {
             anyhow::bail!("cannot compose stores with duplicate {label} id: {id}");
         }
     }
-    Ok(())
+    Ok(Arc::new(merged))
 }
 
 impl IndexStore {
@@ -831,9 +839,9 @@ impl IndexStore {
             dirty: workspace_dirty,
             ..
         } = workspace;
-        let mut source_docs = Arc::unwrap_or_clone(source_docs);
-        let mut records = Arc::unwrap_or_clone(records);
-        let mut chunk_lifecycle = Arc::unwrap_or_clone(chunk_lifecycle);
+        let mut source_docs = source_docs;
+        let mut records = records;
+        let mut chunk_lifecycle = chunk_lifecycle;
         // Each side already holds relations for its own documents. Start from
         // the larger side and add the other side's documents incrementally,
         // instead of rebuilding relations for the whole union.
@@ -867,21 +875,10 @@ impl IndexStore {
             if !base_dirty && base_options == options.supersession {
                 reusable_relations = Some((base_relations, added_ids));
             }
-            merge_composed_map(
-                &mut source_docs,
-                Arc::unwrap_or_clone(provider_docs),
-                "source document",
-            )?;
-            merge_composed_map(
-                &mut records,
-                Arc::unwrap_or_clone(provider_records),
-                "record",
-            )?;
-            merge_composed_map(
-                &mut chunk_lifecycle,
-                Arc::unwrap_or_clone(provider_lifecycle),
-                "chunk lifecycle",
-            )?;
+            source_docs = merge_composed_map(source_docs, provider_docs, "source document")?;
+            records = merge_composed_map(records, provider_records, "record")?;
+            chunk_lifecycle =
+                merge_composed_map(chunk_lifecycle, provider_lifecycle, "chunk lifecycle")?;
         }
 
         let mut semantic_docs = HashMap::new();
@@ -900,6 +897,9 @@ impl IndexStore {
             }
         }
         let semantic_relations = match reusable_relations {
+            Some((relations, added_ids)) if added_ids.is_empty() && !source_docs.is_empty() => {
+                relations
+            }
             Some((relations, added_ids)) => {
                 let mut relations = Arc::unwrap_or_clone(relations);
                 let added = added_ids
@@ -912,12 +912,12 @@ impl IndexStore {
                     &[],
                     options.supersession,
                 )?;
-                relations
+                Arc::new(relations)
             }
-            None => SemanticRelationStore::try_from_documents(
+            None => Arc::new(SemanticRelationStore::try_from_documents(
                 source_docs.values().map(AsRef::as_ref),
                 options.supersession,
-            )?,
+            )?),
         };
 
         Ok(Self {
@@ -931,14 +931,14 @@ impl IndexStore {
                 semantic_dir: None,
                 metadata_path: None,
             },
-            source_docs: Arc::new(source_docs),
-            records: Arc::new(records),
+            source_docs,
+            records,
             semantic_docs,
             semantic_aggregate,
-            chunk_lifecycle: Arc::new(chunk_lifecycle),
+            chunk_lifecycle,
             chunk_latest_by_lineage,
             temporal_facts: Arc::default(),
-            semantic_relations: Arc::new(semantic_relations),
+            semantic_relations,
             dirty_docs: HashSet::new(),
             pending_snapshot_changes: HashSet::new(),
             tombstones: HashSet::new(),
