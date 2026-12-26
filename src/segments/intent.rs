@@ -1315,12 +1315,12 @@ mod tests {
 
     fn entity(text: &str, label: &str) -> Tier1Entity {
         Tier1Entity {
-            text: text.to_string(),
-            label: label.to_string(),
+            text: text.into(),
+            label: label.into(),
             start: 0,
             end: text.len(),
             score: Some(1.0),
-            source: "test".to_string(),
+            source: "test".into(),
         }
     }
 
