@@ -89,7 +89,6 @@ Alpha Beta
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "file IDs use backslashes on Windows")]
     fn lint_reports_orphans_and_missing_links() {
         let root = setup_fixture();
         let graph = Graph::build(
@@ -121,7 +120,6 @@ Alpha Beta
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "file IDs use backslashes on Windows")]
     fn ignore_related_section_for_crossrefs() {
         let root = setup_fixture();
         let graph = Graph::build(
@@ -145,7 +143,6 @@ Alpha Beta
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "file IDs use backslashes on Windows")]
     fn allowlist_limits_crossrefs() {
         let root = setup_fixture();
         let graph = Graph::build(

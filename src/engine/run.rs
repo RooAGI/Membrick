@@ -10,7 +10,7 @@ use super::{
 };
 use crate::aggregation::build_aggregate_output;
 use crate::cli::{GraphExportFormat, GraphLevel, IndexInspectView};
-use crate::config::{load_config, normalize_list};
+use crate::config::load_config;
 use crate::graph::Graph;
 #[cfg(feature = "agy")]
 use crate::integrations::agy::hooks::{run_hook as run_agy_hook, AgyHookKind};
@@ -943,23 +943,14 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             args.max_total_bytes,
         );
         let lexical_dir = query_cache_lexical_dir(&cache_settings);
-        let mut graph = Graph::build(
+        let graph = Graph::build(
             &args.path,
             args.max_bytes,
             args.max_files,
             args.max_depth,
             args.max_total_bytes,
         )?;
-        if !cfg.ignore_paths.is_empty() {
-            let ignore = normalize_list(&cfg.ignore_paths);
-            graph.pages.retain(|p| {
-                let rel = p.rel_path.to_lowercase();
-                !ignore.iter().any(|pat| rel.contains(pat))
-            });
-            let retained: HashSet<String> =
-                graph.pages.iter().map(|p| p.rel_path.clone()).collect();
-            graph.tier0_records.retain(|r| retained.contains(&r.source));
-        }
+        let graph = crate::adapters::apply_ignore_paths(graph, &cfg.ignore_paths);
         let index = if let Some(cached) =
             load_cached_query_index(&cache_settings, &corpus_fingerprint)
         {
@@ -1069,22 +1060,14 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
         return Ok(());
     }
 
-    let mut graph = Graph::build(
+    let graph = Graph::build(
         &args.path,
         args.max_bytes,
         args.max_files,
         args.max_depth,
         args.max_total_bytes,
     )?;
-    if !cfg.ignore_paths.is_empty() {
-        let ignore = normalize_list(&cfg.ignore_paths);
-        graph.pages.retain(|p| {
-            let rel = p.rel_path.to_lowercase();
-            !ignore.iter().any(|pat| rel.contains(pat))
-        });
-        let retained: HashSet<String> = graph.pages.iter().map(|p| p.rel_path.clone()).collect();
-        graph.tier0_records.retain(|r| retained.contains(&r.source));
-    }
+    let graph = crate::adapters::apply_ignore_paths(graph, &cfg.ignore_paths);
     if args.show_tier0 {
         println!("{}", serde_json::to_string_pretty(&graph.tier0_records)?);
         return Ok(());

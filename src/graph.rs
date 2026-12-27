@@ -139,11 +139,20 @@ pub(crate) fn concept_from_link_target(target: &str) -> Option<String> {
     Some(normalize_concept(stem))
 }
 
+/// The path of a file below `root`, which is also its document ID. It uses `/`
+/// on every platform.
 pub(crate) fn rel_path(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
+    forward_slashes(&path.strip_prefix(root).unwrap_or(path).to_string_lossy())
+}
+
+/// Write a path or a part of one with `/`. Only Windows has another separator:
+/// elsewhere a backslash is an ordinary character in a file name.
+pub(crate) fn forward_slashes(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    }
 }
 
 fn chunk_page_sections(content: &str, rel_path: &str) -> Vec<ChunkNode> {

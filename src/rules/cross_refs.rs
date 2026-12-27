@@ -68,7 +68,10 @@ pub fn check_cross_refs(graph: &Graph, report: &mut Report, cfg: &Config) {
     }
     let allowlist = normalize_list(&cfg.allowlist_concepts);
     let ignore_sections = normalize_list(&cfg.ignore_crossref_sections);
-    let scope_prefix = cfg.scope_prefix.as_ref().map(|s| s.to_lowercase());
+    let scope_prefix = cfg
+        .scope_prefix
+        .as_ref()
+        .map(|s| crate::graph::forward_slashes(s).to_lowercase());
 
     let mut concept_raw: HashMap<String, String> = HashMap::new();
     for page in &graph.pages {

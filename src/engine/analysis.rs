@@ -52,7 +52,7 @@ pub(crate) fn build_matcher(
         }
         if let Some(prefix) = cfg.scope_prefix.as_ref() {
             let rel = page.rel_path.to_lowercase();
-            if !rel.starts_with(&prefix.to_lowercase()) {
+            if !rel.starts_with(&crate::graph::forward_slashes(prefix).to_lowercase()) {
                 continue;
             }
         }
