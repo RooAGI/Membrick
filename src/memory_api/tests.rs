@@ -330,7 +330,6 @@ fn opening_persistent_memory_removes_legacy_session_observations() {
     feature = "roo-runtime"
 ))]
 #[test]
-#[cfg_attr(windows, ignore = "open_regular_file reads no session files on Windows")]
 fn hook_session_pointer_is_written_through_memory_service() {
     let root = canonical_temp_dir("hook-session-service");
     let _ = std::fs::remove_dir_all(&root);
@@ -2451,7 +2450,6 @@ fn hook_query_uses_shared_search_and_contributes_follow_up_state() {
     feature = "roo-runtime"
 ))]
 #[test]
-#[cfg_attr(windows, ignore = "open_regular_file reads no session files on Windows")]
 fn at_path_persists_conversation_state_across_instances() {
     let dir = canonical_temp_dir("conv-state");
     std::fs::create_dir_all(&dir).unwrap();
@@ -2504,7 +2502,6 @@ fn at_path_persists_conversation_state_across_instances() {
     feature = "roo-runtime"
 ))]
 #[test]
-#[cfg_attr(windows, ignore = "open_regular_file reads no session files on Windows")]
 fn compose_segmented_preserves_provider_conversation_state() {
     // Regression: compose_segmented() must not replace the disk-backed
     // conversation-state store with a memory-only one. Hooks write the

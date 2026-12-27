@@ -63,3 +63,4 @@ jobs:
         run: >-
           cargo test --lib --features agent-integrations --
           index:: segments:: pipeline:: memory_api:: mapped_file:: memory_search_history::
+          conversation_state:: integrations::session_recording::
