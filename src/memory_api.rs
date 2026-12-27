@@ -100,7 +100,16 @@ fn redact_memory_document(document: &mut SourceDocument) {
     }
 }
 
+/// Whether a scanned file is the one already stored. The store adds a few
+/// filters of its own, which a fresh scan never has.
 fn workspace_documents_equal(left: &SourceDocument, right: &SourceDocument) -> bool {
+    let scanned_filters = |document: &SourceDocument| {
+        let mut filters = document.filters.clone();
+        for added in crate::pipeline::STORE_ADDED_FILTERS {
+            filters.remove(added);
+        }
+        filters
+    };
     left.doc_id == right.doc_id
         && left.source == right.source
         && left.content == right.content
@@ -111,7 +120,7 @@ fn workspace_documents_equal(left: &SourceDocument, right: &SourceDocument) -> b
         && left.timestamp == right.timestamp
         && left.doc_length == right.doc_length
         && left.author_agent == right.author_agent
-        && left.filters == right.filters
+        && scanned_filters(left) == scanned_filters(right)
         && left.key_phrase_extraction_hash == right.key_phrase_extraction_hash
         && left.key_phrases.len() == right.key_phrases.len()
         && left
@@ -2023,6 +2032,16 @@ impl MemoryService {
     /// observes project changes. Provider memories and non-file documents are
     /// left in their own stores and are never removed by this operation.
     pub(crate) fn replace_workspace_documents(
+        &mut self,
+        target: MemoryStore,
+        mut documents: Vec<crate::SourceDocument>,
+    ) -> anyhow::Result<bool> {
+        self.preserve_project_file_enrichment(target, &mut documents);
+        self.memory_store_mut(target)
+            .replace_project_files(documents)
+    }
+
+    fn replace_project_files(
         &mut self,
         documents: Vec<crate::SourceDocument>,
     ) -> anyhow::Result<bool> {

@@ -52,6 +52,13 @@ pub(crate) const RECORDED_AT_FILTER: &str = "membrick_recorded_at";
 /// When a `supersedes_id` link was added to an already stored document.
 pub(crate) const SUPERSEDES_RECORDED_AT_FILTER: &str = "membrick_supersedes_recorded_at";
 const SUPERSEDES_FILTER: &str = "supersedes_id";
+/// Filters that `upsert` fills in or carries over for unchanged content.
+pub(crate) const STORE_ADDED_FILTERS: [&str; 4] = [
+    RECORDED_AT_FILTER,
+    SUPERSEDES_RECORDED_AT_FILTER,
+    REVIEW_FILTER,
+    REVIEWED_AT_FILTER,
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkLifecycleMeta {

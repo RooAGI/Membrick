@@ -4139,6 +4139,142 @@ fn session_context_enrichment_survives_later_hook_capture() {
     );
 }
 
+/// A project file as the workspace scan hands it over.
+fn project_file(path: &str, content: &str) -> SourceDocument {
+    let mut document = direct_doc(path, content);
+    document.source = path.to_string();
+    document.headings = vec!["Usage".into(), "About".into()];
+    document.timestamp = Some("2026-12-01T00:00:00Z".into());
+    document
+        .filters
+        .insert("timestamp_kind".into(), "source_modified".into());
+    document
+}
+
+/// Add a note to `target` that cites `evidence`, like `enrich_doc` does.
+fn note_on_file(service: &mut MemoryService, target: &str, evidence: &str, phrase: &str) {
+    let current = |id: &str| {
+        let store = service.memory_store(MemoryStore::Workspace);
+        store
+            .source_document_by_id(id)
+            .or_else(|| service.source_document_by_id(id))
+            .unwrap()
+            .clone()
+    };
+    let mut proposal = enrichment(&current(target), phrase);
+    proposal.evidence = vec![crate::source::SourceDocumentEvidence {
+        doc_id: evidence.to_string(),
+        expected_source_hash: crate::source::source_document_hash(&current(evidence)).unwrap(),
+    }];
+    service
+        .enrich_source_documents_for_operation(vec![proposal], Some(phrase))
+        .unwrap();
+}
+
+fn file_has_note(service: &MemoryService, path: &str, phrase: &str) -> bool {
+    service
+        .memory_store(MemoryStore::Workspace)
+        .source_document_by_id(path)
+        .unwrap()
+        .key_phrases
+        .iter()
+        .any(|current| current.text == phrase)
+}
+
+#[test]
+fn file_notes_survive_a_rescan_while_their_evidence_is_current() {
+    let guide = project_file("docs/guide.md", "Requests are retried three times.");
+    let limits = project_file("docs/limits.md", "The limit is three.");
+    let old = project_file("docs/old.md", "The limit was two.");
+    let mut service = MemoryService::retain_workspace_store(
+        MemoryService::in_memory(PipelineOptions::default()),
+        MemoryService::in_memory(PipelineOptions::default()),
+    );
+    service.upsert(direct_doc("decision", "We call it the retry ceiling."));
+    let files = vec![guide.clone(), limits.clone(), old.clone()];
+    let rescan = |service: &mut MemoryService, files: &[SourceDocument]| {
+        service
+            .replace_workspace_documents(MemoryStore::Workspace, files.to_vec())
+            .unwrap()
+    };
+    assert!(rescan(&mut service, &files));
+    note_on_file(&mut service, "docs/guide.md", "decision", "retry ceiling");
+    note_on_file(&mut service, "docs/guide.md", "docs/limits.md", "attempt cap");
+    note_on_file(&mut service, "docs/guide.md", "docs/old.md", "former cap");
+
+    // Nothing changed on disk, so there is nothing to write either.
+    assert!(!rescan(&mut service, &files));
+    for phrase in ["retry ceiling", "attempt cap", "former cap"] {
+        assert!(file_has_note(&service, "docs/guide.md", phrase), "{phrase}");
+    }
+
+    // The file itself changes, and what the notes cite does not.
+    let edited = project_file("docs/guide.md", "Requests are retried. See the limits.");
+    assert!(rescan(&mut service, &[edited.clone(), limits, old]));
+    let stored = service
+        .memory_store(MemoryStore::Workspace)
+        .source_document_by_id("docs/guide.md")
+        .unwrap();
+    assert_eq!(stored.content, edited.content);
+    assert!(file_has_note(&service, "docs/guide.md", "attempt cap"));
+
+    // One cited file changes and the other is deleted.
+    let limits = project_file("docs/limits.md", "There is no limit.");
+    assert!(rescan(&mut service, &[edited, limits]));
+    assert!(file_has_note(&service, "docs/guide.md", "retry ceiling"));
+    assert!(!file_has_note(&service, "docs/guide.md", "attempt cap"));
+    assert!(!file_has_note(&service, "docs/guide.md", "former cap"));
+}
+
+#[test]
+fn a_file_that_names_what_it_replaces_overrules_a_note() {
+    let mut service = MemoryService::retain_workspace_store(
+        MemoryService::in_memory(PipelineOptions::default()),
+        MemoryService::in_memory(PipelineOptions::default()),
+    );
+    let mut new = project_file("docs/new.md", "Use the new flow.");
+    let old = project_file("docs/old.md", "Use the old flow.");
+    let older = project_file("docs/older.md", "Use the first flow.");
+    let files = vec![new.clone(), old.clone(), older.clone()];
+    service
+        .replace_workspace_documents(MemoryStore::Workspace, files.clone())
+        .unwrap();
+    let stored = |service: &MemoryService, id: &str| {
+        service
+            .memory_store(MemoryStore::Workspace)
+            .source_document_by_id(id)
+            .unwrap()
+            .clone()
+    };
+    let mut proposal = enrichment(&stored(&service, "docs/new.md"), "new flow");
+    proposal.supersedes_document_id = Some("docs/old.md".into());
+    proposal.evidence = vec![crate::source::SourceDocumentEvidence {
+        doc_id: "docs/old.md".into(),
+        expected_source_hash: crate::source::source_document_hash(&stored(
+            &service,
+            "docs/old.md",
+        ))
+        .unwrap(),
+    }];
+    service
+        .enrich_source_documents_for_operation(vec![proposal], Some("replaces"))
+        .unwrap();
+    let replaced = |service: &MemoryService| {
+        stored(service, "docs/new.md").filters.get("supersedes_id").cloned()
+    };
+    service
+        .replace_workspace_documents(MemoryStore::Workspace, files)
+        .unwrap();
+    assert_eq!(replaced(&service).as_deref(), Some("docs/old.md"));
+
+    new.filters
+        .insert("supersedes_id".into(), "docs/older.md".into());
+    service
+        .replace_workspace_documents(MemoryStore::Workspace, vec![new, old, older])
+        .unwrap();
+    assert_eq!(replaced(&service).as_deref(), Some("docs/older.md"));
+}
+
 #[test]
 fn enrichment_batch_validates_before_staging_any_document() {
     let mut service = MemoryService::in_memory(PipelineOptions::default());

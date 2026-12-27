@@ -423,8 +423,8 @@ fn run_writer(
                                 pending + documents.len() <= MAX_PENDING_DOCUMENTS,
                                 PendingWriteLimit
                             );
-                            let store = owner.memory_store_mut(target);
-                            if store.replace_workspace_documents(documents)? {
+                            if owner.replace_workspace_documents(target, documents)? {
+                                let store = owner.memory_store(target);
                                 schedules[slot]
                                     .first_pending
                                     .get_or_insert_with(Instant::now);

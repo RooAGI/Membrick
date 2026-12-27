@@ -301,31 +301,7 @@ impl MemoryService {
                     );
                 }
             }
-            replacement
-                .headings
-                .sort_by_key(|heading| heading.to_ascii_lowercase());
-            replacement
-                .headings
-                .dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-            replacement.links.sort();
-            replacement.links.dedup();
-            replacement.doc_length = replacement.content.len();
-            replacement.key_phrases.sort_by(|left, right| {
-                let left_origin = serde_json::to_string(&left.origin).unwrap_or_default();
-                let right_origin = serde_json::to_string(&right.origin).unwrap_or_default();
-                left_origin
-                    .cmp(&right_origin)
-                    .then_with(|| {
-                        left.kind
-                            .to_ascii_lowercase()
-                            .cmp(&right.kind.to_ascii_lowercase())
-                    })
-                    .then_with(|| {
-                        left.text
-                            .to_ascii_lowercase()
-                            .cmp(&right.text.to_ascii_lowercase())
-                    })
-            });
+            sort_enriched_fields(&mut replacement);
             replacements.push((replacement, workspace_owned));
         }
 
@@ -407,6 +383,57 @@ impl MemoryService {
         &self,
         target: MemoryStore,
         documents: &mut [SourceDocument],
+    ) {
+        self.preserve_enrichment(target, documents, false);
+    }
+
+    /// Keep the notes on project files when a scan replaces them all.
+    /// `documents` are all the files there are now, so a note that cites a
+    /// file missing from them is dropped.
+    pub(crate) fn preserve_project_file_enrichment(
+        &self,
+        target: MemoryStore,
+        documents: &mut [SourceDocument],
+    ) {
+        let noted = self
+            .memory_store(target)
+            .source_documents()
+            .into_iter()
+            .filter(|document| has_enrichment_contribution(document))
+            .map(|document| document.doc_id.as_str())
+            .collect::<HashSet<_>>();
+        if noted.is_empty() {
+            return;
+        }
+        // What a file says about itself wins over a note about it.
+        let declared = documents
+            .iter()
+            .filter(|document| noted.contains(document.doc_id.as_str()))
+            .filter_map(|document| {
+                let replaced = document.filters.get("supersedes_id")?;
+                Some((document.doc_id.clone(), replaced.clone()))
+            })
+            .collect::<HashMap<_, _>>();
+        self.preserve_enrichment(target, documents, true);
+        for document in documents {
+            if let Some(replaced) = declared.get(&document.doc_id) {
+                document
+                    .filters
+                    .insert("supersedes_id".to_string(), replaced.clone());
+            }
+            if has_enrichment_contribution(document) {
+                // The order a stored note leaves behind, so that an unchanged
+                // file compares equal and is not written again.
+                sort_enriched_fields(document);
+            }
+        }
+    }
+
+    fn preserve_enrichment(
+        &self,
+        target: MemoryStore,
+        documents: &mut [SourceDocument],
+        replaces_all_files: bool,
     ) {
         let existing_store = self.memory_store(target);
         let incoming_fingerprints = documents
@@ -520,17 +547,17 @@ impl MemoryService {
                         .get(&evidence.doc_id)
                         .cloned()
                         .or_else(|| {
-                            self.store
-                                .source_document_by_id(&evidence.doc_id)
-                                .map(source_content_fingerprint)
-                        })
-                        .or_else(|| {
-                            self.workspace_store
-                                .as_deref()
-                                .and_then(|store| {
-                                    store.store.source_document_by_id(&evidence.doc_id)
+                            [Some(self), self.workspace_store.as_deref()]
+                                .into_iter()
+                                .flatten()
+                                .find_map(|store| {
+                                    let document =
+                                        store.store.source_document_by_id(&evidence.doc_id)?;
+                                    let deleted = replaces_all_files
+                                        && std::ptr::eq(store, existing_store)
+                                        && is_workspace_source_document(document);
+                                    (!deleted).then(|| source_content_fingerprint(document))
                                 })
-                                .map(source_content_fingerprint)
                         });
                     actual.as_deref() == Some(evidence.expected_source_hash.as_str())
                 });
@@ -806,6 +833,42 @@ fn enrichment_contribution_filter(operation_id: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     format!("{ENRICHMENT_CONTRIBUTION_PREFIX}{suffix}")
+}
+
+fn has_enrichment_contribution(document: &SourceDocument) -> bool {
+    document
+        .filters
+        .keys()
+        .any(|key| key.starts_with(ENRICHMENT_CONTRIBUTION_PREFIX))
+}
+
+/// Put the fields that enrichment adds to in one fixed order.
+fn sort_enriched_fields(document: &mut SourceDocument) {
+    document
+        .headings
+        .sort_by_key(|heading| heading.to_ascii_lowercase());
+    document
+        .headings
+        .dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    document.links.sort();
+    document.links.dedup();
+    document.doc_length = document.content.len();
+    document.key_phrases.sort_by(|left, right| {
+        let left_origin = serde_json::to_string(&left.origin).unwrap_or_default();
+        let right_origin = serde_json::to_string(&right.origin).unwrap_or_default();
+        left_origin
+            .cmp(&right_origin)
+            .then_with(|| {
+                left.kind
+                    .to_ascii_lowercase()
+                    .cmp(&right.kind.to_ascii_lowercase())
+            })
+            .then_with(|| {
+                left.text
+                    .to_ascii_lowercase()
+                    .cmp(&right.text.to_ascii_lowercase())
+            })
+    });
 }
 
 fn source_content_fingerprint(document: &SourceDocument) -> String {

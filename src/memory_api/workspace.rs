@@ -1,5 +1,5 @@
 use crate::integrations::session_recording::{provider_state_dir, RecordingProvider};
-use crate::memory_api::MemoryService;
+use crate::memory_api::{MemoryService, MemoryStore};
 pub use crate::pipeline::WorkspaceWatcher;
 use crate::pipeline::{MemoryIndexLayout, PipelineOptions};
 use crate::segments::SegmentRoutingStrategy;
@@ -7,6 +7,7 @@ use crate::source::SourceDocument;
 use anyhow::Result;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 use std::thread;
@@ -275,18 +276,7 @@ pub(super) fn open_persistent_store(
         MemoryService::at_path_without_owner_lock(&index_root, segmented_store_options())?;
     let state = workspace_state(root, ignore_paths)?;
     if store.is_empty() || !index_is_current(&index_root, &state) {
-        for doc_id in store
-            .source_documents()
-            .into_iter()
-            .map(|document| document.doc_id.clone())
-            .collect::<Vec<_>>()
-        {
-            store.remove(&doc_id);
-        }
-        for document in source_documents()? {
-            store.upsert(document);
-        }
-        store.refresh_index()?;
+        rebuild_file_index(&mut store, MemoryStore::Captured, source_documents()?)?;
         write_index_state(&index_root, &state)?;
     }
     if sync_memory_documents(&root.join(".membrick").join(memory_name), &mut store)? {
@@ -370,31 +360,24 @@ pub(super) fn open_workspace_memory_owner_with_options_at(
         migrate_legacy_provider_memory_dirs(root)?;
     }
     let _init_lock = StoreInitLock::acquire(workspace_root)?;
-    let mut workspace = MemoryService::at_path_without_owner_lock(workspace_root, options.clone())?;
+    let workspace = MemoryService::at_path_without_owner_lock(workspace_root, options.clone())?;
+    let memory_root = root.join(".membrick").join(memory_name);
+    let provider_memory = MemoryService::at_path_without_owner_lock(&memory_root, options)?;
+    // Both stores are open before the rebuild, because a note on a file can
+    // cite a captured memory.
+    let mut owner = MemoryService::retain_workspace_store(provider_memory, workspace);
     let state = workspace_state(root, ignore_paths)?;
+    let workspace = owner.memory_store(MemoryStore::Workspace);
     if workspace.is_empty() || !index_is_current(&workspace_root, &state) {
-        for doc_id in workspace
-            .source_documents()
-            .into_iter()
-            .map(|document| document.doc_id.clone())
-            .collect::<Vec<_>>()
-        {
-            workspace.remove(&doc_id);
-        }
-        for document in source_documents()? {
-            workspace.upsert(document);
-        }
-        workspace.refresh_index()?;
+        rebuild_file_index(&mut owner, MemoryStore::Workspace, source_documents()?)?;
         write_index_state(workspace_root, &state)?;
     }
 
-    let memory_root = root.join(".membrick").join(memory_name);
-    let provider_memory = MemoryService::at_path_without_owner_lock(&memory_root, options)?;
     // Opening rebuilt any segment that changed since the last owner ran, into
     // a new folder. The owner lock guarantees nothing still reads the old one.
     for (store, store_root) in [
-        (&workspace, workspace_root),
-        (&provider_memory, &memory_root),
+        (owner.memory_store(MemoryStore::Workspace), workspace_root),
+        (owner.memory_store(MemoryStore::Captured), &memory_root),
     ] {
         match store.remove_unused_segment_lexical_dirs() {
             Ok(0) => {}
@@ -409,10 +392,35 @@ pub(super) fn open_workspace_memory_owner_with_options_at(
             ),
         }
     }
-    Ok(MemoryService::retain_workspace_store(
-        provider_memory,
-        workspace,
-    ))
+    Ok(owner)
+}
+
+/// Make `documents` the only ones in the store at `target`. Files that are
+/// still there keep their notes, their reviews and the time they were recorded.
+fn rebuild_file_index(
+    owner: &mut MemoryService,
+    target: MemoryStore,
+    mut documents: Vec<SourceDocument>,
+) -> Result<()> {
+    owner.preserve_project_file_enrichment(target, &mut documents);
+    let present = documents
+        .iter()
+        .map(|document| document.doc_id.clone())
+        .collect::<HashSet<_>>();
+    let store = owner.memory_store_mut(target);
+    for doc_id in store
+        .source_documents()
+        .into_iter()
+        .filter(|document| !present.contains(&document.doc_id))
+        .map(|document| document.doc_id.clone())
+        .collect::<Vec<_>>()
+    {
+        store.remove(&doc_id);
+    }
+    for document in documents {
+        store.upsert(document);
+    }
+    store.refresh_index()
 }
 
 pub(super) fn sync_memory_documents(
@@ -563,7 +571,7 @@ mod tests {
         .unwrap();
         assert!(owner.has_workspace_store());
         {
-            let workspace = owner.memory_store_mut(super::super::MemoryStore::Workspace);
+            let workspace = owner.memory_store_mut(MemoryStore::Workspace);
             workspace.upsert(document(
                 "workspace-updated",
                 "docs/updated.md",
@@ -764,6 +772,84 @@ mod tests {
             key_phrases: Vec::new(),
             key_phrase_extraction_hash: String::new(),
         }
+    }
+
+    #[test]
+    fn file_notes_survive_the_rescan_at_startup() {
+        let root = board_test_root("file-notes-restart");
+        fs::create_dir_all(root.join("docs")).unwrap();
+        let open = || {
+            open_workspace_memory_owner(&root, SHARED_MEMORY_DIR, &[], || {
+                let read = |path: &str| {
+                    let content = fs::read_to_string(root.join(path)).unwrap();
+                    document(path, path, &content)
+                };
+                Ok(vec![read("docs/guide.md"), read("docs/other.md")])
+            })
+            .unwrap()
+        };
+        fs::write(root.join("docs/guide.md"), "Requests are retried.").unwrap();
+        fs::write(root.join("docs/other.md"), "First version.").unwrap();
+        let mut owner = open();
+        // The note cites a captured memory, which is in the other store.
+        owner
+            .stage_upsert_batch(vec![document("decision", "session/turn", "Three retries.")])
+            .unwrap();
+        owner.flush().unwrap();
+        let hash = |document: Option<&SourceDocument>| {
+            crate::source::source_document_hash(document.unwrap()).unwrap()
+        };
+        let guide = |owner: &MemoryService| {
+            owner
+                .memory_store(MemoryStore::Workspace)
+                .source_document_by_id("docs/guide.md")
+                .unwrap()
+                .clone()
+        };
+        let proposal = crate::source::SourceDocumentEnrichment {
+            doc_id: "docs/guide.md".into(),
+            expected_source_hash: hash(Some(&guide(&owner))),
+            key_phrases: vec![crate::source::KeyPhrase {
+                text: "retry ceiling".into(),
+                kind: "thing".into(),
+                origin: None,
+            }],
+            session_conclusion: None,
+            headings: vec![],
+            links: vec![],
+            supersedes_document_id: None,
+            evidence: vec![crate::source::SourceDocumentEvidence {
+                doc_id: "decision".into(),
+                expected_source_hash: hash(owner.source_document_by_id("decision")),
+            }],
+        };
+        owner
+            .enrich_source_documents_for_operation(vec![proposal], Some("note"))
+            .unwrap();
+        owner
+            .memory_store_mut(MemoryStore::Workspace)
+            .flush()
+            .unwrap();
+        let recorded_at = |document: SourceDocument| {
+            document.filters[crate::pipeline::RECORDED_AT_FILTER].clone()
+        };
+        let recorded_first = recorded_at(guide(&owner));
+        drop(owner);
+        std::thread::sleep(Duration::from_millis(5));
+
+        fs::write(root.join("docs/other.md"), "Second version, now longer.").unwrap();
+        let owner = open();
+        let other = owner
+            .memory_store(MemoryStore::Workspace)
+            .source_document_by_id("docs/other.md")
+            .unwrap();
+        assert!(other.content.contains("Second version"));
+        assert!(guide(&owner)
+            .key_phrases
+            .iter()
+            .any(|phrase| phrase.text == "retry ceiling"));
+        assert_eq!(recorded_at(guide(&owner)), recorded_first);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
