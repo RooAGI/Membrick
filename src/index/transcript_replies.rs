@@ -4,25 +4,17 @@
 
 use super::build::looks_like_code_name;
 use super::model::DocRecord;
+use crate::transcript_statements::{is_labeled_transcript, message_label, opens_agent_work};
 
 /// Largest part of a memory's score taken away when none of it is a reply.
 /// Set by measurement on real searches of a project; a larger value found no
 /// more helpful memories.
 const NO_REPLY_PENALTY: f32 = 0.25;
 
-/// Sources whose transcripts label each message as `Message N [role]:`. Other
-/// recorded sessions use formats this module cannot read, so they keep their
-/// score.
-const LABELED_TRANSCRIPT_SOURCES: [&str; 2] = ["codex://", "claude-code://"];
-
 /// Factor for the score of `doc`: 1.0 for anything that is not a labeled
 /// transcript, or that contains one of the `names` the question asks about.
 pub(super) fn reply_score_factor(doc: &DocRecord, names: &[&str]) -> f32 {
-    if !LABELED_TRANSCRIPT_SOURCES
-        .iter()
-        .any(|prefix| doc.source.starts_with(prefix))
-        || names.iter().any(|name| doc.content.contains(name))
-    {
+    if !is_labeled_transcript(&doc.source) || names.iter().any(|name| doc.content.contains(name)) {
         return 1.0;
     }
     1.0 - NO_REPLY_PENALTY * (1.0 - agent_reply_share(&doc.content))
@@ -60,10 +52,7 @@ fn agent_reply_share(content: &str) -> f32 {
             }
             None => line,
         };
-        if ["[tool", "[thinking]", "[reasoning]"]
-            .iter()
-            .any(|marker| text.starts_with(marker))
-        {
+        if opens_agent_work(text) {
             in_reply = false;
         }
         total += text.len();
@@ -80,14 +69,6 @@ fn agent_reply_share(content: &str) -> f32 {
         };
     }
     reply as f32 / total.max(1) as f32
-}
-
-/// The role and the rest of a line such as `Message 2 [assistant]: Done.`
-fn message_label(line: &str) -> Option<(&str, &str)> {
-    let (number, rest) = line.strip_prefix("Message ")?.split_once(" [")?;
-    let (role, text) = rest.split_once("]:")?;
-    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| (role, text.trim()))
 }
 
 #[cfg(test)]

@@ -627,7 +627,7 @@ fn matches_reconstruction(doc: &SourceDocument, record: &DocRecord) -> bool {
 
 /// Bump when claim extraction or relation detection changes, so caches
 /// written by older code are rebuilt instead of reused.
-const SEMANTIC_RELATIONS_CACHE_VERSION: u32 = 1;
+const SEMANTIC_RELATIONS_CACHE_VERSION: u32 = 2;
 
 #[derive(serde::Deserialize)]
 struct PersistedSemanticRelations {

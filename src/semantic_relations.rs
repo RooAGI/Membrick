@@ -1233,31 +1233,39 @@ fn extract_claims(doc: &SourceDocument) -> Vec<SemanticClaim> {
     if crate::source::is_rejected(&doc.filters) {
         return claims;
     }
-    for span in crate::claim_extractor::extract_personal_claim_spans(&doc.content) {
-        let claim_index = claims.len();
-        let mut claim = make_claim(
-            doc,
-            &doc.content[span.start_byte..span.end_byte],
-            &span.claim.subject,
-            &span.claim.predicate,
-            &span.claim.object,
-            claim_index,
-        );
-        claim.confidence = span.claim.confidence;
-        claim.assertion_status = span.claim.status;
-        claim.event_time = span.claim.event_time;
-        claim.claim_evidence = Some(ClaimEvidence {
-            source_document_id: doc.doc_id.clone(),
-            source: doc.source.clone(),
-            source_turn_id: None,
-            source_chunk_id: None,
-            text: doc.content[span.start_byte..span.end_byte].to_string(),
-            start_byte: Some(span.start_byte),
-            end_byte: Some(span.end_byte),
-        });
-        claims.push(claim);
+    let stated = crate::transcript_statements::statement_ranges(&doc.source, &doc.content);
+    for range in &stated {
+        let text = &doc.content[range.clone()];
+        for span in crate::claim_extractor::extract_personal_claim_spans(text) {
+            let claim_index = claims.len();
+            let evidence = &text[span.start_byte..span.end_byte];
+            let mut claim = make_claim(
+                doc,
+                evidence,
+                &span.claim.subject,
+                &span.claim.predicate,
+                &span.claim.object,
+                claim_index,
+            );
+            claim.confidence = span.claim.confidence;
+            claim.assertion_status = span.claim.status;
+            claim.event_time = span.claim.event_time;
+            claim.claim_evidence = Some(ClaimEvidence {
+                source_document_id: doc.doc_id.clone(),
+                source: doc.source.clone(),
+                source_turn_id: None,
+                source_chunk_id: None,
+                text: evidence.to_string(),
+                start_byte: Some(range.start + span.start_byte),
+                end_byte: Some(range.start + span.end_byte),
+            });
+            claims.push(claim);
+        }
     }
-    for sentence in sentences(&doc.content) {
+    for sentence in stated
+        .iter()
+        .flat_map(|range| sentences(&doc.content[range.clone()]))
+    {
         if let Some((subject, predicate, object)) = ownership_claim(sentence) {
             claims.push(make_claim(
                 doc,
@@ -1516,12 +1524,34 @@ fn dedupe_claims(claims: &mut Vec<SemanticClaim>) {
     claims.retain(|claim| {
         !claim.subject.is_empty()
             && !claim.object.is_empty()
+            && !is_pronoun(&claim.subject)
             && seen.insert((
                 normalize(&claim.subject),
                 claim.predicate.clone(),
                 normalize(&claim.object),
             ))
     });
+}
+
+/// "It" in one memory is not what "it" is in another, so claims about a
+/// pronoun cannot be compared.
+fn is_pronoun(subject: &str) -> bool {
+    matches!(
+        subject,
+        "it" | "this"
+            | "that"
+            | "these"
+            | "those"
+            | "they"
+            | "them"
+            | "he"
+            | "him"
+            | "she"
+            | "her"
+            | "you"
+            | "us"
+            | "me"
+    )
 }
 
 pub(crate) fn semantic_scope(doc: &SourceDocument) -> String {
@@ -1898,6 +1928,80 @@ mod tests {
             "muse://project/session/outcome",
         );
         assert_eq!(source_kind(&document), "memory");
+    }
+
+    #[test]
+    fn tool_output_in_recorded_sessions_makes_no_claims() {
+        let session = |id: &str, lines: u32, day: &str| {
+            doc(
+                id,
+                &format!(
+                    "Codex Code outcome\nMessage 1 [response_item]:\n[tool result] ok\n\
+                     Total output lines: {lines}\nMessage 2 [assistant]:\nThe tests pass."
+                ),
+                Some(day),
+                "codex://project/session/outcome",
+            )
+        };
+        let (old, new) = (
+            session("old", 168, "2026-01-01"),
+            session("new", 314, "2026-01-02"),
+        );
+        let store =
+            SemanticRelationStore::from_documents([&old, &new], SupersessionOptions::default());
+        assert!(store.claims.is_empty(), "{:?}", store.claims);
+        assert!(store.relations.is_empty());
+        assert_eq!(
+            store.document_state("old").status,
+            Some(SemanticStatus::Current)
+        );
+    }
+
+    #[test]
+    fn decisions_stated_in_recorded_sessions_still_make_claims() {
+        let session = |id: &str, database: &str, day: &str| {
+            doc(
+                id,
+                &format!(
+                    "Message 1 [assistant]:\n[tool result] retries: 3\nMessage 2 [assistant]:\n\
+                     We use {database} for analytics.\nMessage 3 [user]:\nI live in Zürich."
+                ),
+                Some(day),
+                "claude-code://project/session/outcome",
+            )
+        };
+        let (old, new) = (
+            session("old", "Postgres", "2026-01-01"),
+            session("new", "MongoDB", "2026-01-02"),
+        );
+        let store =
+            SemanticRelationStore::from_documents([&old, &new], SupersessionOptions::default());
+        assert!(store
+            .claims
+            .iter()
+            .any(|claim| claim.subject == "analytics" && claim.object == "mongodb"));
+        assert!(store
+            .relations
+            .iter()
+            .any(|relation| relation.source_doc_id == "new" && relation.target_doc_id == "old"));
+        // Positions of the evidence still count from the start of the memory.
+        let home = store
+            .claims
+            .iter()
+            .find(|claim| claim.source_doc_id == "new" && claim.predicate == "resides_in_city")
+            .expect("the user's own statement is kept");
+        let evidence = home.claim_evidence.as_ref().unwrap();
+        let (start, end) = (evidence.start_byte.unwrap(), evidence.end_byte.unwrap());
+        assert_eq!(new.content[start..end], evidence.text);
+    }
+
+    #[test]
+    fn a_pronoun_is_not_a_subject_that_connects_memories() {
+        let old = doc("old", "It uses Redis.", Some("2026-01-01"), "docs/a.md");
+        let new = doc("new", "It uses Postgres.", Some("2026-01-02"), "docs/b.md");
+        let store =
+            SemanticRelationStore::from_documents([&old, &new], SupersessionOptions::default());
+        assert!(store.claims.is_empty(), "{:?}", store.claims);
     }
 
     #[test]
