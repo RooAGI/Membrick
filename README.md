@@ -178,7 +178,7 @@ See the [HTTP server guide](docs/server.md) and
 
 ## Project status
 
-Current release: **v0.13.0**, published on
+Current release: **v0.14.0**, published on
 [crates.io](https://crates.io/crates/membrick),
 [npm](https://www.npmjs.com/package/membrick), and
 [PyPI](https://pypi.org/project/membrick/). Apache-2.0.
