@@ -108,12 +108,20 @@ impl ServerConfiguration {
     }
 
     pub(crate) fn effective_ignore_paths(&self) -> Vec<String> {
-        self.ignore_paths.clone().unwrap_or_else(|| {
-            DEFAULT_IGNORE_PATHS
-                .iter()
-                .map(|path| (*path).to_string())
-                .collect()
-        })
+        self.ignore_paths.as_ref().map_or_else(
+            || {
+                DEFAULT_IGNORE_PATHS
+                    .iter()
+                    .map(|path| (*path).to_string())
+                    .collect()
+            },
+            |paths| {
+                paths
+                    .iter()
+                    .map(|path| crate::graph::forward_slashes(path))
+                    .collect()
+            },
+        )
     }
 
     pub(crate) fn logging_level(&self) -> Option<&str> {

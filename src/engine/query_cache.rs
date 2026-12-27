@@ -155,12 +155,7 @@ pub(crate) fn compute_corpus_fingerprint(
         if total_bytes > max_total_bytes {
             break;
         }
-        let rel = entry
-            .path()
-            .strip_prefix(&rel_root)
-            .unwrap_or(entry.path())
-            .display()
-            .to_string();
+        let rel = crate::graph::rel_path(&rel_root, entry.path());
         let mut mtime_secs = 0u64;
         if let Ok(modified) = metadata.modified() {
             if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {

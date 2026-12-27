@@ -402,6 +402,9 @@ fn rebuild_file_index(
     target: MemoryStore,
     mut documents: Vec<SourceDocument>,
 ) -> Result<()> {
+    if cfg!(windows) {
+        super::backslash_ids::move_to_forward_slashes(owner, target, &documents)?;
+    }
     owner.preserve_project_file_enrichment(target, &mut documents);
     let present = documents
         .iter()
@@ -484,7 +487,11 @@ fn workspace_state(root: &Path, ignore_paths: &[String]) -> Result<Value> {
 
     let mut fingerprint = Sha256::new();
     for (relative, length, modified) in entries {
-        fingerprint.update(relative.to_string_lossy().as_bytes());
+        // Written as in the document IDs, so that a Windows index from when they
+        // had backslashes is rebuilt.
+        fingerprint.update(
+            crate::graph::forward_slashes(&relative.to_string_lossy()).as_bytes(),
+        );
         fingerprint.update([0]);
         fingerprint.update(length.to_le_bytes());
         let modified = modified

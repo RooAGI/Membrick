@@ -37,6 +37,7 @@ pub(crate) mod workspace;
 pub(crate) mod transcript_capture;
 
 mod as_of_search;
+mod backslash_ids;
 mod enrich;
 mod key_phrases;
 mod mem0_filter;

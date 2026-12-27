@@ -260,7 +260,10 @@ pub fn apply_ignore_paths(mut graph: Graph, ignore_paths: &[String]) -> Graph {
     if ignore_paths.is_empty() {
         return graph;
     }
-    let ignore = normalize_list(ignore_paths);
+    let ignore = normalize_list(ignore_paths)
+        .iter()
+        .map(|fragment| crate::graph::forward_slashes(fragment))
+        .collect::<Vec<_>>();
     graph.pages.retain(|p| {
         let rel = p.rel_path.to_lowercase();
         !ignore.iter().any(|pat| rel.contains(pat))
@@ -298,7 +301,14 @@ pub fn graph_to_source_documents(graph: &Graph) -> Vec<SourceDocument> {
             }
             if let Some(supersedes_id) = t0.and_then(|record| record.metadata.get("supersedes_id"))
             {
-                filters.insert("supersedes_id".to_string(), supersedes_id.clone());
+                // A file on Windows may name the other one with backslashes.
+                let path = crate::graph::forward_slashes(supersedes_id);
+                let target = if tier0_by_source.contains_key(&path) {
+                    path
+                } else {
+                    supersedes_id.clone()
+                };
+                filters.insert("supersedes_id".to_string(), target);
             }
             if let Some(media_type) = t0.and_then(|record| record.metadata.get("media_type")) {
                 filters.insert("media_type".to_string(), media_type.clone());

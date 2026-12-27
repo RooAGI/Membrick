@@ -1448,6 +1448,20 @@ impl IndexStore {
             doc.filters
                 .insert(SUPERSEDES_RECORDED_AT_FILTER.to_string(), link_recorded_at);
         }
+        self.insert_document(doc);
+    }
+
+    /// Store `doc`, which may have a new ID, in the place of `doc_id`. Unlike
+    /// a removal and an upsert, this keeps the time it was recorded.
+    pub(crate) fn replace_document(&mut self, doc_id: &str, doc: SourceDocument) {
+        if doc_id != doc.doc_id {
+            self.remove(doc_id);
+        }
+        self.insert_document(doc);
+    }
+
+    fn insert_document(&mut self, doc: SourceDocument) {
+        let doc_id = doc.doc_id.clone();
         self.tombstones.remove(&doc_id);
         Arc::make_mut(&mut self.source_docs).insert(doc_id.clone(), Arc::new(doc));
         self.dirty_docs.insert(doc_id);

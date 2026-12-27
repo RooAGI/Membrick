@@ -6132,7 +6132,6 @@ fn open_scanned_workspace(root: &Path) -> MemoryService {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "file IDs use backslashes on Windows")]
 fn memory_service_indexes_the_whole_project_except_configured_ignore_paths() {
     let temp_base = std::env::temp_dir()
         .canonicalize()
@@ -6181,6 +6180,74 @@ fn memory_service_indexes_the_whole_project_except_configured_ignore_paths() {
         .is_none());
 
     drop(service);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A project indexed on Windows before 0.14.1, when IDs had backslashes.
+#[cfg(windows)]
+#[test]
+fn a_windows_project_moves_to_forward_slashes_and_keeps_its_notes() {
+    let root = canonical_temp_dir("windows-file-ids");
+    let _ = std::fs::remove_dir_all(&root);
+    for folder in ["docs/archive", "docs/drafts", ".membrick"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("docs/guide.md"), "# Guide\n\nRetried three times.").unwrap();
+    std::fs::write(root.join("docs/archive/old.md"), "# Old").unwrap();
+    std::fs::write(root.join("docs/drafts/idea.md"), "# Idea").unwrap();
+    // Both ways to write a folder are understood.
+    std::fs::write(
+        root.join(".membrick/server.toml"),
+        "ignore_paths = [\"docs/archive\", 'docs\\drafts']\n",
+    )
+    .unwrap();
+    let ignore_paths = crate::adapters::project_ignore_paths(&root).unwrap();
+    let scan = || {
+        let graph = crate::adapters::build_project_graph(&crate::adapters::AdapterInput {
+            root: &root,
+            max_bytes: 5_000_000,
+            max_files: 50_000,
+            max_depth: 20,
+            max_total_bytes: 100_000_000,
+        })?;
+        let graph = crate::adapters::apply_ignore_paths(graph, &ignore_paths);
+        Ok(crate::adapters::graph_to_source_documents(&graph))
+    };
+    let mut owner = MemoryService::open_workspace_owner(
+        &root,
+        workspace::SHARED_MEMORY_DIR,
+        &ignore_paths,
+        || {
+            let mut documents: Vec<SourceDocument> = scan()?;
+            for document in &mut documents {
+                document.doc_id = document.doc_id.replace('/', "\\");
+                document.source = document.doc_id.clone();
+            }
+            Ok(documents)
+        },
+    )
+    .unwrap();
+    note_on_file(&mut owner, r"docs\guide.md", r"docs\guide.md", "retry ceiling");
+    owner
+        .memory_store_mut(MemoryStore::Workspace)
+        .flush()
+        .unwrap();
+    drop(owner);
+    // Its state was computed from the old spelling too.
+    std::fs::remove_file(root.join(".membrick/workspace-memory/workspace-state.json")).unwrap();
+
+    let owner =
+        MemoryService::open_workspace_owner(&root, workspace::SHARED_MEMORY_DIR, &ignore_paths, scan)
+            .unwrap();
+    let ids = owner
+        .memory_store(MemoryStore::Workspace)
+        .source_documents()
+        .into_iter()
+        .map(|document| document.doc_id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["docs/guide.md"]);
+    assert!(file_has_note(&owner, "docs/guide.md", "retry ceiling"));
+    drop(owner);
     let _ = std::fs::remove_dir_all(&root);
 }
 
