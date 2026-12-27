@@ -211,7 +211,14 @@ mod tests {
             );
         }
         assert!(open_regular_file(&root.join("real")).is_err());
-        assert!(open_regular_file(&root.join("real").join("..").join("real/file.txt")).is_err());
+        // Joining onto a Windows `\\?\` path would resolve the `..` right away.
+        let plain = root.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let parent = Path::new(&plain).join("real").join("..").join("real");
+        assert!(std::fs::read(parent.join("file.txt")).is_ok());
+        assert_eq!(
+            open_regular_file(&parent.join("file.txt")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
