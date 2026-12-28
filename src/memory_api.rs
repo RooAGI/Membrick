@@ -48,6 +48,7 @@ mod staged;
 #[cfg(test)]
 mod tests;
 mod trust_review;
+mod turn_results;
 mod visible_documents;
 
 pub use as_of_search::SearchAsOf;
@@ -62,6 +63,7 @@ pub use trust_review::{
     ReviewMemoryRequest, ReviewMemoryResponse, ReviewQueueItem, ReviewQueuePage,
     ReviewQueueRequest, ReviewState,
 };
+pub(crate) use turn_results::TurnContext;
 
 pub(crate) const USER_FILTER: &str = "memory_user_id";
 const SESSION_OBSERVATION_DOCUMENT_TYPE: &str = "session-observation";

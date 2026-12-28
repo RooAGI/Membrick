@@ -106,7 +106,14 @@ We did exactly that against the real Membrick repo and sent a standard MCP `tool
 ]}
 ```
 
-Ranked results with scores, sources, and a `semantic_status` verdict on every hit — over plain JSON-RPC, callable from any MCP client. To see what's in the index underneath, inspect it directly:
+Ranked results with scores, sources, and a `semantic_status` verdict on every hit — over plain JSON-RPC, callable from any MCP client.
+
+A result recorded in a Codex or Claude Code session can also have a `turn`
+field. It gives the `request` that started that turn and the agent's next
+`reply`, so a tool call or its output comes with what was asked and found. Text
+that the results already show is not repeated.
+
+To see what's in the index underneath, inspect it directly:
 
 ```bash
 membrick inspect-index .membrick/claude-memory

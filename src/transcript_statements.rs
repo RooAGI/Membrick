@@ -120,6 +120,31 @@ pub(crate) fn statement_ranges(source: &str, content: &str) -> Vec<Range<usize>>
     ranges
 }
 
+/// Whether `content` is the text of a labeled transcript, not a session
+/// summary or another record of the same provider.
+pub(crate) fn opens_with_header(content: &str) -> bool {
+    content
+        .lines()
+        .take(4)
+        .any(|line| line.starts_with(TRANSCRIPT_HEADER))
+}
+
+/// Each run of text that `role` said in a labeled transcript, in order.
+pub(crate) fn said_by<'a>(source: &str, content: &'a str, role: &str) -> Vec<&'a str> {
+    statement_ranges(source, content)
+        .into_iter()
+        .filter(|range| {
+            // The label ends right before the range or stands further up.
+            content[..range.start]
+                .lines()
+                .rev()
+                .find_map(message_label)
+                .is_some_and(|(speaker, _)| speaker == role)
+        })
+        .map(|range| &content[range])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

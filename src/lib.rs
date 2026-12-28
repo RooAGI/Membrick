@@ -156,6 +156,7 @@ mod porter_stemmer;
 mod query_semantics;
 mod question_focus;
 mod reasoning_rules;
+mod recorded_turns;
 mod report;
 #[cfg(feature = "experimental")]
 #[path = "code_review.rs"]
