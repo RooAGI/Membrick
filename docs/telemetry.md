@@ -139,6 +139,7 @@ are compiled:
 | Codex | Yes | Yes | Yes, when hook or transcript data includes usage |
 | Gemini CLI | Yes | Yes | Supported when usage data is available |
 | AGY | Yes | Yes | Supported when usage data is available |
+| Copilot CLI | Yes | Yes | Yes, for the main agent; subagent tokens are not counted |
 | Muse Code | Yes | Yes | Not currently wired to the shared transcript usage path |
 | OpenClaw | Yes | Yes | Not currently wired to the shared transcript usage path |
 | Hermes | Yes | No Hermes lifecycle events are currently wired into the provider telemetry ledger | Not currently wired to the shared transcript usage path |

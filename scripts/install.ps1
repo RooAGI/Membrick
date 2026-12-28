@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('', 'codex', 'claude', 'gemini', 'agy')]
+    [ValidateSet('', 'codex', 'claude', 'gemini', 'agy', 'copilot')]
     [string]$Agent = '',
     [string]$Project = '.',
     [string]$InstallDir = "$HOME\.local\bin",
@@ -65,7 +65,7 @@ try {
 
         Write-Host "Membrick is installed, configured for $Agent, and MCP verification passed."
     } else {
-        Write-Host 'Membrick is installed. Re-run with -Agent codex|claude|gemini|agy to configure an agent.'
+        Write-Host 'Membrick is installed. Re-run with -Agent codex|claude|gemini|agy|copilot to configure an agent.'
     }
 
     $telemetryArgs = @('__record-install-telemetry', 'install_ps1', $(if ($Agent) { $Agent } else { 'none' }))

@@ -441,7 +441,7 @@ pub(crate) fn record_workspace_search_failure(
 }
 
 /// Save capture work in the resident before returning from the provider hook.
-#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy", feature = "copilot-cli"))]
 pub(crate) fn submit_transcript_capture(
     root: &Path,
     provider: &str,
@@ -818,6 +818,7 @@ pub(crate) fn search_session_id(arguments: &Value) -> Result<Option<String>, Str
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "roo-runtime"
 ))]
@@ -4207,6 +4208,7 @@ mod tests {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code"
     ))]
     #[test]

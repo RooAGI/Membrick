@@ -26,6 +26,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "openclaw",
     feature = "hermes",
@@ -33,7 +34,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 ))]
 pub(crate) mod workspace;
 
-#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy", feature = "copilot-cli"))]
 pub(crate) mod transcript_capture;
 
 mod as_of_search;
@@ -699,6 +700,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -716,6 +718,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -1941,6 +1944,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2118,6 +2122,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2139,6 +2144,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2153,6 +2159,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2170,6 +2177,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2190,6 +2198,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2245,6 +2254,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2261,6 +2271,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2285,6 +2296,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2313,6 +2325,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "openclaw",
         feature = "hermes",
@@ -2333,6 +2346,7 @@ impl MemoryService {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "roo-runtime"
     ))]
@@ -2889,6 +2903,7 @@ fn timestamp_to_rfc3339(millis: i64, field: &str) -> anyhow::Result<String> {
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "openclaw",
     feature = "hermes",

@@ -308,79 +308,10 @@ pub fn install_memory_skill(root: &Path) -> Result<String> {
     crate::integrations::project_skill::install(root, "Codex", false)
 }
 
-fn remove_memory_skill(root: &Path) -> Result<()> {
-    let skill_dir = root.join(".agents/skills/membrick-memory");
-    let skill_path = skill_dir.join("SKILL.md");
-    if !skill_path.exists() {
-        return Ok(());
-    }
-    let existing = fs::read_to_string(&skill_path)
-        .with_context(|| format!("failed to read {}", skill_path.display()))?;
-    if existing != include_str!("../agy/skill.md") {
-        return Ok(());
-    }
-    fs::remove_file(&skill_path)
-        .with_context(|| format!("failed to remove {}", skill_path.display()))?;
-    match fs::remove_dir(&skill_dir) {
-        Ok(()) => {}
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                || error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to remove {}", skill_dir.display()))
-        }
-    }
-    Ok(())
-}
-
-/// Delimiters so the block can be found and replaced without touching the rest of
-/// a file the user also writes in.
-const POLICY_START: &str = "<!-- membrick:memory-policy:start -->";
-const POLICY_END: &str = "<!-- membrick:memory-policy:end -->";
-
-/// Writes the memory policy into the project's `AGENTS.md`, which is what Codex
-/// reads for standing instructions, the counterpart to the skill file the Claude
-/// installer writes. Without it the hooks record a project the agent is never told
-/// to consult.
-///
-/// `AGENTS.md` belongs to the user, so the block is delimited and replaced in
-/// place; everything outside it is left exactly as it was, and an existing file
-/// is never clobbered.
+/// Write the memory policy into the project's `AGENTS.md`. Without it the hooks
+/// record a project the agent is never told to consult.
 pub fn install_memory_policy(root: &Path) -> Result<PathBuf> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("failed to canonicalize {}", root.display()))?;
-    let path = root.join("AGENTS.md");
-    let block = include_str!("agents_md.md").trim_end();
-
-    let next = match fs::read_to_string(&path) {
-        Ok(existing) => match (existing.find(POLICY_START), existing.find(POLICY_END)) {
-            (Some(start), Some(end)) if end > start => {
-                let mut updated = String::with_capacity(existing.len());
-                updated.push_str(&existing[..start]);
-                updated.push_str(block);
-                updated.push_str(&existing[end + POLICY_END.len()..]);
-                updated
-            }
-            _ => {
-                let mut updated = existing.trim_end().to_string();
-                if !updated.is_empty() {
-                    updated.push_str("\n\n");
-                }
-                updated.push_str(block);
-                updated.push('\n');
-                updated
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => format!("{block}\n"),
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {}", path.display()))
-        }
-    };
-
-    write_text_object(&path, &next)
-        .with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(path)
+    crate::integrations::project_policy::install(root)
 }
 
 /// Remove the Codex MCP server, hooks, and Membrick policy block for this
@@ -411,8 +342,8 @@ pub fn uninstall(
         }
     }
 
-    remove_memory_policy(&root.join("AGENTS.md"))?;
-    remove_memory_skill(&root)?;
+    crate::integrations::project_policy::remove(&root, "codex")?;
+    crate::integrations::project_skill::remove(&root, "codex")?;
     Ok(())
 }
 
@@ -476,30 +407,6 @@ fn remove_codex_hooks(settings: &mut Map<String, Value>) -> bool {
         }
     }
     changed
-}
-
-fn remove_memory_policy(path: &Path) -> Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let existing =
-        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let (Some(start), Some(end)) = (existing.find(POLICY_START), existing.find(POLICY_END)) else {
-        return Ok(());
-    };
-    if end <= start {
-        return Ok(());
-    }
-    let mut updated = String::with_capacity(existing.len());
-    updated.push_str(&existing[..start]);
-    updated.push_str(&existing[end + POLICY_END.len()..]);
-    if updated.trim().is_empty() {
-        fs::remove_file(path).with_context(|| format!("failed to remove {}", path.display()))?;
-    } else {
-        write_text_object(path, &updated)
-            .with_context(|| format!("failed to update {}", path.display()))?;
-    }
-    Ok(())
 }
 
 pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Result<PathBuf> {
@@ -1549,27 +1456,6 @@ mod tests {
         uninstall(&dir, Some(&config), Some(&settings)).unwrap();
         assert_eq!(fs::read_to_string(&skill).unwrap(), "user customization");
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn install_memory_policy_preserves_user_text_and_is_idempotent() {
-        let dir = std::env::temp_dir().join(format!("membrick-agents-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("AGENTS.md");
-        fs::write(&path, "# Mine\n\nMy own standing instructions.\n").unwrap();
-
-        install_memory_policy(&dir).unwrap();
-        let once = fs::read_to_string(&path).unwrap();
-        assert!(once.contains("My own standing instructions."));
-        assert_eq!(once.matches(POLICY_START).count(), 1);
-
-        install_memory_policy(&dir).unwrap();
-        let twice = fs::read_to_string(&path).unwrap();
-        // A second install replaces the block rather than appending another.
-        assert_eq!(twice.matches(POLICY_START).count(), 1);
-        assert!(twice.contains("My own standing instructions."));
-        assert_eq!(once, twice);
-        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

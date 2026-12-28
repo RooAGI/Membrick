@@ -262,23 +262,7 @@ pub fn uninstall(
         }
     }
 
-    let skill_dir = root.join(".agents/skills/membrick-memory");
-    let skill_path = skill_dir.join("SKILL.md");
-    if skill_path.exists() {
-        let contents = fs::read_to_string(&skill_path)
-            .with_context(|| format!("failed to read {}", skill_path.display()))?;
-        if contents == include_str!("skill.md") {
-            fs::remove_file(&skill_path)
-                .with_context(|| format!("failed to remove {}", skill_path.display()))?;
-            remove_dir_if_empty(&skill_dir)?;
-        } else {
-            eprintln!(
-                "leaving {} in place because it differs from the skill Membrick installed",
-                skill_path.display()
-            );
-        }
-    }
-    Ok(())
+    crate::integrations::project_skill::remove(&root, "agy")
 }
 
 /// Swap a "membrick" entry serving `root` for the manager entry and drop a
@@ -381,15 +365,6 @@ fn remove_hooks(
         settings.remove(group);
     }
     changed
-}
-
-fn remove_dir_if_empty(path: &Path) -> Result<()> {
-    match fs::remove_dir(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("failed to remove {}", path.display())),
-    }
 }
 
 pub fn run_server(root: &Path, options: AgyServerOptions<'_>) -> Result<()> {

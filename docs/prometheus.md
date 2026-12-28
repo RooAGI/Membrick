@@ -68,7 +68,7 @@ from Membrick's existing latency buckets, not Prometheus histograms.
 ### Agent activity
 
 Provider metrics use the bounded `provider` label values `claude`, `codex`,
-`gemini-cli`, `agy`, `openclaw`, and `hermes`.
+`gemini-cli`, `agy`, `copilot`, `openclaw`, and `hermes`.
 
 | Metric | Type | Meaning |
 |---|---|---|

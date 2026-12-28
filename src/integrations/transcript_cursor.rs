@@ -57,13 +57,23 @@ pub(crate) fn transcript_turn_id(value: &serde_json::Value) -> Option<&str> {
 
 /// The name of the turn that a user record starts. Claude Code writes a
 /// `promptId`; Antigravity numbers its steps, so its turns are named after the
-/// step of the request. Every other record belongs to the last prompt before it.
+/// step of the request. Copilot gives every event of a turn the same
+/// `interactionId`; a request to a subagent carries it too but starts no turn.
+/// Every other record belongs to the last prompt before it.
 pub(crate) fn transcript_prompt_id(value: &serde_json::Value) -> Option<String> {
     if value.get("type").and_then(serde_json::Value::as_str) == Some("USER_INPUT") {
         return value
             .get("step_index")
             .and_then(serde_json::Value::as_u64)
             .map(|step| format!("step-{step}"));
+    }
+    if value.get("type").and_then(serde_json::Value::as_str) == Some("user.message") {
+        return value
+            .pointer("/data/interactionId")
+            .filter(|_| value.get("agentId").is_none())
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned);
     }
     value
         .get("promptId")
@@ -73,7 +83,10 @@ pub(crate) fn transcript_prompt_id(value: &serde_json::Value) -> Option<String> 
 }
 
 fn line_prompt_id(line: &[u8]) -> Option<String> {
-    if !contains_bytes(line, b"\"promptId\"") && !contains_bytes(line, b"\"USER_INPUT\"") {
+    let candidate = contains_bytes(line, b"\"promptId\"")
+        || contains_bytes(line, b"\"USER_INPUT\"")
+        || contains_bytes(line, b"\"user.message\"");
+    if !candidate {
         return None;
     }
     let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
@@ -132,7 +145,8 @@ impl TranscriptSlice {
 
 /// Whether a transcript line records a context compaction. Codex writes a
 /// top-level `compacted` record; Claude Code writes a `compact_boundary`
-/// system record; Antigravity writes a `CHECKPOINT` step.
+/// system record; Antigravity writes a `CHECKPOINT` step; Copilot writes a
+/// `session.compaction_complete` event, also when the compaction failed.
 ///
 /// Antigravity also writes a checkpoint near the start of most sessions, when
 /// nothing has been cut off yet. `offset`, the position of the line in the
@@ -140,7 +154,8 @@ impl TranscriptSlice {
 fn is_compaction_marker(line: &[u8], offset: u64) -> bool {
     let candidate = contains_bytes(line, b"\"compacted\"")
         || contains_bytes(line, b"compact_boundary")
-        || contains_bytes(line, b"\"CHECKPOINT\"");
+        || contains_bytes(line, b"\"CHECKPOINT\"")
+        || contains_bytes(line, b"\"session.compaction_complete\"");
     if !candidate {
         return false;
     }
@@ -149,6 +164,9 @@ fn is_compaction_marker(line: &[u8], offset: u64) -> bool {
     };
     let kind = value.get("type").and_then(serde_json::Value::as_str);
     kind == Some("compacted")
+        || (kind == Some("session.compaction_complete")
+            && value.get("agentId").is_none()
+            && value.pointer("/data/success") == Some(&true.into()))
         || (kind == Some("CHECKPOINT") && offset >= MIN_COMPACTED_BYTES)
         || (kind == Some("system")
             && value.get("subtype").and_then(serde_json::Value::as_str) == Some("compact_boundary"))
@@ -897,6 +915,30 @@ mod tests {
         let checkpoint = b"{\"type\":\"CHECKPOINT\",\"content\":\"{{ CHECKPOINT 0 }}\"}\n";
         assert!(!is_compaction_marker(checkpoint, 425));
         assert!(is_compaction_marker(checkpoint, MIN_COMPACTED_BYTES));
+    }
+
+    #[test]
+    fn copilot_requests_start_turns_and_only_finished_compactions_count() {
+        let prompt = |line: &str| line_prompt_id(line.as_bytes());
+        assert_eq!(
+            prompt(r#"{"type":"user.message","data":{"interactionId":"t1","turnId":"0"}}"#),
+            Some("t1".to_string())
+        );
+        // The task given to a subagent is part of the turn that started it.
+        assert_eq!(
+            prompt(r#"{"type":"user.message","agentId":"a","data":{"interactionId":"t1"}}"#),
+            None
+        );
+        let compacted = |line: &str| is_compaction_marker(line.as_bytes(), 0);
+        assert!(compacted(
+            r#"{"type":"session.compaction_complete","data":{"success":true}}"#
+        ));
+        assert!(!compacted(
+            r#"{"type":"session.compaction_complete","data":{"success":false}}"#
+        ));
+        assert!(!compacted(
+            r#"{"type":"session.compaction_complete","agentId":"a","data":{"success":true}}"#
+        ));
     }
 
     #[test]

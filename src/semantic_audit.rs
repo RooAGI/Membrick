@@ -57,6 +57,7 @@ const T2: i64 = 1_700_025_600_000; // 2023-11-15
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "openclaw",
     feature = "roo-runtime"
@@ -340,6 +341,7 @@ pub fn run_case(case: &AuditCase, case_idx: usize, batched: bool) -> AuditResult
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "openclaw",
         feature = "roo-runtime"

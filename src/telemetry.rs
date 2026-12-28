@@ -730,10 +730,12 @@ pub fn record_provider_lifecycle_event(
         retrieved_memory_count,
         retrieved_memory_details,
     ) = event_details(provider, event_name, payload);
-    let mcp_search_id = if matches!(event_name, "PostToolUse" | "PostToolUseFailure" | "AfterTool")
-        && tool_name
-            .as_deref()
-            .is_some_and(|name| name.eq_ignore_ascii_case("mcp__membrick__search"))
+    let mcp_search_id = if matches!(
+        event_name,
+        "PostToolUse" | "PostToolUseFailure" | "AfterTool"
+    ) && tool_name
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("mcp__membrick__search"))
     {
         mcp_tool_response(payload).and_then(mcp_search_trace_id)
     } else {
@@ -842,6 +844,16 @@ pub fn normalize_usage(provider: &str, value: &serde_json::Value) -> Option<serd
     if provider == "agy" && value.get("output_tokens").is_some() {
         return normalize_object(provider, value, value.as_object()?);
     }
+    // Copilot also logs token totals of the session and of summaries. Only a
+    // usage record of the main agent counts one model call of the turn.
+    if provider == "copilot" {
+        let other_event = value
+            .get("type")
+            .is_some_and(|kind| kind != "session.usage_record");
+        if other_event || value.get("agentId").is_some() {
+            return None;
+        }
+    }
     visit(provider, value)
 }
 
@@ -866,17 +878,20 @@ fn normalize_object(
         "cacheCreationInputTokens",
         "cache_write_input_tokens",
         "cacheWriteInputTokens",
+        "cacheWriteTokens",
     ]);
     let cache_read = number(&[
         "cache_read_input_tokens",
         "cacheReadInputTokens",
         "cached_input_tokens",
+        "cacheReadTokens",
     ]);
-    let input_includes_cache = provider.eq_ignore_ascii_case("codex")
-        && (object.contains_key("cached_input_tokens")
-            || object.contains_key("cache_write_input_tokens")
-            || parent.contains_key("cached_input_tokens")
-            || parent.contains_key("cache_write_input_tokens"));
+    let input_includes_cache = provider == "copilot"
+        || provider.eq_ignore_ascii_case("codex")
+            && (object.contains_key("cached_input_tokens")
+                || object.contains_key("cache_write_input_tokens")
+                || parent.contains_key("cached_input_tokens")
+                || parent.contains_key("cache_write_input_tokens"));
     let input = raw_input.map(|value| {
         if input_includes_cache {
             value.saturating_sub(
@@ -1085,8 +1100,8 @@ fn mcp_search_trace_id(value: &serde_json::Value) -> Option<String> {
 }
 
 fn preview_tool_response(value: &serde_json::Value, tool_name: Option<&str>) -> Option<String> {
-    let is_membrick_search = tool_name
-        .is_some_and(|name| name.eq_ignore_ascii_case("mcp__membrick__search"));
+    let is_membrick_search =
+        tool_name.is_some_and(|name| name.eq_ignore_ascii_case("mcp__membrick__search"));
     if is_membrick_search {
         preview_value_with_limits(value, 64 * 1024, 64 * 1024)
     } else {
@@ -1191,7 +1206,10 @@ fn redact_credential_substrings(value: &str) -> String {
         let token_end = value[token_start..]
             .find(|character: char| {
                 character.is_whitespace()
-                    || matches!(character, '"' | '\'' | '<' | '>' | ',' | ';' | ')' | ']' | '}')
+                    || matches!(
+                        character,
+                        '"' | '\'' | '<' | '>' | ',' | ';' | ')' | ']' | '}'
+                    )
             })
             .map(|offset| token_start + offset)
             .unwrap_or(value.len());
@@ -1630,6 +1648,22 @@ mod tests {
         ));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn copilot_usage_counts_one_model_call_of_the_main_agent() {
+        let mut record = serde_json::json!({"type":"session.usage_record","data":{"usage":{
+            "inputTokens":1500,"outputTokens":40,"cacheReadTokens":1000,"cacheWriteTokens":300}}});
+        let usage = normalize_usage("copilot", &record).unwrap();
+        // The input Copilot reports includes the cached tokens.
+        assert_eq!(usage["input_tokens"], 200);
+        assert_eq!(usage["output_tokens"], 40);
+        assert_eq!(usage["total_tokens"], 1540);
+        record["agentId"] = "agent".into();
+        assert!(normalize_usage("copilot", &record).is_none());
+        let totals =
+            serde_json::json!({"type":"session.shutdown","data":{"usage":{"inputTokens":9}}});
+        assert!(normalize_usage("copilot", &totals).is_none());
     }
 
     #[test]

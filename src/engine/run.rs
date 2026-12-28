@@ -128,7 +128,12 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
     }
 
     if args.recall_server.is_some() {
-        #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+        #[cfg(any(
+            feature = "claude-code",
+            feature = "codex",
+            feature = "agy",
+            feature = "copilot-cli"
+        ))]
         {
             let root = args.recall_server.as_deref().expect("checked above");
             let cfg = load_config(
@@ -147,7 +152,12 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
                 args.max_total_bytes,
             );
         }
-        #[cfg(not(any(feature = "claude-code", feature = "codex", feature = "agy")))]
+        #[cfg(not(any(
+            feature = "claude-code",
+            feature = "codex",
+            feature = "agy",
+            feature = "copilot-cli"
+        )))]
         {
             anyhow::bail!("recall server requires the Claude Code or Codex feature");
         }
@@ -159,6 +169,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             feature = "codex",
             feature = "gemini-cli",
             feature = "agy",
+            feature = "copilot-cli",
             feature = "openclaw",
             feature = "hermes",
             feature = "muse-code"
@@ -196,6 +207,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             feature = "codex",
             feature = "gemini-cli",
             feature = "agy",
+            feature = "copilot-cli",
             feature = "openclaw",
             feature = "hermes",
             feature = "muse-code"
@@ -211,6 +223,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             feature = "codex",
             feature = "gemini-cli",
             feature = "agy",
+            feature = "copilot-cli",
             feature = "openclaw",
             feature = "hermes",
             feature = "muse-code"
@@ -229,6 +242,9 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
                 }
                 crate::cli::SessionProvider::Agy => {
                     crate::integrations::session_recording::RecordingProvider::Agy
+                }
+                crate::cli::SessionProvider::Copilot => {
+                    crate::integrations::session_recording::RecordingProvider::Copilot
                 }
                 #[cfg(feature = "muse-code")]
                 crate::cli::SessionProvider::Muse => {
@@ -257,6 +273,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             feature = "codex",
             feature = "gemini-cli",
             feature = "agy",
+            feature = "copilot-cli",
             feature = "openclaw",
             feature = "hermes",
             feature = "muse-code"
@@ -267,11 +284,21 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
     }
 
     if let Some(session_id) = args.recapture_session.as_deref() {
-        #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+        #[cfg(any(
+            feature = "claude-code",
+            feature = "codex",
+            feature = "agy",
+            feature = "copilot-cli"
+        ))]
         {
             return run_recapture_session(&args, session_id);
         }
-        #[cfg(not(any(feature = "claude-code", feature = "codex", feature = "agy")))]
+        #[cfg(not(any(
+            feature = "claude-code",
+            feature = "codex",
+            feature = "agy",
+            feature = "copilot-cli"
+        )))]
         {
             let _ = session_id;
             anyhow::bail!("session recapture requires the Claude Code, Codex or AGY feature");
@@ -284,6 +311,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             feature = "codex",
             feature = "gemini-cli",
             feature = "agy",
+            feature = "copilot-cli",
             feature = "openclaw",
             feature = "hermes",
             feature = "muse-code"
@@ -302,6 +330,9 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
                 }
                 crate::cli::SessionProvider::Agy => {
                     crate::integrations::session_recording::RecordingProvider::Agy
+                }
+                crate::cli::SessionProvider::Copilot => {
+                    crate::integrations::session_recording::RecordingProvider::Copilot
                 }
                 #[cfg(feature = "muse-code")]
                 crate::cli::SessionProvider::Muse => {
@@ -330,6 +361,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             feature = "codex",
             feature = "gemini-cli",
             feature = "agy",
+            feature = "copilot-cli",
             feature = "openclaw",
             feature = "hermes",
             feature = "muse-code"
@@ -516,6 +548,19 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
         crate::integrations::project_registry::unregister(Path::new(&args.path), "agy")?;
         println!(
             "Removed the AGY Membrick integration. Project memory data and the Membrick executable were kept."
+        );
+        return Ok(());
+    }
+
+    #[cfg(feature = "copilot-cli")]
+    if args.copilot_uninstall {
+        crate::integrations::copilot_cli::uninstall(
+            Path::new(&args.path),
+            args.copilot_config.as_deref().map(Path::new),
+            args.copilot_settings.as_deref().map(Path::new),
+        )?;
+        println!(
+            "Removed the Copilot CLI Membrick integration. Project memory data and the Membrick executable were kept."
         );
         return Ok(());
     }
@@ -728,6 +773,74 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
         crate::integrations::mcp_health::verify(
             Path::new(&args.path),
             "--agy-serve",
+            args.mcp_timeout_ms,
+        )?;
+        return Ok(());
+    }
+
+    #[cfg(feature = "copilot-cli")]
+    if let Some(hook) = args.copilot_hook {
+        use crate::integrations::copilot_cli::copilot_hooks::{run_hook, CopilotHookKind};
+        let kind = match hook {
+            crate::cli::CopilotHook::SessionStart => CopilotHookKind::SessionStart,
+            crate::cli::CopilotHook::UserPromptTransformed => {
+                CopilotHookKind::UserPromptTransformed
+            }
+            crate::cli::CopilotHook::PostToolUse => CopilotHookKind::PostToolUse,
+            crate::cli::CopilotHook::PostToolUseFailure => CopilotHookKind::PostToolUseFailure,
+            crate::cli::CopilotHook::PreCompact => CopilotHookKind::PreCompact,
+            crate::cli::CopilotHook::AgentStop => CopilotHookKind::AgentStop,
+            crate::cli::CopilotHook::SubagentStop => CopilotHookKind::SubagentStop,
+            crate::cli::CopilotHook::SessionEnd => CopilotHookKind::SessionEnd,
+        };
+        return run_hook(kind, Path::new(&args.path));
+    }
+
+    #[cfg(feature = "copilot-cli")]
+    if args.copilot_install {
+        let settings = crate::state_paths::initialize_project_state(Path::new(&args.path))?;
+        println!(
+            "Initialized Membrick project settings at {}",
+            settings.display()
+        );
+        for step in crate::integrations::copilot_cli::install(
+            Path::new(&args.path),
+            args.copilot_config.as_deref().map(Path::new),
+            args.copilot_settings.as_deref().map(Path::new),
+            args.copilot_force_skill,
+        )? {
+            println!("{step}");
+        }
+        println!("Restart Copilot CLI if it was already open.");
+        return Ok(());
+    }
+
+    #[cfg(feature = "copilot-cli")]
+    if args.copilot_serve {
+        let cfg = load_config(
+            args.config.as_deref(),
+            &args.path,
+            args.strict_config,
+            args.max_config_bytes,
+        )
+        .map_err(|err| anyhow::anyhow!(err))?;
+        return crate::integrations::copilot_cli::run_server(
+            Path::new(&args.path),
+            crate::integrations::gemini_cli::GeminiCliServerOptions {
+                max_bytes: args.max_bytes,
+                max_files: args.max_files,
+                max_depth: args.max_depth,
+                max_total_bytes: args.max_total_bytes,
+                ignore_paths: &cfg.ignore_paths,
+            },
+        );
+    }
+
+    #[cfg(feature = "copilot-cli")]
+    if args.copilot_verify_mcp {
+        crate::integrations::mcp_health::verify(
+            Path::new(&args.path),
+            "--copilot-serve",
             args.mcp_timeout_ms,
         )?;
         return Ok(());
@@ -1355,7 +1468,12 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
 /// CLI index diagnostics use the same MemoryService boundary as serving paths.
 /// `--recapture-session`: rebuild one session's documents from its transcript
 /// and, with `--recapture-apply`, swap them in for the stored ones.
-#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+#[cfg(any(
+    feature = "claude-code",
+    feature = "codex",
+    feature = "agy",
+    feature = "copilot-cli"
+))]
 fn run_recapture_session(args: &crate::cli::Args, session_id: &str) -> Result<()> {
     use crate::memory_api::transcript_capture::{
         rebuild_session_documents, replace_session_documents, CaptureRequest,
@@ -1365,7 +1483,10 @@ fn run_recapture_session(args: &crate::cli::Args, session_id: &str) -> Result<()
         crate::cli::SessionProvider::Claude => "claude",
         crate::cli::SessionProvider::Codex => "codex",
         crate::cli::SessionProvider::Agy => "agy",
-        _ => anyhow::bail!("recapture supports the claude, codex and agy session providers"),
+        crate::cli::SessionProvider::Copilot => "copilot",
+        _ => {
+            anyhow::bail!("recapture supports the claude, codex, agy and copilot session providers")
+        }
     };
     let root = std::fs::canonicalize(&args.path)?;
     let transcript = std::fs::canonicalize(

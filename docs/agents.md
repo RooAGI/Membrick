@@ -12,6 +12,7 @@ using the same capture, indexing, and retrieval model.
 | Codex | [Codex](codex.md) | `.membrick/memory` |
 | Gemini CLI | [Gemini CLI](gemini-cli.md) | `.membrick/memory` |
 | Antigravity CLI | [Antigravity CLI](agy.md) | `.membrick/memory` |
+| GitHub Copilot CLI | [GitHub Copilot CLI](copilot-cli.md) | `.membrick/memory` |
 | Muse Code | [Muse Code](muse-code.md) | `.membrick/memory` |
 | OpenClaw | [OpenClaw](openclaw.md) | `.membrick/memory` |
 | Hermes | [Hermes](hermes.md) | `.membrick/memory` |
@@ -102,7 +103,8 @@ memory. That memory is injected on a later retrieval event.
 Adapters query their provider-specific `MemoryService` on events such as:
 
 - `SessionStart`
-- `UserPromptSubmit`, or the first `PreInvocation` of a turn in Antigravity CLI
+- `UserPromptSubmit`, the first `PreInvocation` of a turn in Antigravity CLI, or
+  `userPromptTransformed` in Copilot CLI
 - `SubagentStart`
 
 Selected records are returned as additional context to the client. Queries are
@@ -133,6 +135,7 @@ hook response protocol:
 | Codex | `hookSpecificOutput.additionalContext` |
 | Gemini CLI | `hookSpecificOutput.additionalContext` |
 | Antigravity CLI | `injectSteps[].systemMessage` |
+| Copilot CLI | `additionalContext` at session start, `modifiedTransformedPrompt` for a request (the prompt followed by the memories) |
 
 ### Capture without automatic retrieval
 
@@ -145,8 +148,8 @@ observe_only = true
 ```
 
 Save it as `.membrick/settings.toml`. This disables lifecycle-hook retrieval
-and context injection for Claude Code, Codex, Gemini CLI, AGY, OpenClaw,
-Hermes, and Roo Runtime while leaving their capture hooks enabled. Muse hooks
+and context injection for Claude Code, Codex, Gemini CLI, AGY, Copilot CLI,
+OpenClaw, Hermes, and Roo Runtime while leaving their capture hooks enabled. Muse hooks
 are already capture-only. Explicit MCP calls such as `search` continue to
 work. The default is `false`, preserving automatic retrieval for existing
 projects.
@@ -183,6 +186,7 @@ not update the searchable `MemoryService`:
 | Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `UserPromptExpansion`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd`, `SubagentStart`, `SubagentStop` |
 | Gemini CLI | `SessionStart`, `BeforeAgent`, `AfterAgent`, `BeforeModel`, `BeforeToolSelection`, `BeforeTool`, `AfterTool`, `PreCompress`, `SessionEnd` |
 | Antigravity CLI | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop` |
+| Copilot CLI | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `Stop`, `SessionEnd`, `SubagentStart`, `SubagentStop` |
 
 ### Events that update searchable memory
 
@@ -192,8 +196,9 @@ not update the searchable `MemoryService`:
 | Codex | `PreCompact`, `PostCompact`, `Stop`, `SessionEnd`, `SubagentStop` | `.membrick/memory` |
 | Gemini CLI | `AfterAgent`, `PreCompress`, `SessionEnd` | `.membrick/memory` |
 | Antigravity CLI | `Stop` (transcript capture) | `.membrick/memory` |
+| Copilot CLI | `PreCompact`, `Stop`, `SessionEnd` | `.membrick/memory` |
 
-At a capture event, Claude Code, Codex and Antigravity CLI read only complete transcript lines
+At a capture event, Claude Code, Codex, Antigravity CLI and Copilot CLI read only complete transcript lines
 appended since the previous durable capture. They preserve every parsed message
 and structured block in source order, after credential redaction. The captured
 slice becomes one searchable turn document, and a stable session-context
@@ -201,7 +206,7 @@ document links that turn. Separate `session-observation` documents are not
 indexed because they duplicate the turn document. The
 cursor advances only after the batch is accepted by the resident `MemoryService`.
 Other adapters capture the session data exposed in their hook payloads. These
-three send each batch as one upsert. The hook returns once the batch is
+four send each batch as one upsert. The hook returns once the batch is
 journaled, and the documents become searchable on the next background
 publication. They are not injected back into the conversation that just ended.
 They can be returned on a later retrieval event, typically the next prompt or

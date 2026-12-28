@@ -60,6 +60,7 @@ nav:
           - Claude Code: claude-code.md
           - Gemini CLI: gemini-cli.md
           - Antigravity CLI: agy.md
+          - GitHub Copilot CLI: copilot-cli.md
           - Muse Code: muse-code.md
           - OpenClaw: openclaw.md
           - Hermes: hermes.md
