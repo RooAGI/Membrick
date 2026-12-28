@@ -17,10 +17,16 @@ use crate::SourceDocument;
 pub(crate) const TURN_ID_FROM_TRANSCRIPT: &str = "turn_id_from_transcript";
 
 /// User messages that a harness wrote.
-const NOT_A_REQUEST: [&str; 3] = [
+const NOT_A_REQUEST: [&str; 9] = [
     "# AGENTS.md instructions",
     "<user_instructions>",
     "[Request interrupted",
+    "This session is being continued from a previous conversation",
+    "Another Claude session sent a message",
+    "<local-command-caveat>",
+    "<task-notification>",
+    "Summary:\n1. Primary Request",
+    "Summary:\n1. **Primary Request",
 ];
 
 /// One turn of one session of one owner.
