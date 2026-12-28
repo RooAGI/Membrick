@@ -1172,15 +1172,43 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_spanning_two_prompts_is_not_given_either_turn() {
-        let root = temp_dir("prompt-turn-mixed");
+    fn a_catch_up_capture_stores_one_memory_for_each_turn() {
+        let root = temp_dir("prompt-turn-catch-up");
         let transcript = root.join("transcript.jsonl");
-        fs::write(&transcript, format!("{REPLY_ONE}\n{REQUEST_TWO}\n")).unwrap();
+        let lines = [
+            REQUEST_ONE,
+            TOOL_CALL_ONE,
+            TOOL_RESULT_ONE,
+            REPLY_ONE,
+            REQUEST_TWO,
+        ];
+        fs::write(&transcript, lines.join("\n") + "\n").unwrap();
         let stop = input(&root, Some(transcript), "Stop");
         handle_hook_test(ClaudeHookKind::Stop, stop, &root).unwrap();
-        assert!(!outcome_with(&root, "Fix the cache")
-            .filters
-            .contains_key("turn_id"));
+        let first = outcome_with(&root, "Why is startup slow?");
+        let second = outcome_with(&root, "Fix the cache");
+        assert!(first.content.contains("The cache was rebuilt every time"));
+        assert!(!first.content.contains("Fix the cache"));
+        for (memory, turn) in [(first, "prompt-one"), (second, "prompt-two")] {
+            assert_eq!(
+                memory.filters.get("turn_id").map(String::as_str),
+                Some(turn)
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn text_from_two_prompts_is_not_given_either_turn() {
+        let root = temp_dir("prompt-turn-mixed");
+        let slice = transcript_cursor::TranscriptSlice::for_test(&format!(
+            "{REQUEST_ONE}\n{REQUEST_TWO}\n"
+        ));
+        let hook_input = input(&root, None, "Stop");
+        let documents =
+            build_capture_documents(&root, &hook_input, ClaudeCodeDocumentType::Outcome, &slice)
+                .unwrap();
+        assert!(!documents[0].filters.contains_key("turn_id"));
         fs::remove_dir_all(root).unwrap();
     }
 

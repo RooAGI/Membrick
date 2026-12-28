@@ -296,6 +296,10 @@ fn read_next_batch_until(
     let mut reader = BufReader::new(file.take(end.saturating_sub(start)));
     let mut bytes = Vec::with_capacity(max_batch_bytes.min(64 * 1024));
     let mut compacted = false;
+    let saved_prompt = saved
+        .as_ref()
+        .and_then(|v| v.get("prompt_id"))
+        .filter(|_| start > 0);
     let mut last_prompt = None;
     loop {
         let mut line = Vec::new();
@@ -308,8 +312,16 @@ fn read_next_batch_until(
         if !bytes.is_empty() && bytes.len().saturating_add(line.len()) > max_batch_bytes {
             break;
         }
+        // A new prompt starts a new turn, and a batch never spans turns.
+        let prompt = line_prompt_id(&line);
+        let current = last_prompt
+            .as_deref()
+            .or_else(|| saved_prompt.and_then(|id| id.as_str()));
+        if !bytes.is_empty() && prompt.is_some() && prompt.as_deref() != current {
+            break;
+        }
         bytes.extend_from_slice(&line);
-        last_prompt = line_prompt_id(&line).or(last_prompt);
+        last_prompt = prompt.or(last_prompt);
         // The marker closes its epoch; the next batch starts the new one.
         if is_compaction_marker(&line) {
             compacted = true;
@@ -321,12 +333,11 @@ fn read_next_batch_until(
     }
     let complete = bytes.len();
     let mut file = reader.into_inner().into_inner();
-    let prompt_id = match saved.as_ref().and_then(|v| v.get("prompt_id")) {
-        _ if start == 0 => None,
+    let prompt_id = match saved_prompt {
         Some(id) => id.as_str().map(str::to_owned),
-        // The resident polls caught-up sessions several times a second, so
-        // look back through the transcript only when there is text to store.
-        None if complete == 0 => None,
+        // The resident rechecks caught-up sessions every second, so look back
+        // through the transcript only when there is text to store.
+        None if start == 0 || complete == 0 => None,
         None => last_prompt_id(&mut file, start)?,
     };
     let checkpoint = serde_json::json!({
@@ -798,6 +809,28 @@ mod tests {
         .unwrap();
         let prompts = prompts.iter().map(Option::as_deref).collect::<Vec<_>>();
         assert_eq!(prompts, [None, Some("p1"), Some("p1"), Some("p2")]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_batch_ends_where_the_next_prompt_starts() {
+        let root = temp_dir("prompt-split");
+        let transcript = root.join("t.jsonl");
+        let same_prompt = "{\"type\":\"user\",\"promptId\":\"p2\",\"tool\":true}\n";
+        fs::write(&transcript, PROMPT_LINES.concat() + same_prompt).unwrap();
+        let mut batches = Vec::new();
+        replay_batches(&root, "s", &transcript, |slice| {
+            batches.push(slice.text.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            batches,
+            [
+                PROMPT_LINES[..2].concat(),
+                PROMPT_LINES[2..].concat() + same_prompt,
+            ]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
