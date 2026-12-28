@@ -169,6 +169,7 @@ mod temporal;
 mod tier1;
 mod tier1_ner_daemon;
 mod tokenizer;
+mod transcript_statements;
 mod updater;
 #[cfg(feature = "experimental")]
 mod usage;
