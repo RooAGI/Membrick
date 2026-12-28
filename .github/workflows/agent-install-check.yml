@@ -33,6 +33,15 @@ jobs:
         run: cargo test --features agent-integrations --lib
       - name: Validate Unix installer syntax
         run: sh -n scripts/install.sh
+      - name: Update a program that is running
+        run: |
+          mkdir -p "$RUNNER_TEMP/project"
+          sh scripts/install.sh --install-dir "$RUNNER_TEMP/bin"
+          sleep 60 | "$RUNNER_TEMP/bin/membrick" --claude-code-serve "$RUNNER_TEMP/project" > /dev/null &
+          sleep 2
+          pgrep -f claude-code-serve
+          sh scripts/install.sh --install-dir "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/membrick" --version
 
   windows-installer:
     runs-on: windows-latest
@@ -43,3 +52,16 @@ jobs:
         run: |
           $source = Get-Content -Raw scripts/install.ps1
           [void][scriptblock]::Create($source)
+      - name: Update a program that is running
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'bin'
+          $project = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'project')
+          ./scripts/install.ps1 -InstallDir $bin
+          Start-Process cmd -ArgumentList "/c (ping -n 60 127.0.0.1 >nul) | `"$bin\membrick.exe`" --claude-code-serve `"$project`" 2>`"$project\error.txt`""
+          Start-Sleep 3
+          Get-Content "$project\error.txt"
+          Get-Process membrick
+          ./scripts/install.ps1 -InstallDir $bin
+          & "$bin\membrick.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'The updated program does not start.' }

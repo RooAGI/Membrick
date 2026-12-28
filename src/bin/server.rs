@@ -991,6 +991,9 @@ pub(crate) async fn main() -> anyhow::Result<()> {
     }
     let resident_server = args.resident_server;
     let managed_resident = args.managed_resident;
+    if resident_server && managed_resident {
+        crate::local_ipc::allow_handover();
+    }
     let plain_bind = args.bind.clone();
     let serve_root = project_root.clone();
     // Everything that reads the memory stores. A resident runs this after it
@@ -1334,18 +1337,26 @@ pub(crate) async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Completes on Ctrl-C or SIGTERM, so either listener can stop and flush.
+/// Completes on Ctrl-C, SIGTERM or a handover to a newer version, so either
+/// listener can stop and flush.
 async fn shutdown_signal() {
     #[cfg(unix)]
     {
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                 .expect("install SIGTERM handler");
-        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+            _ = crate::local_ipc::handover_requested() => {}
+        }
     }
     #[cfg(not(unix))]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = crate::local_ipc::handover_requested() => {}
+        }
     }
 }
 

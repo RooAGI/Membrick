@@ -274,6 +274,9 @@ pub fn run_binary(name: &str) -> anyhow::Result<()> {
             &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         )?;
     }
+    if name == "membrick" {
+        resident_executable::note_running_cli();
+    }
     if matches!(name, "membrick" | "lint-ai") {
         updater::check_for_update();
     }

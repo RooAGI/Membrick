@@ -100,19 +100,20 @@ impl Drop for ProviderSessionLease {
 pub(crate) fn ensure_provider_resident(root: &Path, provider: &str) -> Result<()> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     tracing::debug!(provider, "provider requested resident startup");
-    if resident_serves_a_queue(&root) {
-        tracing::debug!("a running resident serves a file queue; nothing to start");
-        return Ok(());
-    }
     let startup_root = root.clone();
     // Provider MCP servers are CLI modes. Capture the CLI executable in this
     // shared lifecycle layer so provider adapters do not choose their own
     // resident process image.
-    let resident_executable =
-        std::env::current_exe().context("could not locate Membrick CLI for resident startup")?;
+    let resident_executable = crate::resident_executable::own_executable()
+        .context("could not locate Membrick CLI for resident startup")?;
     std::thread::Builder::new()
         .name("membrick-resident-startup".into())
         .spawn(move || {
+            hand_over_older_resident(&startup_root, Some(&resident_executable));
+            if resident_serves_a_queue(&startup_root) {
+                tracing::debug!("a running resident serves a file queue; nothing to start");
+                return;
+            }
             if let Err(error) = request_with_transport_safe(
                 &startup_root,
                 hyper::Method::GET,

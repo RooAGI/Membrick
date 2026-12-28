@@ -141,7 +141,7 @@ pub(crate) fn call_resident_tool(
     // Relying on PATH races with provider startup and fails for CLI installs
     // whose executable directory is not on PATH.
     let options = crate::memory_client::MemoryOptions {
-        resident_executable: std::env::current_exe().ok(),
+        resident_executable: crate::resident_executable::own_executable().ok(),
         ..crate::memory_client::MemoryOptions::default()
     };
     let client = match crate::memory_client::Memory::with_options(&root, options) {

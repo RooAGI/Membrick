@@ -82,6 +82,7 @@ pub(crate) fn post_json_with_transport_safe(
     payload: &Value,
     resident_executable: Option<&Path>,
 ) -> std::result::Result<(StatusCode, Value, &'static str), ClientTransportError> {
+    hand_over_older_resident(root, resident_executable);
     let _request_lease = Some(
         ProviderSessionLease::acquire(root, "request")
             .map_err(|error| ClientTransportError::BeforeDispatch(error.to_string()))?,
@@ -144,6 +145,7 @@ pub(crate) fn request_with_transport_safe(
     may_mutate: bool,
     resident_executable: Option<&Path>,
 ) -> std::result::Result<(StatusCode, Value, &'static str), ClientTransportError> {
+    hand_over_older_resident(root, resident_executable);
     let _request_lease = Some(
         ProviderSessionLease::acquire(root, "request")
             .map_err(|error| ClientTransportError::BeforeDispatch(error.to_string()))?,
@@ -312,11 +314,14 @@ pub(crate) async fn request_with_transport_async(
     };
     let executable = resident_executable.map(Path::to_path_buf);
     let lease_root = root.clone();
-    let _request_lease =
-        tokio::task::spawn_blocking(move || ProviderSessionLease::acquire(&lease_root, "request"))
-            .await
-            .map_err(|error| ClientTransportError::BeforeDispatch(error.to_string()))?
-            .map_err(|error| ClientTransportError::BeforeDispatch(error.to_string()))?;
+    let lease_executable = executable.clone();
+    let _request_lease = tokio::task::spawn_blocking(move || {
+        hand_over_older_resident(&lease_root, lease_executable.as_deref());
+        ProviderSessionLease::acquire(&lease_root, "request")
+    })
+    .await
+    .map_err(|error| ClientTransportError::BeforeDispatch(error.to_string()))?
+    .map_err(|error| ClientTransportError::BeforeDispatch(error.to_string()))?;
 
     match request_for_memory_client(&root, &path, body.clone(), method.clone(), may_mutate).await {
         Ok(response) => return Ok(response),

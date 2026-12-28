@@ -5,6 +5,24 @@ pub(super) fn router() -> Router<AppState> {
         .route("/", get(root_redirect))
         .route("/health", get(health).post(health))
         .route("/metrics", get(metrics))
+        .route("/resident/handover", post(handover))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Handover {
+    version: String,
+}
+
+/// A newer Membrick on this computer asks this resident to finish and stop.
+pub(super) async fn handover(
+    local: Option<axum::Extension<crate::local_ipc::LocalIpcRequest>>,
+    Json(request): Json<Handover>,
+) -> StatusCode {
+    if local.is_some() && crate::local_ipc::accept_handover(&request.version) {
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
+    }
 }
 
 pub(super) async fn root_redirect() -> Redirect {
