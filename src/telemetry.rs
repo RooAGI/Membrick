@@ -838,6 +838,10 @@ pub fn normalize_usage(provider: &str, value: &serde_json::Value) -> Option<serd
         }
     }
 
+    // Antigravity counts tokens on the reply itself, not in a usage object.
+    if provider == "agy" && value.get("output_tokens").is_some() {
+        return normalize_object(provider, value, value.as_object()?);
+    }
     visit(provider, value)
 }
 

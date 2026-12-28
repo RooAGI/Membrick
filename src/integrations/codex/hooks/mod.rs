@@ -893,51 +893,10 @@ fn extract_messages(text: &str) -> VecDeque<ConversationMessage> {
                 .map(str::to_owned)
                 .or_else(|| context_turn_id.clone()),
             role: role.to_string(),
-            content: redact(&content),
+            content: capture_text::redact_credential_lines(&content),
         });
     }
     messages
-}
-
-fn redact(text: &str) -> String {
-    let mut in_private_key = false;
-    text.lines()
-        .map(|line| {
-            let lower = line.to_ascii_lowercase();
-            let begins_private_key = lower.contains("-----begin") && lower.contains("private key");
-            let ends_private_key = lower.contains("-----end") && lower.contains("private key");
-            let sensitive = in_private_key
-                || begins_private_key
-                || crate::integrations::session_recording::contains_credential_material(line)
-                || [
-                    "api_key",
-                    "apikey",
-                    "api key",
-                    "access_token",
-                    "access token",
-                    "authorization:",
-                    "bearer ",
-                    "password=",
-                    "password:",
-                    "token=",
-                    "token:",
-                ]
-                .iter()
-                .any(|marker| lower.contains(marker));
-            if begins_private_key {
-                in_private_key = true;
-            }
-            if ends_private_key {
-                in_private_key = false;
-            }
-            if sensitive {
-                "[REDACTED]"
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn affected_paths(extra: &serde_json::Map<String, Value>) -> Vec<String> {
@@ -1647,7 +1606,7 @@ mod tests {
 
     #[test]
     fn redacts_auth_tokens_and_private_key_blocks() {
-        let content = redact(concat!(
+        let content = capture_text::redact_credential_lines(concat!(
             "Authorization: Bearer secret\n",
             "-----BEGIN RSA PRIVATE KEY-----\n",
             "secret-key-material\n",

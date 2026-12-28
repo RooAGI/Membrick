@@ -7,7 +7,7 @@ use std::ops::Range;
 
 /// Sources whose transcripts label each message as `Message N [role]:`. Other
 /// recorded sessions use formats this module cannot read.
-const LABELED_TRANSCRIPT_SOURCES: [&str; 2] = ["codex://", "claude-code://"];
+const LABELED_TRANSCRIPT_SOURCES: [&str; 3] = ["codex://", "claude-code://", "agy://"];
 
 /// Written above the messages of a labeled transcript.
 const TRANSCRIPT_HEADER: &str = "Parsed transcript messages in source order.";

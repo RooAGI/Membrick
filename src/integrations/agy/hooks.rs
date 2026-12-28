@@ -1,19 +1,25 @@
 //! Antigravity lifecycle-hook adapter.
 
+use super::agy_transcript;
 use crate::integrations::capture_text;
+use crate::integrations::hook_recall::{recalled_context, RecallIdentity, SESSION_START_QUERY};
+use crate::integrations::mcp_tools::MemoryBackend;
 use crate::integrations::session_recording::{
-    membrick_enabled, record_event_if_enabled, record_transcript_usage_if_available,
-    RecordingProvider,
+    automatic_retrieval_enabled, membrick_enabled, record_event_if_enabled,
+    record_transcript_usage_if_available, RecordingProvider,
 };
+use crate::integrations::{hook_settings, transcript_cursor};
+use crate::memory_api::MemoryService;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgyHookKind {
+    SessionStart,
     PreToolUse,
     PostToolUse,
     PreInvocation,
@@ -24,6 +30,7 @@ pub enum AgyHookKind {
 impl AgyHookKind {
     pub fn event_name(self) -> &'static str {
         match self {
+            Self::SessionStart => "SessionStart",
             Self::PreToolUse => "PreToolUse",
             Self::PostToolUse => "PostToolUse",
             Self::PreInvocation => "PreInvocation",
@@ -33,26 +40,61 @@ impl AgyHookKind {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct AgyHookInput {
-    #[serde(default, rename = "conversationId")]
     conversation_id: String,
-    #[serde(default, rename = "workspacePaths")]
     workspace_paths: Vec<PathBuf>,
-    #[serde(default, rename = "transcriptPath", alias = "transcript_path")]
+    #[serde(alias = "transcript_path")]
     transcript_path: Option<PathBuf>,
-    #[serde(default)]
+    /// Which model call of the turn this is, from 0.
+    invocation_num: u64,
+    last_user_input: Option<String>,
     tool_call: Option<Value>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
 
+impl AgyHookInput {
+    /// AGY has no hook for a new prompt. It runs `PreInvocation` before every
+    /// model call, and the first call of a turn is the one that follows one.
+    fn starts_turn(&self, kind: AgyHookKind) -> bool {
+        kind == AgyHookKind::PreInvocation && self.invocation_num == 0
+    }
+
+    fn session_id(&self) -> &str {
+        match self.conversation_id.trim() {
+            "" => "unknown",
+            id => id,
+        }
+    }
+
+    /// What the person asked for in this turn.
+    fn request(&self, root: &Path) -> String {
+        let sent = |key: &str| self.extra.get(key).and_then(Value::as_str);
+        let request = self
+            .last_user_input
+            .as_deref()
+            .or_else(|| sent("prompt"))
+            .or_else(|| sent("userPrompt"))
+            .map(agy_transcript::clean_user_prompt)
+            .filter(|text| !text.is_empty())
+            .or_else(|| {
+                let transcript = self.transcript_path.as_deref()?;
+                let path = agy_transcript::resolve_transcript_path(root, transcript).ok()?;
+                agy_transcript::latest_user_prompt(&path)
+            });
+        capture_text::retrieval_query(&request.unwrap_or_default())
+    }
+}
+
+/// AGY parses hook output strictly: an unknown key makes all of it invalid.
 #[derive(Debug, Clone, Default, Serialize)]
 struct AgyHookOutput {
-    #[serde(rename = "injectSteps", skip_serializing_if = "Option::is_none")]
-    inject_steps: Option<Vec<Value>>,
+    #[serde(rename = "injectSteps", skip_serializing_if = "Vec::is_empty")]
+    inject_steps: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    decision: Option<String>,
+    decision: Option<&'static str>,
 }
 
 pub fn run_hook(kind: AgyHookKind, fallback_root: &Path) -> Result<()> {
@@ -62,75 +104,41 @@ pub fn run_hook(kind: AgyHookKind, fallback_root: &Path) -> Result<()> {
         serde_json::from_value(raw.clone()).context("failed to decode AGY hook input")?;
     let root = match resolve_root(&input, fallback_root) {
         Ok(Some(root)) => root,
-        Ok(None) => return write_output(&AgyHookOutput::default()),
+        // No Membrick install covers this folder: nothing to recall or capture.
+        Ok(None) => return write_output(kind, AgyHookOutput::default()),
         Err(error) => {
             tracing::warn!("Membrick AGY hook skipped: {error:#}");
-            return write_output(&AgyHookOutput::default());
+            return write_output(kind, AgyHookOutput::default());
         }
     };
-    let session_id = if input.conversation_id.is_empty() {
-        "unknown"
-    } else {
-        &input.conversation_id
-    };
-    crate::integrations::provider_lifecycle::note_activity(
-        &root,
-        RecordingProvider::Agy.as_str(),
-        Some(&input.conversation_id),
-    );
-    // The MCP search dispatch inherits this session when the agent does not
-    // pass session_id explicitly. Skip the "unknown" placeholder; the
-    // conversation-state store opens without touching the index (a full
-    // MemoryService open would load it); skipped until memory exists so
-    // hooks never create store directories for memory-less projects.
-    // Fail-open: the write never breaks the hook.
-    if !input.conversation_id.is_empty() {
-        let memory = crate::integrations::mcp_index::shared_memory_root(&root);
-        if memory.exists() {
-            crate::memory_api::MemoryService::note_active_session_at_path(
-                &memory,
-                RecordingProvider::Agy.as_str(),
-                session_id,
-            );
-        }
-    }
-    if let Err(error) = record_event_if_enabled(
-        RecordingProvider::Agy,
-        &root,
-        session_id,
-        kind.event_name(),
-        raw,
-    ) {
-        tracing::warn!("Membrick AGY session recording failed open: {error:#}");
-    }
-    let mut output = handle_hook_with_backend(
-        kind,
-        &input,
-        &root,
-        crate::integrations::mcp_tools::MemoryBackend::Resident,
-    )
-    .unwrap_or_else(|error| {
+    let started = Instant::now();
+    let shows_notice = kind == AgyHookKind::SessionStart || input.starts_turn(kind);
+    let mut output = run_with_budget(kind, input, raw, &root).unwrap_or_else(|error| {
         tracing::warn!("Membrick AGY hook failed open: {error:#}");
         AgyHookOutput::default()
     });
-    if kind == AgyHookKind::Stop && !input.conversation_id.is_empty() {
-        let memory = crate::integrations::mcp_index::shared_memory_root(&root);
-        if memory.exists() {
-            crate::memory_api::MemoryService::deactivate_session_at_path(
-                &memory,
-                RecordingProvider::Agy.as_str(),
-                &input.conversation_id,
-            );
+    write_timing_record(
+        &root,
+        kind,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &output,
+    );
+    if shows_notice {
+        if let Some(notice) = crate::updater::take_update_notice() {
+            // Shown to the person; the model reads nothing.
+            output.inject_steps.push(json!({
+                "systemMessage": {"systemMessage": "", "metadata": {"user_markdown": notice}}
+            }));
         }
     }
+    write_output(kind, output)
+}
+
+fn write_output(kind: AgyHookKind, mut output: AgyHookOutput) -> Result<()> {
     if kind == AgyHookKind::PreToolUse {
-        // AGY's PreToolUse schema accepts the decision field but does not
-        // accept injectSteps. Memory injection belongs to PreInvocation.
-        output.inject_steps = None;
-        // AGY's PreToolUse contract requires a `decision`; Membrick never
-        // gates tool execution, so always allow explicitly rather than
-        // omitting the field (which AGY would otherwise treat as a deny).
-        output.decision = Some("allow".to_string());
+        // Membrick never gates a tool, and says so rather than leaving the
+        // decision out.
+        output.decision = Some("allow");
     }
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer(&mut stdout, &output)?;
@@ -138,503 +146,401 @@ pub fn run_hook(kind: AgyHookKind, fallback_root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn run_with_budget(
+    kind: AgyHookKind,
+    input: AgyHookInput,
+    raw: Value,
+    root: &Path,
+) -> Result<AgyHookOutput> {
+    let root = root.to_path_buf();
+    hook_settings::run_with_budget(
+        hook_settings::hook_timeout_ms(&root),
+        kind == AgyHookKind::Stop,
+        move || {
+            observe(kind, &input, raw, &root);
+            handle_hook_with_backend(kind, &input, &root, MemoryBackend::Resident)
+        },
+    )
+    .with_context(|| format!("Membrick {} hook", kind.event_name()))
+}
+
+fn write_timing_record(root: &Path, kind: AgyHookKind, elapsed_ms: f64, output: &AgyHookOutput) {
+    let Some(path) = hook_settings::hook_timings_path(root) else {
+        return;
+    };
+    let operation = match kind {
+        AgyHookKind::SessionStart | AgyHookKind::PreInvocation => "retrieve",
+        AgyHookKind::PreToolUse | AgyHookKind::PostToolUse | AgyHookKind::PostInvocation => {
+            "observe"
+        }
+        AgyHookKind::Stop => "capture",
+    };
+    let context_bytes: usize = output
+        .inject_steps
+        .iter()
+        .filter_map(|step| step.pointer("/systemMessage/systemMessage")?.as_str())
+        .map(str::len)
+        .sum();
+    let record = json!({
+        "event_name": kind.event_name(),
+        "operation": operation,
+        "elapsed_ms": elapsed_ms,
+        "context_bytes": context_bytes,
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(format!("{record}\n").as_bytes());
+    }
+}
+
+/// Note the session as active and record the event. Never breaks the hook.
+fn observe(kind: AgyHookKind, input: &AgyHookInput, raw: Value, root: &Path) {
+    let provider = RecordingProvider::Agy;
+    let known_session = (!input.conversation_id.trim().is_empty()).then(|| input.session_id());
+    crate::integrations::provider_lifecycle::note_activity(root, provider.as_str(), known_session);
+    // A search without a session ID takes this one. The session stays active
+    // after `Stop`, which AGY runs at the end of every turn, not of the session.
+    let memory = crate::integrations::mcp_index::shared_memory_root(root);
+    if let Some(session_id) = known_session.filter(|_| memory.exists()) {
+        MemoryService::note_active_session_at_path(&memory, provider.as_str(), session_id);
+    }
+    let (event_name, payload) = recorded_event(kind, input, raw);
+    if let Err(error) =
+        record_event_if_enabled(provider, root, input.session_id(), event_name, payload)
+    {
+        tracing::warn!("Membrick AGY session recording failed open: {error:#}");
+    }
+}
+
+/// The event under the names that telemetry and session replay read for every
+/// provider. The start of a turn is recorded as the prompt that it is.
+fn recorded_event(
+    kind: AgyHookKind,
+    input: &AgyHookInput,
+    mut raw: Value,
+) -> (&'static str, Value) {
+    let mut event_name = kind.event_name();
+    if let Some(request) = input
+        .last_user_input
+        .as_deref()
+        .filter(|_| input.starts_turn(kind))
+    {
+        event_name = "UserPromptSubmit";
+        raw["prompt"] = agy_transcript::clean_user_prompt(request).into();
+    }
+    if let Some(call) = &input.tool_call {
+        raw["tool_name"] = call.get("name").cloned().unwrap_or_default();
+        raw["tool_input"] = call.get("args").cloned().unwrap_or_default();
+    }
+    (event_name, raw)
+}
+
 fn handle_hook_with_backend(
     kind: AgyHookKind,
     input: &AgyHookInput,
     root: &Path,
-    backend: crate::integrations::mcp_tools::MemoryBackend,
+    backend: MemoryBackend,
 ) -> Result<AgyHookOutput> {
+    if kind == AgyHookKind::Stop {
+        record_usage(input, root);
+    }
     if !membrick_enabled(RecordingProvider::Agy, root)? {
         return Ok(AgyHookOutput::default());
     }
-    if kind == AgyHookKind::Stop {
-        if let Some(ref path) = input.transcript_path {
-            let path = resolve_transcript_path(root, path)?;
-            let session_id = if input.conversation_id.is_empty() {
-                "unknown"
-            } else {
-                &input.conversation_id
-            };
-            if let Err(error) = record_transcript_usage_if_available(
-                RecordingProvider::Agy,
-                root,
-                session_id,
-                Some(&path),
-                None,
-                None,
-                None,
-                "agy-transcript",
-            ) {
-                tracing::warn!("AGY transcript usage capture failed open: {error:#}");
-            }
-            let _ = capture_transcript(root, session_id, &path, backend);
+    let (event_name, query) = match kind {
+        AgyHookKind::Stop => {
+            capture(input, root, backend)?;
+            return Ok(AgyHookOutput::default());
         }
-        return Ok(AgyHookOutput::default());
-    }
-    // Tool hooks are recorded for telemetry only; they never retrieve.
-    if matches!(
-        kind,
-        AgyHookKind::PreToolUse | AgyHookKind::PostToolUse | AgyHookKind::PostInvocation
-    ) {
-        return Ok(AgyHookOutput::default());
-    }
-    if is_retrieval_hook(kind)
-        && !crate::integrations::session_recording::automatic_retrieval_enabled(root)
-    {
-        return Ok(AgyHookOutput::default());
-    }
-    let query_from_extra = input
-        .extra
-        .get("prompt")
-        .and_then(Value::as_str)
-        .or_else(|| input.extra.get("userPrompt").and_then(Value::as_str))
-        .or_else(|| {
-            input
-                .tool_call
-                .as_ref()
-                .and_then(|v| v.get("name"))
-                .and_then(Value::as_str)
-        })
-        .map(|s| s.to_string());
-
-    let transcript_path = input
-        .transcript_path
-        .as_ref()
-        .map(|path| resolve_transcript_path(root, path))
-        .transpose()?;
-
-    let query = query_from_extra
-        .or_else(|| {
-            transcript_path
-                .as_deref()
-                .and_then(extract_latest_user_prompt)
-        })
-        .unwrap_or_default();
-
-    if query.trim().is_empty() {
-        return Ok(AgyHookOutput::default());
-    }
-    let started = std::time::Instant::now();
-    let hook_session_id =
-        (!input.conversation_id.is_empty()).then_some(input.conversation_id.as_str());
-    let results = crate::integrations::mcp_tools::search_hook_documents_with_backend(
+        _ if !automatic_retrieval_enabled(root) => return Ok(AgyHookOutput::default()),
+        AgyHookKind::SessionStart => (kind.event_name(), SESSION_START_QUERY.to_string()),
+        _ if input.starts_turn(kind) => ("UserPromptSubmit", input.request(root)),
+        // Tool hooks and later model calls are recorded; they never retrieve.
+        _ => return Ok(AgyHookOutput::default()),
+    };
+    let context = recalled_context(
         root,
         RecordingProvider::Agy.as_str(),
-        hook_session_id,
+        event_name,
+        input.session_id(),
         &query,
-        5,
+        RecallIdentity::default(),
         backend,
-    );
-    let _ = crate::telemetry::record_project_query(
-        root,
-        started.elapsed().as_millis() as u64,
-        results.is_err(),
-        results.as_ref().is_ok_and(|value| {
-            value
-                .get("results")
-                .and_then(Value::as_array)
-                .is_none_or(Vec::is_empty)
-        }),
-    );
-    let mut context = String::new();
-    for result in results?
-        .get("results")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let source = result
-            .get("source")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let content = result
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        if !content.is_empty() {
-            let bounded_content = truncate_utf8(content, 4_000);
-            context.push_str(&format!("\n- Source: {}\n  {}\n", source, bounded_content));
-        }
-        if context.len() > 8_000 {
-            break;
-        }
-    }
-    if context.is_empty() {
-        return Ok(AgyHookOutput::default());
-    }
+    )?;
     Ok(AgyHookOutput {
-        inject_steps: Some(vec![serde_json::json!({
-            "ephemeralMessage": capture_text::mark_memory_context(&context)
-        })]),
+        inject_steps: context
+            .map(|context| json!({"systemMessage": {"systemMessage": context}}))
+            .into_iter()
+            .collect(),
         decision: None,
     })
 }
 
-/// One AGY transcript step as captured text. The user's input and the
-/// planner's response are kept whole; other steps, such as tool calls and
-/// their output, keep only their start and end. Steps with no content and
-/// injected memory context are dropped.
-fn transcript_step_text(index: usize, line: &str) -> Option<String> {
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        let line = capture_text::clip(line.trim(), capture_text::MAX_TOOL_INPUT_BYTES);
-        return Some(format!(
-            "AGY transcript record {index} [raw-record]\n{line}"
-        ));
+fn record_usage(input: &AgyHookInput, root: &Path) {
+    let Some(transcript) = input.transcript_path.as_deref() else {
+        return;
     };
-    let event_type = value
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("raw-record");
-    let content = value.get("content").map(|content| match content {
-        Value::String(text) => text.clone(),
-        other => serde_json::to_string(other).unwrap_or_default(),
-    })?;
-    let content = capture_text::strip_memory_context(&content);
-    let content = content.trim();
-    if content.is_empty() {
-        return None;
+    let recorded = agy_transcript::resolve_transcript_path(root, transcript).and_then(|path| {
+        record_transcript_usage_if_available(
+            RecordingProvider::Agy,
+            root,
+            input.session_id(),
+            Some(&path),
+            None,
+            None,
+            None,
+            "agy-transcript",
+        )
+    });
+    if let Err(error) = recorded {
+        tracing::warn!("AGY transcript usage capture failed open: {error:#}");
     }
-    let content = match event_type {
-        "USER_INPUT" | "PLANNER_RESPONSE" => content.to_string(),
-        _ => capture_text::clip(content, capture_text::MAX_TOOL_OUTPUT_BYTES),
-    };
-    Some(format!(
-        "AGY transcript record {index} [{event_type}]\n{content}"
-    ))
 }
 
-fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let end = text
-        .char_indices()
-        .map(|(index, _)| index)
-        .take_while(|&index| index < max_bytes)
-        .last()
-        .unwrap_or(0);
-    &text[..end]
-}
-
-fn clean_user_prompt(text: &str) -> String {
-    let text = if let Some(start) = text.find("<USER_REQUEST>") {
-        let after = &text[start + "<USER_REQUEST>".len()..];
-        if let Some(end) = after.find("</USER_REQUEST>") {
-            &after[..end]
-        } else {
-            after
-        }
-    } else {
-        text
-    };
-    let prefix = "Benchmark instruction: answer the user directly from the conversation context. Do not call tools, inspect files, inspect configuration, or access MCP servers.";
-    let text = text.strip_prefix(prefix).unwrap_or(text);
-    text.trim().to_string()
-}
-
-fn extract_latest_user_prompt(transcript_path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(transcript_path).ok()?;
-    for line in content.lines().rev() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(line) {
-            let step_type = value.get("type").and_then(Value::as_str).unwrap_or("");
-            if step_type == "USER_INPUT" {
-                if let Some(text) = value.get("content").and_then(Value::as_str) {
-                    let cleaned = clean_user_prompt(text);
-                    if !cleaned.is_empty() {
-                        return Some(cleaned);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn is_retrieval_hook(kind: AgyHookKind) -> bool {
-    matches!(kind, AgyHookKind::PreInvocation)
-}
-
-fn capture_transcript(
-    root: &Path,
-    session_id: &str,
-    transcript_path: &Path,
-    backend: crate::integrations::mcp_tools::MemoryBackend,
-) -> Result<()> {
-    let content = std::fs::read_to_string(transcript_path)?;
-    let project_id = crate::ids::stable_doc_id_from_source(&root.to_string_lossy())
-        .trim_start_matches("doc:")
-        .to_string();
-    let mut summary = Vec::new();
-    for (index, line) in content.lines().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        summary.extend(transcript_step_text(index, line));
-    }
-    if summary.is_empty() {
+/// Hand the transcript to the resident, which stores what was added since the
+/// last capture and retries on its own if that fails.
+fn capture(input: &AgyHookInput, root: &Path, backend: MemoryBackend) -> Result<()> {
+    let Some(transcript) = input.transcript_path.as_deref() else {
         return Ok(());
-    }
-    let body = summary.join("\n\n");
-    let source = format!("agy://{project_id}/{session_id}/session-context");
-    let mut filters = std::collections::BTreeMap::new();
-    filters.insert("provider".to_string(), "agy".to_string());
-    filters.insert("project_id".to_string(), project_id.clone());
-    filters.insert("session_id".to_string(), session_id.to_string());
-    filters.insert("document_type".to_string(), "session-context".to_string());
-    filters.insert("source_type".to_string(), "session-memory".to_string());
-
-    let context = crate::source::SourceDocument {
-        doc_id: crate::ids::stable_doc_id_from_source(&source),
-        source,
-        content: format!("AGY session context\n{body}").into(),
-        concept: "session-context".to_string(),
-        group_id: Some(format!("agy-session:{project_id}:{session_id}")),
-        headings: vec!["session-context".to_string()],
-        links: vec![],
-        timestamp: Some(current_timestamp()),
-        doc_length: body.len(),
-        author_agent: Some("agy".to_string()),
-        filters,
-        key_phrases: Vec::new(),
-        key_phrase_extraction_hash: String::new(),
     };
-    crate::integrations::mcp_tools::upsert_hook_documents_with_backend(
-        root,
-        "agy",
-        session_id,
-        vec![context],
-        backend,
-    )
-}
-
-#[cfg(test)]
-fn handle_hook(kind: AgyHookKind, input: &AgyHookInput, root: &Path) -> Result<AgyHookOutput> {
-    handle_hook_with_backend(
-        kind,
-        input,
-        root,
-        crate::integrations::mcp_tools::MemoryBackend::InProcess,
-    )
-}
-
-fn current_timestamp() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or_default();
-    chrono::DateTime::from_timestamp(seconds, 0)
-        .map(|timestamp| timestamp.to_rfc3339())
-        .unwrap_or_else(|| "1970-01-01T00:00:00+00:00".to_string())
-}
-
-fn resolve_root(input: &AgyHookInput, fallback: &Path) -> Result<Option<PathBuf>> {
-    let candidate = input
-        .workspace_paths
-        .first()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| fallback.to_path_buf());
-    crate::state_paths::find_project_root(&candidate)
-}
-
-fn write_output(output: &AgyHookOutput) -> Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, output)?;
-    stdout.write_all(b"\n")?;
+    let transcript = agy_transcript::resolve_transcript_path(root, transcript)?;
+    let provider = RecordingProvider::Agy;
+    let session_id = input.session_id();
+    if backend.is_resident() {
+        return crate::integrations::mcp_tools::submit_transcript_capture(
+            root,
+            provider.as_str(),
+            "outcome",
+            json!({
+                "session_id": session_id,
+                "transcript_path": transcript,
+                "cwd": root.canonicalize()?,
+            }),
+        );
+    }
+    let state_dir = crate::integrations::session_recording::provider_state_dir(provider, root);
+    transcript_cursor::replay_batches(&state_dir, session_id, &transcript, |slice| {
+        let documents = agy_transcript::capture_documents(root, session_id, "outcome", slice)?;
+        if documents.is_empty() {
+            return Ok(());
+        }
+        crate::integrations::mcp_tools::upsert_hook_documents_with_backend(
+            root,
+            provider.as_str(),
+            session_id,
+            documents,
+            backend,
+        )
+    })?;
     Ok(())
 }
 
-fn resolve_transcript_path(root: &Path, transcript_path: &Path) -> Result<PathBuf> {
-    let root = root.canonicalize()?;
-    let transcript_path = transcript_path.canonicalize().with_context(|| {
-        format!(
-            "failed to resolve AGY transcript path {}",
-            transcript_path.display()
-        )
-    })?;
-    if transcript_path.starts_with(&root) {
-        return Ok(transcript_path);
-    }
-    let settings_path = root.join(".membrick/settings.toml");
-    let settings = std::fs::read_to_string(&settings_path)
-        .with_context(|| format!("cannot read {}", settings_path.display()))?;
-    let settings: toml::Value = toml::from_str(&settings)?;
-    let transcript_root = settings
-        .get("hooks")
-        .and_then(|hooks| hooks.get("agy_transcript_dir"))
-        .and_then(toml::Value::as_str)
-        .context("set hooks.agy_transcript_dir in .membrick/settings.toml to capture AGY transcripts outside the project")?;
-    let transcript_root = PathBuf::from(transcript_root);
-    let agy_transcript_root = if transcript_root.is_absolute() {
-        transcript_root
-    } else {
-        root.join(transcript_root)
-    };
-    resolve_transcript_path_with_root(&root, &transcript_path, &agy_transcript_root)
-}
-
-fn resolve_transcript_path_with_root(
-    root: &Path,
-    transcript_path: &Path,
-    agy_transcript_root: &Path,
-) -> Result<PathBuf> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("failed to resolve AGY project root {}", root.display()))?;
-    let transcript_path = transcript_path.canonicalize().with_context(|| {
-        format!(
-            "failed to resolve AGY transcript path {}",
-            transcript_path.display()
-        )
-    })?;
-    if transcript_path.starts_with(&root) {
-        return Ok(transcript_path);
-    }
-    let agy_transcript_root = agy_transcript_root.canonicalize().with_context(|| {
-        format!(
-            "failed to resolve AGY transcript root {}",
-            agy_transcript_root.display()
-        )
-    })?;
-    if !transcript_path.starts_with(&agy_transcript_root) {
-        anyhow::bail!(
-            "AGY transcript path is outside the project root and AGY transcript root: {}",
-            transcript_path.display()
-        )
-    }
-    Ok(transcript_path)
+fn resolve_root(input: &AgyHookInput, fallback: &Path) -> Result<Option<PathBuf>> {
+    let start = input
+        .workspace_paths
+        .first()
+        .map_or(fallback, PathBuf::as_path);
+    crate::state_paths::find_project_root(start)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Unique per call. The counter keeps parallel tests apart when the clock
-    /// returns the same value twice.
-    fn test_nonce() -> String {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        format!("{}-{timestamp}-{id}", std::process::id())
-    }
+    struct Project(PathBuf);
+    impl Project {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!("membrick-agy-hook-{nanos}-{id}"));
+            std::fs::create_dir_all(root.join(".membrick")).unwrap();
+            Self(root.canonicalize().unwrap())
+        }
 
-    #[test]
-    fn uses_current_agy_event_names() {
-        assert_eq!(AgyHookKind::PreToolUse.event_name(), "PreToolUse");
-        assert_eq!(AgyHookKind::Stop.event_name(), "Stop");
-    }
+        /// A payload with the fields AGY 1.6.4 sends.
+        fn input(&self, extra: Value) -> AgyHookInput {
+            let mut payload = json!({
+                "conversationId": "9a4af735",
+                "rootConversationId": "9a4af735",
+                "cwd": self.0,
+                "workspacePaths": [self.0],
+                "transcriptPath": self.0.join("transcript_full.jsonl"),
+                "artifactDirectoryPath": self.0,
+                "modelName": "gemini",
+                "lastUserInput": "Why does the zephyr module use a ring buffer?",
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                payload[key] = value.clone();
+            }
+            serde_json::from_value(payload).unwrap()
+        }
 
-    #[test]
-    fn parses_sanitized_runtime_transcript_fixture() {
-        let transcript = include_str!("../../../tests/fixtures/runtime_transcripts/agy.jsonl");
-        let events = transcript
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(events.len(), 4);
-        assert_eq!(events[0]["type"], "USER_INPUT");
-        assert!(events.iter().any(|event| event["type"] == "CHECKPOINT"));
-        assert!(events.iter().any(|event| {
-            event["content"]
-                .as_str()
+        fn append(&self, steps: &[Value]) {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.0.join("transcript_full.jsonl"))
+                .unwrap();
+            for step in steps {
+                writeln!(file, "{step}").unwrap();
+            }
+        }
+
+        fn hook(&self, kind: AgyHookKind, extra: Value) -> AgyHookOutput {
+            handle_hook_with_backend(kind, &self.input(extra), &self.0, MemoryBackend::InProcess)
+                .unwrap()
+        }
+
+        fn search(&self, query: &str) -> Vec<Value> {
+            crate::integrations::mcp_tools::search_hook_documents_with_backend(
+                &self.0,
+                "agy",
+                Some("another-session"),
+                query,
+                10,
+                MemoryBackend::InProcess,
+            )
+            .unwrap()["results"]
+                .as_array()
+                .cloned()
                 .unwrap_or_default()
-                .contains("default route")
-        }));
+        }
+    }
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn first_turn() -> Vec<Value> {
+        vec![
+            json!({"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nWhy does the zephyr module use a ring buffer?\n</USER_REQUEST>"}),
+            json!({"step_index":1,"type":"RUN_COMMAND","content":"quokkaoutput 42\napi_key=supersecret99"}),
+            json!({"step_index":2,"type":"PLANNER_RESPONSE","content":"The zephyr locks were slow, so a ring buffer replaced them.","input_tokens":1200,"cache_read_tokens":0,"output_tokens":40}),
+        ]
     }
 
     #[test]
-    fn clean_user_prompt_extracts_user_request() {
-        let raw = "<USER_REQUEST>\nhello world\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n...</ADDITIONAL_METADATA>";
-        assert_eq!(clean_user_prompt(raw), "hello world");
+    fn a_turn_is_saved_and_recalled_once_in_the_next_one() {
+        let project = Project::new();
+        project.append(&first_turn());
+        assert!(project
+            .hook(AgyHookKind::Stop, json!({}))
+            .decision
+            .is_none());
+
+        let output = project.hook(AgyHookKind::PreInvocation, json!({"invocationNum": 0}));
+        let context = output.inject_steps[0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap();
+        assert!(context.contains("a ring buffer replaced them"), "{context}");
+        assert!(context.contains("Memory status:"), "{context}");
+        assert!(!context.contains("supersecret99"), "{context}");
+
+        for (kind, extra) in [
+            (AgyHookKind::PreInvocation, json!({"invocationNum": 1})),
+            (AgyHookKind::PostInvocation, json!({"invocationNum": 0})),
+            (AgyHookKind::PreToolUse, json!({"toolCall": {"name": "ls"}})),
+        ] {
+            assert!(project.hook(kind, extra).inject_steps.is_empty());
+        }
     }
 
     #[test]
-    fn truncates_memory_at_a_valid_utf8_boundary() {
-        let content = format!("{}é", "a".repeat(3_999));
-        let truncated = truncate_utf8(&content, 4_000);
-        assert_eq!(truncated.len(), 3_999);
-        assert!(truncated.is_char_boundary(truncated.len()));
-        assert_eq!(truncated, "a".repeat(3_999));
+    fn every_turn_is_a_memory_with_its_request_and_reply() {
+        let project = Project::new();
+        project.append(&first_turn());
+        project.hook(AgyHookKind::Stop, json!({}));
+        project.append(&[
+            json!({"step_index":3,"type":"USER_INPUT","content":"Name the wombat timeout."}),
+            json!({"step_index":4,"type":"PLANNER_RESPONSE","content":"The wombat timeout is 30 seconds."}),
+        ]);
+        project.hook(AgyHookKind::Stop, json!({}));
+
+        let results = project.search("quokkaoutput");
+        let turn = results
+            .iter()
+            .find(|result| result["content"].as_str().unwrap().contains("quokkaoutput"))
+            .unwrap();
+        assert!(!turn["content"].as_str().unwrap().contains("wombat"));
+        let shown = turn.to_string();
+        assert!(shown.contains("a ring buffer replaced them"), "{shown}");
+        assert!(turn["source"].as_str().unwrap().starts_with("agy://"));
+        assert!(project
+            .search("wombat timeout")
+            .iter()
+            .any(|result| result["content"]
+                .as_str()
+                .unwrap()
+                .contains("wombat timeout is 30")));
     }
 
     #[test]
-    fn transcript_path_must_be_inside_project_root() {
-        let nonce = test_nonce();
-        let root = std::env::temp_dir().join(format!("membrick-agy-root-{nonce}"));
-        let outside = std::env::temp_dir().join(format!("membrick-agy-transcript-{nonce}"));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(&outside, "{}").unwrap();
-        let agy_root = std::env::temp_dir().join(format!("membrick-agy-brain-{nonce}"));
-        std::fs::create_dir_all(&agy_root).unwrap();
-        let result = resolve_transcript_path_with_root(&root, &outside, &agy_root);
-        assert!(result.is_err());
-        std::fs::remove_file(outside).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(agy_root).unwrap();
+    fn a_new_session_is_reminded_of_earlier_work() {
+        let project = Project::new();
+        assert!(project
+            .hook(AgyHookKind::SessionStart, json!({}))
+            .inject_steps
+            .is_empty());
+        project.append(&[
+            json!({"step_index":0,"type":"USER_INPUT","content":"List the decisions."}),
+            json!({"step_index":1,"type":"PLANNER_RESPONSE","content":"The decisions and changes are implemented."}),
+        ]);
+        project.hook(AgyHookKind::Stop, json!({}));
+        let output = project.hook(AgyHookKind::SessionStart, json!({"conversationId": "new"}));
+        assert!(output.inject_steps[0].to_string().contains("implemented"));
     }
 
     #[test]
-    fn transcript_path_may_be_inside_agy_transcript_root() {
-        let nonce = test_nonce();
-        let root = std::env::temp_dir().join(format!("membrick-agy-root-{nonce}"));
-        let agy_root = std::env::temp_dir().join(format!("membrick-agy-brain-{nonce}"));
-        let transcript = agy_root.join("conversation/system_generated/logs/transcript_full.jsonl");
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(&transcript, "{}").unwrap();
-
-        let resolved = resolve_transcript_path_with_root(&root, &transcript, &agy_root).unwrap();
-        assert_eq!(resolved, transcript.canonicalize().unwrap());
-
-        std::fs::remove_file(transcript).unwrap();
-        std::fs::remove_dir_all(agy_root).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+    fn the_request_falls_back_to_the_transcript() {
+        let project = Project::new();
+        project.append(&first_turn());
+        for (extra, request) in [
+            (
+                json!({"lastUserInput": "<USER_REQUEST>\nsent\n</USER_REQUEST>"}),
+                "sent",
+            ),
+            (json!({"lastUserInput": null, "prompt": "older"}), "older"),
+            (
+                json!({"lastUserInput": ""}),
+                "Why does the zephyr module use a ring buffer?",
+            ),
+        ] {
+            assert_eq!(project.input(extra).request(&project.0), request);
+        }
     }
 
     #[test]
-    fn project_transcript_does_not_require_an_existing_agy_root() {
-        let nonce = test_nonce();
-        let root = std::env::temp_dir().join(format!("membrick-agy-root-{nonce}"));
-        let transcript = root.join("transcript.jsonl");
-        let missing_agy_root = root.join("missing-brain");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(&transcript, "{}").unwrap();
-
-        let resolved = resolve_transcript_path_with_root(&root, &transcript, &missing_agy_root);
-        assert_eq!(resolved.unwrap(), transcript.canonicalize().unwrap());
-
-        std::fs::remove_file(transcript).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+    fn events_are_recorded_under_shared_names() {
+        let project = Project::new();
+        let recorded = |kind, extra| recorded_event(kind, &project.input(extra), json!({}));
+        let (name, payload) = recorded(AgyHookKind::PreInvocation, json!({}));
+        assert_eq!(name, "UserPromptSubmit");
+        assert!(payload["prompt"].as_str().unwrap().contains("ring buffer"));
+        let (name, _) = recorded(AgyHookKind::PreInvocation, json!({"invocationNum": 2}));
+        assert_eq!(name, "PreInvocation");
+        let (name, payload) = recorded(
+            AgyHookKind::PreToolUse,
+            json!({"toolCall": {"id": "1", "name": "run_command", "args": {"CommandLine": "ls"}}}),
+        );
+        assert_eq!(name, "PreToolUse");
+        assert_eq!(payload["tool_name"], "run_command");
+        assert_eq!(payload["tool_input"]["CommandLine"], "ls");
     }
 
     #[test]
-    fn stop_hook_routes_transcript_usage_into_provider_telemetry() {
-        let nonce = test_nonce();
-        let root = std::env::temp_dir().join(format!("membrick-agy-usage-root-{nonce}"));
-        let transcript = root.join("transcript.jsonl");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            &transcript,
-            r#"{"usage":{"input_tokens":30,"output_tokens":8,"total_tokens":38}}"#,
-        )
-        .unwrap();
-
-        let input = AgyHookInput {
-            conversation_id: "agy-session".to_string(),
-            workspace_paths: vec![],
-            transcript_path: Some(transcript),
-            tool_call: None,
-            extra: Map::new(),
-        };
-        handle_hook(AgyHookKind::Stop, &input, &root).unwrap();
-
-        let status = crate::telemetry::provider_lifecycle_status(&root, "agy")
+    fn stop_reads_the_token_counts_of_the_last_reply() {
+        let project = Project::new();
+        project.append(&first_turn());
+        project.hook(AgyHookKind::Stop, json!({}));
+        let status = crate::telemetry::provider_lifecycle_status(&project.0, "agy")
             .unwrap()
             .expect("AGY Stop must emit provider telemetry");
         let usage = status
@@ -642,36 +548,36 @@ mod tests {
             .iter()
             .find(|event| event.event == "TurnUsage")
             .expect("AGY Stop must emit TurnUsage");
-        assert_eq!(usage.input_tokens, Some(30));
-        assert_eq!(usage.output_tokens, Some(8));
-        assert_eq!(usage.total_tokens, Some(38));
-
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(usage.input_tokens, Some(1200));
+        assert_eq!(usage.output_tokens, Some(40));
     }
 
     #[test]
-    fn observe_only_suppresses_automatic_agy_retrieval() {
-        let nonce = test_nonce();
-        let root = std::env::temp_dir().join(format!("membrick-agy-observe-only-{nonce}"));
-        std::fs::create_dir_all(root.join(".membrick")).unwrap();
+    fn observe_only_captures_without_recalling() {
+        let project = Project::new();
         std::fs::write(
-            root.join(".membrick/settings.toml"),
+            project.0.join(".membrick/settings.toml"),
             "[hooks]\nobserve_only = true\n",
         )
         .unwrap();
-        let input = AgyHookInput {
-            conversation_id: "agy-observe-only-session".to_string(),
-            workspace_paths: vec![],
-            transcript_path: None,
-            tool_call: None,
-            extra: Map::from_iter([(
-                "prompt".to_string(),
-                Value::String("retrieve previous deployment decision".to_string()),
-            )]),
-        };
-        let output = handle_hook(AgyHookKind::PreInvocation, &input, &root).unwrap();
-        assert!(output.inject_steps.is_none());
-        assert!(!crate::integrations::mcp_index::shared_memory_root(&root).exists());
-        std::fs::remove_dir_all(root).unwrap();
+        project.append(&first_turn());
+        project.hook(AgyHookKind::Stop, json!({}));
+        assert!(!project.search("zephyr").is_empty());
+        for kind in [AgyHookKind::SessionStart, AgyHookKind::PreInvocation] {
+            assert!(project.hook(kind, json!({})).inject_steps.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_recorded_transcript_of_the_fixture_is_captured() {
+        let project = Project::new();
+        let transcript = include_str!("../../../tests/fixtures/runtime_transcripts/agy.jsonl");
+        std::fs::write(project.0.join("transcript_full.jsonl"), transcript).unwrap();
+        project.hook(AgyHookKind::Stop, json!({}));
+        let results = project.search("routing fallback default route");
+        assert!(results.iter().any(|result| result["content"]
+            .as_str()
+            .unwrap()
+            .contains("default route")));
     }
 }

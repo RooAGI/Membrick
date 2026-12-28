@@ -23,7 +23,7 @@ pub(super) fn router() -> Router<AppState> {
             MCP_DOCUMENTS_UPSERT_PATH,
             post(provider_mcp_document_upsert),
         );
-    #[cfg(any(feature = "claude-code", feature = "codex"))]
+    #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
     let router = router
         .route(
             "/provider-memory/captures",

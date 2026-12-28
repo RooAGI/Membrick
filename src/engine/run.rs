@@ -128,7 +128,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
     }
 
     if args.recall_server.is_some() {
-        #[cfg(any(feature = "claude-code", feature = "codex"))]
+        #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
         {
             let root = args.recall_server.as_deref().expect("checked above");
             let cfg = load_config(
@@ -147,7 +147,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
                 args.max_total_bytes,
             );
         }
-        #[cfg(not(any(feature = "claude-code", feature = "codex")))]
+        #[cfg(not(any(feature = "claude-code", feature = "codex", feature = "agy")))]
         {
             anyhow::bail!("recall server requires the Claude Code or Codex feature");
         }
@@ -267,14 +267,14 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
     }
 
     if let Some(session_id) = args.recapture_session.as_deref() {
-        #[cfg(any(feature = "claude-code", feature = "codex"))]
+        #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
         {
             return run_recapture_session(&args, session_id);
         }
-        #[cfg(not(any(feature = "claude-code", feature = "codex")))]
+        #[cfg(not(any(feature = "claude-code", feature = "codex", feature = "agy")))]
         {
             let _ = session_id;
-            anyhow::bail!("session recapture requires the Claude Code or Codex feature");
+            anyhow::bail!("session recapture requires the Claude Code, Codex or AGY feature");
         }
     }
 
@@ -403,6 +403,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
     #[cfg(feature = "agy")]
     if let Some(hook) = args.agy_hook {
         let kind = match hook {
+            crate::cli::AgyHook::SessionStart => AgyHookKind::SessionStart,
             crate::cli::AgyHook::PreToolUse => AgyHookKind::PreToolUse,
             crate::cli::AgyHook::PostToolUse => AgyHookKind::PostToolUse,
             crate::cli::AgyHook::PreInvocation => AgyHookKind::PreInvocation,
@@ -1354,7 +1355,7 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
 /// CLI index diagnostics use the same MemoryService boundary as serving paths.
 /// `--recapture-session`: rebuild one session's documents from its transcript
 /// and, with `--recapture-apply`, swap them in for the stored ones.
-#[cfg(any(feature = "claude-code", feature = "codex"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
 fn run_recapture_session(args: &crate::cli::Args, session_id: &str) -> Result<()> {
     use crate::memory_api::transcript_capture::{
         rebuild_session_documents, replace_session_documents, CaptureRequest,
@@ -1363,7 +1364,8 @@ fn run_recapture_session(args: &crate::cli::Args, session_id: &str) -> Result<()
     let provider = match args.session_provider {
         crate::cli::SessionProvider::Claude => "claude",
         crate::cli::SessionProvider::Codex => "codex",
-        _ => anyhow::bail!("recapture supports the claude and codex session providers"),
+        crate::cli::SessionProvider::Agy => "agy",
+        _ => anyhow::bail!("recapture supports the claude, codex and agy session providers"),
     };
     let root = std::fs::canonicalize(&args.path)?;
     let transcript = std::fs::canonicalize(

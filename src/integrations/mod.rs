@@ -68,7 +68,9 @@ pub(crate) mod project_registry;
 pub mod recall;
 pub mod session_recording;
 
-#[cfg(any(feature = "claude-code", feature = "codex"))]
+#[cfg(any(feature = "claude-code", feature = "agy"))]
+pub(crate) mod hook_recall;
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
 mod hook_settings;
-#[cfg(any(feature = "claude-code", feature = "codex"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
 pub(crate) mod transcript_cursor;

@@ -344,6 +344,49 @@ pub(crate) fn response_item_text(item: &Value) -> Option<String> {
     ))
 }
 
+/// Replace every line that holds a credential.
+#[cfg(any(feature = "codex", feature = "agy"))]
+pub(crate) fn redact_credential_lines(text: &str) -> String {
+    let mut in_private_key = false;
+    text.lines()
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            let begins_private_key = lower.contains("-----begin") && lower.contains("private key");
+            let ends_private_key = lower.contains("-----end") && lower.contains("private key");
+            let sensitive = in_private_key
+                || begins_private_key
+                || crate::integrations::session_recording::contains_credential_material(line)
+                || [
+                    "api_key",
+                    "apikey",
+                    "api key",
+                    "access_token",
+                    "access token",
+                    "authorization:",
+                    "bearer ",
+                    "password=",
+                    "password:",
+                    "token=",
+                    "token:",
+                ]
+                .iter()
+                .any(|marker| lower.contains(marker));
+            if begins_private_key {
+                in_private_key = true;
+            }
+            if ends_private_key {
+                in_private_key = false;
+            }
+            if sensitive {
+                "[REDACTED]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -55,19 +55,39 @@ you saved the executable elsewhere):
 
 Restart AGY and open the project so it loads the new settings.
 
-At `Stop`, Membrick stores every non-empty transcript record in source order
-as an individual `SourceDocument`, including records that are not plain text.
-A linked session context is reconciled through `MemoryService`. AGY supplies
-the transcript path in its hook payload. Project-local transcripts need no
-extra setting; for AGY's centralized transcript directory, configure it in the
-project's `.membrick/settings.toml`:
+### What the hooks do
+
+Membrick works in AGY the way it does in Claude Code and Codex:
+
+- **When a session starts**, AGY is reminded of earlier decisions and open work.
+- **When you send a request**, matching memories are added before the first
+  model call. AGY runs its `PreInvocation` hook before every model call, so
+  Membrick answers only the first one of each turn.
+- **When a turn ends**, what was added to the transcript since the last capture
+  is saved as one memory: your request, the reply, the tool calls, and the
+  start and end of long tool output. Credentials are removed. The hook only
+  hands over the work. The resident server saves it and tries again if that
+  fails.
+
+A search result from an AGY session also shows what was asked and answered in
+that turn.
+
+Membrick reads transcripts only from the project and from AGY's own
+conversation folders, `brain` under `~/.gemini/antigravity-cli`,
+`~/.gemini/antigravity` and `~/.gemini/antigravity-ide`. If yours are kept
+somewhere else, name the folder in the project's `.membrick/settings.toml`:
 
 ```toml
 [hooks]
-agy_transcript_dir = "/path/to/.gemini/antigravity-cli/brain"
+agy_transcript_dir = "/path/to/conversations"
 ```
 
-This replaces environment-based transcript path discovery.
+AGY has no hook for the end of a session or for the moment before it shortens
+a long conversation. Nothing is lost, because every turn is saved when it ends.
+
+If you installed the AGY integration with an earlier version, run
+`membrick install agy .` again. That adds the session start hook and removes
+hooks left from the time Membrick was named Lint-AI.
 
 ## 3. Try it
 
