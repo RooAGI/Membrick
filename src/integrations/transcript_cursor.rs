@@ -51,6 +51,39 @@ pub(crate) fn transcript_turn_id(value: &serde_json::Value) -> Option<&str> {
         .filter(|id| !id.trim().is_empty())
 }
 
+/// Claude Code's name for a turn. It is written on user records only, so every
+/// other record belongs to the last prompt before it.
+pub(crate) fn transcript_prompt_id(value: &serde_json::Value) -> Option<&str> {
+    value
+        .get("promptId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+}
+
+fn line_prompt_id(line: &[u8]) -> Option<String> {
+    if !contains_bytes(line, b"\"promptId\"") {
+        return None;
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
+    transcript_prompt_id(&value).map(str::to_owned)
+}
+
+/// The last prompt recorded before `end`. Used once for a cursor written
+/// before prompts were tracked; later cursors store the prompt.
+fn last_prompt_id(file: &mut fs::File, end: u64) -> Result<Option<String>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut reader = BufReader::new(file.take(end));
+    let mut line = Vec::new();
+    let mut last = None;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(last);
+        }
+        last = line_prompt_id(&line).or(last);
+    }
+}
+
 /// Transcript text appended since the previous capture.
 pub(crate) struct TranscriptSlice {
     /// Complete JSONL lines starting at `start`.
@@ -64,7 +97,25 @@ pub(crate) struct TranscriptSlice {
     /// Compaction epoch of every line in this slice: the number of
     /// compactions recorded before it. A batch never spans a compaction.
     pub epoch: u64,
+    /// Claude Code prompt in effect before `start`; `None` for Codex.
+    pub prompt_id: Option<String>,
     checkpoint: serde_json::Value,
+}
+
+#[cfg(test)]
+impl TranscriptSlice {
+    /// A first capture holding `text`.
+    pub(crate) fn for_test(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            start: 0,
+            end: text.len() as u64,
+            restarted: false,
+            epoch: 0,
+            prompt_id: None,
+            checkpoint: serde_json::Value::Null,
+        }
+    }
 }
 
 /// Whether a transcript line records a context compaction. Codex writes a
@@ -245,6 +296,11 @@ fn read_next_batch_until(
     let mut reader = BufReader::new(file.take(end.saturating_sub(start)));
     let mut bytes = Vec::with_capacity(max_batch_bytes.min(64 * 1024));
     let mut compacted = false;
+    let saved_prompt = saved
+        .as_ref()
+        .and_then(|v| v.get("prompt_id"))
+        .filter(|_| start > 0);
+    let mut last_prompt = None;
     loop {
         let mut line = Vec::new();
         let read = reader
@@ -256,7 +312,16 @@ fn read_next_batch_until(
         if !bytes.is_empty() && bytes.len().saturating_add(line.len()) > max_batch_bytes {
             break;
         }
+        // A new prompt starts a new turn, and a batch never spans turns.
+        let prompt = line_prompt_id(&line);
+        let current = last_prompt
+            .as_deref()
+            .or_else(|| saved_prompt.and_then(|id| id.as_str()));
+        if !bytes.is_empty() && prompt.is_some() && prompt.as_deref() != current {
+            break;
+        }
         bytes.extend_from_slice(&line);
+        last_prompt = prompt.or(last_prompt);
         // The marker closes its epoch; the next batch starts the new one.
         if is_compaction_marker(&line) {
             compacted = true;
@@ -268,9 +333,17 @@ fn read_next_batch_until(
     }
     let complete = bytes.len();
     let mut file = reader.into_inner().into_inner();
+    let prompt_id = match saved_prompt {
+        Some(id) => id.as_str().map(str::to_owned),
+        // The resident rechecks caught-up sessions every second, so look back
+        // through the transcript only when there is text to store.
+        None if start == 0 || complete == 0 => None,
+        None => last_prompt_id(&mut file, start)?,
+    };
     let checkpoint = serde_json::json!({
         "offset": start + complete as u64,
         "epoch": epoch + u64::from(compacted),
+        "prompt_id": last_prompt.or_else(|| prompt_id.clone()),
         "transcript_anchor": transcript_anchor(&mut file, start + complete as u64)?,
     });
     Ok(TranscriptSlice {
@@ -279,6 +352,7 @@ fn read_next_batch_until(
         end: start + complete as u64,
         restarted,
         epoch,
+        prompt_id,
         checkpoint,
     })
 }
@@ -711,6 +785,79 @@ mod tests {
         let slice = read_since_last_capture(&root, "s", &transcript).unwrap();
         assert_eq!(slice.epoch, 2);
         assert!(slice.text.contains("after"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    const PROMPT_LINES: [&str; 4] = [
+        "{\"type\":\"user\",\"promptId\":\"p1\"}\n",
+        "{\"type\":\"assistant\",\"text\":\"reply\"}\n",
+        "{\"type\":\"user\",\"promptId\":\"p2\"}\n",
+        // Text that quotes a transcript names no prompt of its own.
+        "{\"type\":\"assistant\",\"input\":{\"promptId\":\"quoted\"}}\n",
+    ];
+
+    #[test]
+    fn each_batch_starts_with_the_prompt_the_previous_one_ended_with() {
+        let root = temp_dir("prompt-carry");
+        let transcript = root.join("t.jsonl");
+        fs::write(&transcript, PROMPT_LINES.concat()).unwrap();
+        let mut prompts = Vec::new();
+        replay_batches_with_limit(&root, "s", &transcript, 1, |slice| {
+            prompts.push(slice.prompt_id.clone());
+            Ok(())
+        })
+        .unwrap();
+        let prompts = prompts.iter().map(Option::as_deref).collect::<Vec<_>>();
+        assert_eq!(prompts, [None, Some("p1"), Some("p1"), Some("p2")]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_batch_ends_where_the_next_prompt_starts() {
+        let root = temp_dir("prompt-split");
+        let transcript = root.join("t.jsonl");
+        let same_prompt = "{\"type\":\"user\",\"promptId\":\"p2\",\"tool\":true}\n";
+        fs::write(&transcript, PROMPT_LINES.concat() + same_prompt).unwrap();
+        let mut batches = Vec::new();
+        replay_batches(&root, "s", &transcript, |slice| {
+            batches.push(slice.text.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            batches,
+            [
+                PROMPT_LINES[..2].concat(),
+                PROMPT_LINES[2..].concat() + same_prompt,
+            ]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cursor_without_a_saved_prompt_finds_the_last_one_before_it() {
+        let root = temp_dir("prompt-legacy-cursor");
+        let transcript = root.join("t.jsonl");
+        fs::write(&transcript, PROMPT_LINES.concat()).unwrap();
+        // A cursor written before prompts were tracked: an offset only.
+        let captured = PROMPT_LINES[..3].concat().len() as u64;
+        mark_captured(&root, "s", captured).unwrap();
+        let slice = read_since_last_capture(&root, "s", &transcript).unwrap();
+        assert_eq!(slice.text, PROMPT_LINES[3]);
+        assert_eq!(slice.prompt_id.as_deref(), Some("p2"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_replay_from_the_start_forgets_the_saved_prompt() {
+        let root = temp_dir("prompt-replay");
+        let transcript = root.join("t.jsonl");
+        fs::write(&transcript, PROMPT_LINES.concat()).unwrap();
+        replay_batches(&root, "s", &transcript, |_| Ok(())).unwrap();
+        fs::write(&transcript, PROMPT_LINES[1]).unwrap();
+        let slice = read_since_last_capture(&root, "s", &transcript).unwrap();
+        assert!(slice.restarted);
+        assert_eq!(slice.prompt_id, None);
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -41,6 +41,11 @@ evidence.
 The default detector is local and conservative. It compares claims within a
 project semantic scope using canonical subjects and predicates.
 
+Claims come only from what a person or an agent stated. In sessions recorded
+from Claude Code and Codex, the detector skips tool calls, tool output,
+reasoning and injected context. It also skips recorded file changes. A subject
+such as "it" is ignored, because it can mean something else in each memory.
+
 - Explicit replacement metadata is strongest evidence.
 - A direct correction cue can establish replacement across source types.
 - A newer changed value with the same canonical claim and source kind can be

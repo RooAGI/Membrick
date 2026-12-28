@@ -1058,6 +1058,13 @@ fn format_search_results_with_comparison_operands(
             .count();
         json!({"sides": sides, "covered_sides": covered, "total_sides": comparison_operands.len()})
     });
+    let turns = service.turn_contexts(
+        &results
+            .iter()
+            .map(|result| result.doc_id.as_str())
+            .collect::<Vec<_>>(),
+        as_of,
+    );
     let mut results = results
         .into_iter()
         .enumerate()
@@ -1146,6 +1153,22 @@ fn format_search_results_with_comparison_operands(
                 "branch": document.filters.get("branch"),
                 "revision": document.filters.get("revision"),
             });
+            // Say what was asked and answered around a tool call or output.
+            // Text the excerpt already shows is not repeated.
+            if let Some(turn) = turns.get(&result.doc_id) {
+                let shown = hit["content"].as_str().unwrap_or_default();
+                let unseen = |text: &Option<String>| {
+                    text.clone()
+                        .filter(|text| !shown.contains(text.trim_end_matches("...")))
+                };
+                let turn = crate::memory_api::TurnContext {
+                    request: unseen(&turn.request),
+                    reply: unseen(&turn.reply),
+                };
+                if turn != Default::default() {
+                    hit["turn"] = json!(turn);
+                }
+            }
             if as_of.is_some() {
                 let (valid_from, recorded_at) = crate::memory_api::document_times(document);
                 hit["valid_from"] = json!(valid_from);

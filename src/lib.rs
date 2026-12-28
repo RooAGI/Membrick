@@ -156,6 +156,7 @@ mod porter_stemmer;
 mod query_semantics;
 mod question_focus;
 mod reasoning_rules;
+mod recorded_turns;
 mod report;
 #[cfg(feature = "experimental")]
 #[path = "code_review.rs"]
@@ -169,6 +170,7 @@ mod temporal;
 mod tier1;
 mod tier1_ner_daemon;
 mod tokenizer;
+mod transcript_statements;
 mod updater;
 #[cfg(feature = "experimental")]
 mod usage;

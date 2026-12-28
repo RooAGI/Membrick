@@ -603,7 +603,7 @@ fn build_capture_documents(
     document_type: ClaudeCodeDocumentType,
     slice: &transcript_cursor::TranscriptSlice,
 ) -> Result<Vec<crate::SourceDocument>> {
-    let messages = extract_messages(&slice.text);
+    let messages = extract_messages(&slice.text, slice.prompt_id.as_deref());
     if messages.is_empty() {
         return Ok(Vec::new());
     }
@@ -652,6 +652,22 @@ fn build_capture_documents(
     )
     .into_source_document()?;
     transcript_cursor::link_provider_turn(&mut turn, capture_turn_id.as_deref());
+    // The prompt stays out of the document ID, so capturing an old transcript
+    // again updates its memories instead of duplicating them. A capture that
+    // spans prompts belongs to no single turn.
+    if let Some(prompt_id) = messages
+        .front()
+        .and_then(|message| message.prompt_id.as_ref())
+        .filter(|id| {
+            messages
+                .iter()
+                .all(|message| message.prompt_id.as_ref() == Some(id))
+        })
+    {
+        turn.filters
+            .entry("turn_id".into())
+            .or_insert_with(|| prompt_id.clone());
+    }
     transcript_cursor::assign_session_epoch(&mut turn, slice.epoch);
     if let Some(project_id) = turn.filters.get("project_id").cloned() {
         turn.filters
@@ -720,6 +736,8 @@ struct ConversationMessage {
     role: String,
     content: String,
     turn_id: Option<String>,
+    /// The `promptId` of the user request this message belongs to.
+    prompt_id: Option<String>,
 }
 
 fn structured_memory(
@@ -761,19 +779,25 @@ fn extract_structured_memory(
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read Claude transcript {}", path.display()))?;
     Ok(structured_memory(
-        &extract_messages(&text),
+        &extract_messages(&text, None),
         document_type,
         affected_paths,
     ))
 }
 
-fn extract_messages(text: &str) -> VecDeque<ConversationMessage> {
+/// `prompt_id` is the prompt in effect before `text`: a reply captured on its
+/// own names no prompt, so it takes the one the previous capture ended with.
+fn extract_messages(text: &str, prompt_id: Option<&str>) -> VecDeque<ConversationMessage> {
     let mut messages = VecDeque::new();
     let mut context_turn_id = None;
+    let mut prompt_id = prompt_id.map(str::to_owned);
     for line in text.split_inclusive('\n') {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if let Some(id) = transcript_cursor::transcript_prompt_id(&value) {
+            prompt_id = Some(id.to_owned());
+        }
         if value.get("type").and_then(Value::as_str) == Some("turn_context") {
             context_turn_id = transcript_cursor::transcript_turn_id(&value).map(str::to_owned);
         }
@@ -802,6 +826,7 @@ fn extract_messages(text: &str) -> VecDeque<ConversationMessage> {
             turn_id: transcript_cursor::transcript_turn_id(&value)
                 .map(str::to_owned)
                 .or_else(|| context_turn_id.clone()),
+            prompt_id: prompt_id.clone(),
             role: role.to_string(),
             content: redact(&content),
         });
@@ -1089,6 +1114,124 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // Claude Code writes `promptId` on user records only, tool results
+    // included. Replies and tool calls carry no turn of their own.
+    const REQUEST_ONE: &str = r#"{"type":"user","uuid":"u1","parentUuid":null,"promptId":"prompt-one","message":{"role":"user","content":"Why is startup slow?"}}"#;
+    const TOOL_CALL_ONE: &str = r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo bench startup"}}]}}"#;
+    const TOOL_RESULT_ONE: &str = r#"{"type":"user","uuid":"u2","parentUuid":"a1","promptId":"prompt-one","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"startup took 9 seconds"}]}}"#;
+    const REPLY_ONE: &str = r#"{"type":"assistant","uuid":"a2","parentUuid":"u2","message":{"role":"assistant","content":[{"type":"text","text":"The cache was rebuilt every time"}]}}"#;
+    const REQUEST_TWO: &str = r#"{"type":"user","uuid":"u3","parentUuid":"a2","promptId":"prompt-two","message":{"role":"user","content":"Fix the cache"}}"#;
+
+    /// The stored outcome containing `text`.
+    fn outcome_with(root: &Path, text: &str) -> crate::SourceDocument {
+        open_store(root)
+            .unwrap()
+            .source_documents()
+            .into_iter()
+            .find(|doc| {
+                doc.filters.get("document_type").map(String::as_str) == Some("outcome")
+                    && doc.content.contains(text)
+            })
+            .unwrap_or_else(|| panic!("no outcome contains {text:?}"))
+            .clone()
+    }
+
+    #[test]
+    fn separately_captured_replies_and_tool_calls_keep_the_turn_of_their_request() {
+        let root = temp_dir("prompt-turn");
+        let transcript = root.join("transcript.jsonl");
+        fs::write(&transcript, "").unwrap();
+        let stop = input(&root, Some(transcript.clone()), "Stop");
+        for line in [
+            REQUEST_ONE,
+            TOOL_CALL_ONE,
+            TOOL_RESULT_ONE,
+            REPLY_ONE,
+            REQUEST_TWO,
+        ] {
+            append_line(&transcript, line);
+            handle_hook_test(ClaudeHookKind::Stop, stop.clone(), &root).unwrap();
+        }
+        for (text, turn) in [
+            ("Why is startup slow?", "prompt-one"),
+            ("cargo bench startup", "prompt-one"),
+            ("startup took 9 seconds", "prompt-one"),
+            ("The cache was rebuilt every time", "prompt-one"),
+            ("Fix the cache", "prompt-two"),
+        ] {
+            assert_eq!(
+                outcome_with(&root, text)
+                    .filters
+                    .get("turn_id")
+                    .map(String::as_str),
+                Some(turn),
+                "{text}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_catch_up_capture_stores_one_memory_for_each_turn() {
+        let root = temp_dir("prompt-turn-catch-up");
+        let transcript = root.join("transcript.jsonl");
+        let lines = [
+            REQUEST_ONE,
+            TOOL_CALL_ONE,
+            TOOL_RESULT_ONE,
+            REPLY_ONE,
+            REQUEST_TWO,
+        ];
+        fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+        let stop = input(&root, Some(transcript), "Stop");
+        handle_hook_test(ClaudeHookKind::Stop, stop, &root).unwrap();
+        let first = outcome_with(&root, "Why is startup slow?");
+        let second = outcome_with(&root, "Fix the cache");
+        assert!(first.content.contains("The cache was rebuilt every time"));
+        assert!(!first.content.contains("Fix the cache"));
+        for (memory, turn) in [(first, "prompt-one"), (second, "prompt-two")] {
+            assert_eq!(
+                memory.filters.get("turn_id").map(String::as_str),
+                Some(turn)
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn text_from_two_prompts_is_not_given_either_turn() {
+        let root = temp_dir("prompt-turn-mixed");
+        let slice = transcript_cursor::TranscriptSlice::for_test(&format!(
+            "{REQUEST_ONE}\n{REQUEST_TWO}\n"
+        ));
+        let hook_input = input(&root, None, "Stop");
+        let documents =
+            build_capture_documents(&root, &hook_input, ClaudeCodeDocumentType::Outcome, &slice)
+                .unwrap();
+        assert!(!documents[0].filters.contains_key("turn_id"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_id_does_not_change_the_memory_id() {
+        // Memories stored before prompts were read must be updated, not
+        // duplicated, when their transcript is captured again.
+        let root = temp_dir("prompt-identity");
+        let stored = |line: &str| {
+            let slice = transcript_cursor::TranscriptSlice::for_test(&format!("{line}\n"));
+            let hook_input = input(&root, None, "Stop");
+            build_capture_documents(&root, &hook_input, ClaudeCodeDocumentType::Outcome, &slice)
+                .unwrap()
+                .remove(0)
+        };
+        let without = stored(&REQUEST_ONE.replace(r#""promptId":"prompt-one","#, ""));
+        let with = stored(REQUEST_ONE);
+        assert!(!without.filters.contains_key("turn_id"));
+        assert!(with.filters.contains_key("turn_id"));
+        assert_eq!(without.doc_id, with.doc_id);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn session_start_does_not_create_memory_store() {
         let root = temp_dir("session-start");
@@ -1312,7 +1455,7 @@ mod tests {
     fn parses_sanitized_runtime_transcript_fixture() {
         let transcript =
             include_str!("../../../../tests/fixtures/runtime_transcripts/claude.jsonl");
-        let messages = extract_messages(transcript);
+        let messages = extract_messages(transcript, None);
         assert!(messages.len() >= 4);
         assert!(messages
             .iter()

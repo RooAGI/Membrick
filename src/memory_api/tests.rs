@@ -6453,6 +6453,179 @@ fn agent_search_hides_expired_and_replaced_memories() {
     assert_eq!(listed["memories"][0]["content"], "captured-live");
 }
 
+/// Store one captured piece of a session, recorded after the previous one.
+fn capture(
+    service: &mut MemoryService,
+    provider: &str,
+    id: &str,
+    turn_id: Option<&str>,
+    messages: &str,
+) {
+    let mut document = direct_doc(id, id);
+    document.source = format!("{provider}://project/session/outcome");
+    document.group_id = Some(format!("{provider}-session:project:session"));
+    document.content = format!(
+        "Memory type: outcome\nParsed transcript messages in source order. Redacted.\n{messages}"
+    )
+    .into();
+    if let Some(turn_id) = turn_id {
+        document.filters.insert("turn_id".into(), turn_id.into());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    service.upsert(document);
+}
+
+fn search_captures(service: &mut MemoryService, query: &str, as_of: &SearchAsOf) -> serde_json::Value {
+    service.flush().unwrap();
+    service
+        .search_agent_cached(query, "codex", None, 10, &BTreeMap::new(), as_of)
+        .unwrap()
+}
+
+fn found_ids(payload: &serde_json::Value) -> Vec<&str> {
+    let mut ids = payload["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["doc_id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids
+}
+
+const ASKED: &str = "Message 1 [user]:\nWhy is startup slow?";
+const CALLED: &str = "Message 1 [assistant]:\n[tool call: Bash] zirconium zirconium bench";
+const PRINTED: &str = "Message 1 [user]:\n[tool result] zirconium 9 seconds";
+const PRINTED_LATER: &str = "Message 1 [user]:\n[tool result] zirconium rebuild finished without a warning";
+const ANSWERED: &str = "Message 1 [assistant]:\nThe cache was rebuilt every time.";
+
+/// The `turn` of a result, or null.
+fn turn_of<'a>(payload: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    let hit = payload["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["doc_id"] == id)
+        .unwrap_or_else(|| panic!("{id} was not found: {payload}"));
+    &hit["turn"]
+}
+
+#[test]
+fn a_tool_result_comes_with_the_request_and_the_next_reply() {
+    let mut service = service();
+    for (id, turn, messages) in [
+        ("asked", "one", ASKED),
+        ("before", "one", "Message 1 [assistant]:\nI will measure it."),
+        ("printed", "one", PRINTED),
+        ("answered", "one", ANSWERED),
+        ("last", "one", "Message 1 [assistant]:\nI also fixed the docs."),
+        ("other", "two", "Message 1 [assistant]:\nAnother turn."),
+    ] {
+        capture(&mut service, "codex", id, Some(turn), messages);
+    }
+    let payload = search_captures(&mut service, "zirconium", &SearchAsOf::default());
+    assert_eq!(
+        turn_of(&payload, "printed"),
+        &serde_json::json!({
+            "request": "Why is startup slow?",
+            "reply": "The cache was rebuilt every time."
+        }),
+        "{payload}"
+    );
+}
+
+#[test]
+fn results_of_one_turn_all_stay_and_say_its_request_once() {
+    let mut service = service();
+    for (id, messages) in [("asked", ASKED), ("called", CALLED), ("printed", PRINTED)] {
+        capture(&mut service, "codex", id, Some("one"), messages);
+    }
+    let payload = search_captures(&mut service, "zirconium", &SearchAsOf::default());
+    assert_eq!(found_ids(&payload), ["called", "printed"], "{payload}");
+    let results = payload["results"].as_array().unwrap();
+    assert_eq!(results[0]["turn"]["request"], "Why is startup slow?");
+    assert!(results[1].get("turn").is_none(), "{payload}");
+}
+
+#[test]
+fn claude_code_memories_without_a_turn_id_are_linked_by_message_order() {
+    let mut service = service();
+    for (id, messages) in [
+        ("m1", ASKED),
+        ("m2", PRINTED),
+        ("m3", ANSWERED),
+        ("m4", "Message 1 [user]:\nFix the cache"),
+        ("m5", PRINTED_LATER),
+    ] {
+        capture(&mut service, "claude-code", id, None, messages);
+    }
+    let payload = search_captures(&mut service, "zirconium", &SearchAsOf::default());
+    assert_eq!(turn_of(&payload, "m2")["request"], "Why is startup slow?");
+    assert_eq!(
+        turn_of(&payload, "m2")["reply"],
+        "The cache was rebuilt every time."
+    );
+    assert_eq!(
+        turn_of(&payload, "m5"),
+        &serde_json::json!({"request": "Fix the cache"})
+    );
+}
+
+#[test]
+fn a_turn_shows_nothing_the_search_could_not_show() {
+    let mut service = service();
+    capture(&mut service, "codex", "asked", Some("one"), ASKED);
+    capture(&mut service, "codex", "printed", Some("one"), PRINTED);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let before_the_reply = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    capture(&mut service, "codex", "answered", Some("one"), ANSWERED);
+
+    // Known then: the reply came later.
+    let earlier = SearchAsOf {
+        known_at: Some(before_the_reply),
+        ..SearchAsOf::default()
+    };
+    let payload = search_captures(&mut service, "zirconium", &earlier);
+    let turn = &payload["results"][0]["turn"];
+    assert_eq!(turn["request"], "Why is startup slow?", "{payload}");
+    assert!(turn.get("reply").is_none(), "{payload}");
+
+    // An expired reply, and the same turn ID recorded for another owner.
+    for (id, key, value) in [
+        ("answered", "expires_at_ms", "1"),
+        ("asked", USER_FILTER, "someone-else"),
+    ] {
+        let mut document = service.source_document_by_id(id).unwrap().clone();
+        document.filters.insert(key.into(), value.into());
+        service.upsert(document);
+    }
+    let payload = search_captures(&mut service, "zirconium", &SearchAsOf::default());
+    assert_eq!(found_ids(&payload), ["printed"], "{payload}");
+    assert!(payload["results"][0].get("turn").is_none(), "{payload}");
+}
+
+#[test]
+fn a_disputed_reply_is_not_repeated_beside_another_memory() {
+    let mut service = service();
+    capture(&mut service, "codex", "asked", Some("one"), ASKED);
+    capture(&mut service, "codex", "printed", Some("one"), PRINTED);
+    for (id, store) in [("answered", "Redis"), ("changed", "MongoDB")] {
+        let reply = format!("Message 1 [assistant]:\nWe use {store} for sessions.");
+        capture(&mut service, "codex", id, Some("one"), &reply);
+    }
+    service.flush().unwrap();
+    let states = service.semantic_claim_states("answered");
+    assert!(
+        states
+            .iter()
+            .any(|state| state.status != crate::semantic_relations::SemanticStatus::Current),
+        "{states:?}"
+    );
+    let payload = search_captures(&mut service, "zirconium", &SearchAsOf::default());
+    let turn = turn_of(&payload, "printed").to_string();
+    assert!(!turn.contains("Redis"), "{turn}");
+}
+
 /// Sessions, best first, for a question about a trip that `spread` mentions a
 /// little in each message and `single` mentions in one message only.
 /// `expires_at_ms` applies to every message of `spread` but the first.
