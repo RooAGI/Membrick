@@ -6,11 +6,15 @@
 //! Nothing is stored for this. A turn is read from the memories of its
 //! session, so it can never disagree with them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::memory_api::USER_FILTER;
 use crate::transcript_statements::{is_labeled_transcript, opens_with_header, said_by};
 use crate::SourceDocument;
+
+/// Marks a turn ID that was read from the transcript. The ID that Codex gives
+/// its hooks can be that of an earlier turn.
+pub(crate) const TURN_ID_FROM_TRANSCRIPT: &str = "turn_id_from_transcript";
 
 /// User messages that a harness wrote.
 const NOT_A_REQUEST: [&str; 3] = [
@@ -51,12 +55,25 @@ fn stored_turn(document: &SourceDocument) -> Option<TurnKey> {
     Some(turn_key(document, session, format!("id:{turn}")))
 }
 
-/// Claude Code turns were not stored at first. Its memories hold their
-/// messages in order, so a turn runs from one request to the next.
-fn needs_message_order(document: &SourceDocument) -> bool {
-    document.source.starts_with("claude-code://")
-        && !document.filters.contains_key("turn_id")
-        && recorded_session(document).is_some()
+/// Whether the turn of a memory has to be read from the order of messages: a
+/// turn then runs from one request to the next.
+///
+/// - Claude Code turns were not stored at first.
+/// - Codex turns were once stored as the hook named them. Hooks after a tool
+///   call often named an earlier turn, so an ID that belongs to a request is
+///   not trusted. `asked` holds those. Other IDs are mostly of subagents,
+///   which work between the messages of the session.
+fn needs_message_order(document: &SourceDocument, asked: &HashSet<&str>) -> bool {
+    let turn = document.filters.get("turn_id");
+    let unknown = match document.source.split_once("://") {
+        Some(("claude-code", _)) => turn.is_none(),
+        Some(("codex", _)) => {
+            !document.filters.contains_key(TURN_ID_FROM_TRANSCRIPT)
+                && turn.is_some_and(|turn| asked.contains(turn.as_str()))
+        }
+        _ => false,
+    };
+    unknown && recorded_session(document).is_some()
 }
 
 /// What the person asked for in a memory.
@@ -87,12 +104,18 @@ pub(crate) fn turns_in_order(
             &document.doc_id,
         )
     });
+    let asked = documents
+        .iter()
+        .filter(|document| request_in(document).is_some())
+        .filter_map(|document| document.filters.get("turn_id"))
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
     // Separate owners never share a turn.
     let mut open: HashMap<Option<&String>, &str> = HashMap::new();
     documents
         .into_iter()
         .filter_map(|document| {
-            if !needs_message_order(document) {
+            if !needs_message_order(document, &asked) {
                 return Some((document, stored_turn(document)?));
             }
             let owner = document.filters.get(USER_FILTER);

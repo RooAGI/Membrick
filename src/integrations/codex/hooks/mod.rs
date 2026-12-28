@@ -641,7 +641,8 @@ fn build_capture_documents(
     // A hook's turn ID describes its current turn, not every older turn in
     // an initial backfill. Prefer transcript attribution and only use the hook
     // fallback for a capture that contains at most one user message.
-    let capture_turn_id = if messages.iter().all(|message| message.turn_id.is_none())
+    let in_transcript = messages.iter().any(|message| message.turn_id.is_some());
+    let capture_turn_id = if !in_transcript
         && messages
             .iter()
             .filter(|message| message.role == "user")
@@ -683,6 +684,12 @@ fn build_capture_documents(
     )
     .into_source_document()?;
     transcript_cursor::link_provider_turn(&mut turn, capture_turn_id.as_deref());
+    if in_transcript && capture_turn_id.is_some() {
+        turn.filters.insert(
+            crate::recorded_turns::TURN_ID_FROM_TRANSCRIPT.into(),
+            "true".into(),
+        );
+    }
     transcript_cursor::assign_session_epoch(&mut turn, slice.epoch);
     if let Some(project_id) = turn.filters.get("project_id").cloned() {
         turn.filters
@@ -1176,6 +1183,39 @@ mod tests {
             !capture.filters.contains_key("turn_id"),
             "a capture spanning turns must not be mislabeled as the latest turn"
         );
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_turn_written_in_a_codex_message_wins_over_the_turn_of_the_hook() {
+        let root = temp_dir("message-turn");
+        let transcript = root.join("transcript.jsonl");
+        // A capture starts after the last one, so it rarely holds the
+        // `turn_context` line of its turn.
+        fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Running it."}],"internal_chat_message_metadata_passthrough":{"turn_id":"current"}}}"#,
+                "\n",
+                r#"{"type":"response_item","payload":{"type":"function_call","name":"exec","arguments":"{}","internal_chat_message_metadata_passthrough":{"turn_id":"current"}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut hook = input(&root, Some(transcript), "Stop");
+        hook.turn_id = Some("earlier".into());
+        handle_hook_test(CodexHookKind::Stop, hook, &root).unwrap();
+        let store = open_store(&root).unwrap();
+        let documents = store.source_documents();
+        let capture = documents
+            .iter()
+            .find(|doc| doc.content.contains("Running it."))
+            .unwrap();
+        assert_eq!(capture.filters["turn_id"], "current");
+        assert!(capture
+            .filters
+            .contains_key(crate::recorded_turns::TURN_ID_FROM_TRANSCRIPT));
         drop(store);
         fs::remove_dir_all(root).unwrap();
     }

@@ -47,6 +47,8 @@ pub(crate) fn transcript_turn_id(value: &serde_json::Value) -> Option<&str> {
                 .get("payload")
                 .and_then(|payload| payload.get("turn_id"))
         })
+        // Where Codex writes the turn of a single message or tool call.
+        .or_else(|| value.pointer("/payload/internal_chat_message_metadata_passthrough/turn_id"))
         .and_then(serde_json::Value::as_str)
         .filter(|id| !id.trim().is_empty())
 }
