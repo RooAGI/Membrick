@@ -36,7 +36,19 @@ try {
 
     Write-Host 'Checksum verified.'
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Copy-Item -Force $BinaryTemp $InstalledBinary
+    # Windows cannot overwrite a running program, but it can rename one.
+    Get-ChildItem -Path $InstallDir -Filter 'membrick.exe.old-*' -File |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    $OldBinary = "$InstalledBinary.old-$([guid]::NewGuid().ToString('N'))"
+    $HadBinary = Test-Path -LiteralPath $InstalledBinary
+    if ($HadBinary) { Move-Item -LiteralPath $InstalledBinary -Destination $OldBinary }
+    try {
+        Copy-Item -Force $BinaryTemp $InstalledBinary
+    } catch {
+        if ($HadBinary) { Move-Item -Force -LiteralPath $OldBinary -Destination $InstalledBinary }
+        throw
+    }
+    if ($HadBinary) { Remove-Item -Force -LiteralPath $OldBinary -ErrorAction SilentlyContinue }
     New-Item -ItemType File -Force -Path (Join-Path $InstallDir '.membrick-managed') | Out-Null
     Set-Content -NoNewline -Path (Join-Path $InstallDir 'membrick-install-method') -Value 'install_ps1'
 

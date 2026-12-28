@@ -25,6 +25,8 @@ pub(crate) struct LocalIpcRequest;
 mod resident_client_transport;
 #[path = "resident_file_queue.rs"]
 mod resident_file_queue;
+#[path = "resident_handover.rs"]
+mod resident_handover;
 #[path = "resident_lifecycle.rs"]
 mod resident_lifecycle;
 #[path = "resident_loading_gate.rs"]
@@ -34,6 +36,7 @@ mod resident_rendezvous;
 
 pub(crate) use resident_client_transport::*;
 pub(crate) use resident_file_queue::*;
+pub(crate) use resident_handover::*;
 pub(crate) use resident_lifecycle::*;
 pub(crate) use resident_loading_gate::*;
 pub(crate) use resident_rendezvous::*;

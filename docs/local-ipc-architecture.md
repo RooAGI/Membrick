@@ -149,6 +149,23 @@ shared by every provider using the same project. When all client, adapter, and
 request leases are released, the resident flushes pending writes and shuts
 down. A later provider or hook request starts a fresh resident automatically.
 
+### Handover to a newer version
+
+A resident can outlast an upgrade, because connected clients keep it running.
+The first time a Membrick process talks to a resident, it compares its own
+version with the one `/health` reports. If the resident is older, the process
+sends `POST /resident/handover` over the local socket. The resident finishes
+its requests, flushes its writes and stops, and the next request starts a
+resident of the newer version. Clients that stay connected use the new one.
+
+- An older Membrick never replaces a newer resident.
+- Only a managed resident agrees. A server you started yourself keeps running.
+- Only the Membrick CLI asks. A program that uses the library does not.
+- Residents before 0.15.0 do not know the request. On macOS and Linux they get
+  the normal stop signal instead. On Windows they stop when their last client
+  disconnects.
+- A client in a sandbox that blocks the socket uses the resident as it is.
+
 Codex can retain an MCP adapter in its long-lived daemon after the TUI or
 desktop closes. Its session-end hook stops the adapter after the last tracked
 conversation ends. If Codex closes the UI without sending that hook and keeps
@@ -194,8 +211,8 @@ MCP initialization, so `UserPromptSubmit` retries binding. Clients without a
 session binding retain the usual stdin-EOF lifecycle; Membrick cannot infer
 their owning terminal. An abrupt disconnect that does not emit `SessionEnd`
 still relies on the host closing the MCP connection. Such an adapter process
-can stay alive, but it stops keeping the resident warm once its sessions go
-idle. The Codex CLI ties its adapters to the terminal only when its managed
+can stay alive, and it keeps the resident running until its connection
+closes. The Codex CLI ties its adapters to the terminal only when its managed
 app-server daemon is off (`codex features disable daemon_auto_start`); the
 Codex app keeps that daemon, and its adapters, running by design. See the
 [Codex hook lifecycle](https://learn.chatgpt.com/docs/hooks#sessionend) for when

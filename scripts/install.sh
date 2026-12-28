@@ -145,8 +145,13 @@ else
 fi
 
 mkdir -p "$INSTALL_DIR"
-cp "$BIN_TMP" "${INSTALL_DIR}/membrick"
 BIN="${INSTALL_DIR}/membrick"
+# Move the new program into place. Writing over a program that is running
+# fails on Linux, and macOS then refuses to start the new one.
+BIN_NEW="${INSTALL_DIR}/.membrick.new.$$"
+trap 'rm -rf "$TMP_DIR" "$BIN_NEW"' EXIT INT TERM
+cp "$BIN_TMP" "$BIN_NEW"
+mv -f "$BIN_NEW" "$BIN"
 touch "${INSTALL_DIR}/.membrick-managed"
 printf '%s\n' standalone > "${INSTALL_DIR}/membrick-install-method"
 

@@ -4,11 +4,47 @@ use anyhow::Result;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// Resolve the CLI selected by a caller or binding, then look for `membrick`
-/// on PATH. The current executable is deliberately never assumed to be the
-/// Membrick CLI.
+static RUNNING_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record that this process is the Membrick CLI, not a program that uses the
+/// library.
+pub(crate) fn note_running_cli() {
+    RUNNING_CLI.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// The path of the Membrick CLI, when this process is one.
+pub(crate) fn running_cli() -> Option<PathBuf> {
+    RUNNING_CLI
+        .load(std::sync::atomic::Ordering::Acquire)
+        .then(own_executable)?
+        .ok()
+}
+
+/// The path this program was started from. After an upgrade replaced the file,
+/// this is the new program.
+pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(replaced_program)
+}
+
+/// Linux marks the path of a program whose file was replaced.
+fn replaced_program(path: PathBuf) -> PathBuf {
+    path.to_str()
+        .filter(|_| !path.exists())
+        .and_then(|path| path.strip_suffix(" (deleted)"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .unwrap_or(path)
+}
+
+/// Resolve the CLI selected by a caller or binding, then this process when it
+/// is the CLI, then look for `membrick` on PATH. Another program's executable
+/// is never assumed to be the Membrick CLI.
 pub(crate) fn resolve_resident_executable(candidate: Option<&Path>) -> Result<PathBuf> {
-    resolve_from(candidate, std::env::var_os("PATH").as_deref())
+    let running_cli = candidate.is_none().then(running_cli).flatten();
+    resolve_from(
+        candidate.or(running_cli.as_deref()),
+        std::env::var_os("PATH").as_deref(),
+    )
 }
 
 fn resolve_from(candidate: Option<&Path>, search_path: Option<&OsStr>) -> Result<PathBuf> {
@@ -86,6 +122,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_program_replaced_by_an_upgrade_is_found_again() {
+        let directory = TempDir::new();
+        let cli = directory.0.join("membrick");
+        let marked = directory.0.join("membrick (deleted)");
+        // Without a new program the path stays as it is.
+        assert_eq!(replaced_program(marked.clone()), marked);
+        write_cli(&cli);
+        assert_eq!(replaced_program(marked), cli);
+        assert_eq!(replaced_program(cli.clone()), cli);
     }
 
     fn write_cli(path: &Path) {
