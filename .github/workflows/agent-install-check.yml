@@ -58,8 +58,9 @@ jobs:
           $bin = Join-Path $env:RUNNER_TEMP 'bin'
           $project = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'project')
           ./scripts/install.ps1 -InstallDir $bin
-          Start-Process cmd -ArgumentList "/c ping -n 60 127.0.0.1 | `"$bin\membrick.exe`" --claude-code-serve `"$project`""
+          Start-Process cmd -ArgumentList "/c (ping -n 60 127.0.0.1 >nul) | `"$bin\membrick.exe`" --claude-code-serve `"$project`" 2>`"$project\error.txt`""
           Start-Sleep 3
+          Get-Content "$project\error.txt"
           Get-Process membrick
           ./scripts/install.ps1 -InstallDir $bin
           & "$bin\membrick.exe" --version
