@@ -6548,6 +6548,29 @@ fn results_of_one_turn_all_stay_and_say_its_request_once() {
 }
 
 #[test]
+fn old_codex_memories_with_the_id_of_an_earlier_turn_are_linked_by_message_order() {
+    let mut service = service();
+    for (id, turn, messages) in [
+        ("ask-1", "one", "Message 1 [user]:\nRename the parser."),
+        ("say-1", "one", "Message 1 [assistant]:\nRenamed it."),
+        ("ask-2", "two", "Message 1 [user]:\nCommit and push."),
+        // A subagent, whose request is not stored.
+        ("helper", "sub", "Message 1 [assistant]:\nThe helper looked around."),
+        ("say-2", "one", "Message 1 [assistant]:\nPushed the quokka branch."),
+    ] {
+        capture(&mut service, "codex", id, Some(turn), messages);
+    }
+    service.flush().unwrap();
+    let turns = service.turn_contexts(&["say-2"], None);
+    assert_eq!(turns["say-2"].request.as_deref(), Some("Commit and push."));
+    let turns = service.turn_contexts(&["say-1"], None);
+    assert_eq!(turns["say-1"].request.as_deref(), Some("Rename the parser."));
+    assert_eq!(turns["say-1"].reply.as_deref(), Some("Renamed it."));
+    let turns = service.turn_contexts(&["helper"], None);
+    assert_eq!(turns["helper"].request, None);
+}
+
+#[test]
 fn claude_code_memories_without_a_turn_id_are_linked_by_message_order() {
     let mut service = service();
     for (id, messages) in [
