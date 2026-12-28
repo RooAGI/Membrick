@@ -24,12 +24,12 @@
 
 **One memory for every agent. 75% fewer tokens.**
 
-8 agent harnesses. 1 shared project memory. No embedding, database, or
+9 agent harnesses. 1 shared project memory. No embedding, database, or
 server setup.
 
 Membrick is open-source, local-first **AI agent memory** for Claude Code,
-Codex, Gemini CLI, Antigravity, Muse Code, OpenClaw, Hermes, and RooAGI
-AgentFlow. It remembers your project's decisions, sessions, docs, and code
+Codex, Gemini CLI, Antigravity, GitHub Copilot CLI, Muse Code, OpenClaw,
+Hermes, and RooAGI AgentFlow. It remembers your project's decisions, sessions, docs, and code
 across sessions, and gives your agent the current answer instead of a stale
 one. One memory, shared by every agent, stored locally in your project. No
 hosted cloud, no data leaves your machine.
@@ -73,10 +73,11 @@ for Docker, HTTP, Python, Rust, and MCP setup.
 | [Codex](docs/codex.md) | Yes | Yes | Yes | Yes |
 | [Gemini CLI](docs/gemini-cli.md) | Yes | Yes | Yes | — |
 | [Antigravity CLI / AGY](docs/agy.md) | Yes | Yes | Yes | — |
+| [GitHub Copilot CLI](docs/copilot-cli.md) | Yes | Yes | Yes | — |
 | [Muse Code](docs/muse-code.md) | Yes | Yes | Yes | — |
 
 Plus [OpenClaw](docs/openclaw.md), [Hermes](docs/hermes.md), and
-[RooAGI AgentFlow](docs/roo-runtime.md): all eight share the same
+[RooAGI AgentFlow](docs/roo-runtime.md): all nine share the same
 `.membrick/memory/` store, so a decision recorded by one agent is visible to
 the others.
 

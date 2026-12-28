@@ -27,6 +27,7 @@ pub enum SessionProvider {
     Codex,
     Gemini,
     Agy,
+    Copilot,
     #[cfg(feature = "muse-code")]
     Muse,
     #[value(name = "openclaw")]
@@ -132,6 +133,19 @@ pub enum AgyHook {
     Stop,
 }
 
+#[cfg(feature = "copilot-cli")]
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CopilotHook {
+    SessionStart,
+    UserPromptTransformed,
+    PostToolUse,
+    PostToolUseFailure,
+    PreCompact,
+    AgentStop,
+    SubagentStop,
+    SessionEnd,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum IndexInspectView {
     Summary,
@@ -144,7 +158,7 @@ pub enum IndexInspectView {
 #[command(
     name = "membrick",
     version = env!("CARGO_PKG_VERSION"),
-    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n  membrick export pack <NAME> [PATH] [--session ID|--group ID] [--format pack|harbor] [--output DIR]\n  membrick import pack <PACK_DIR> [PATH]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, claude-desktop, codex, agy. Providers: claude, claude-desktop, codex, gemini, agy, muse, openclaw, hermes, roo-runtime."
+    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n  membrick export pack <NAME> [PATH] [--session ID|--group ID] [--format pack|harbor] [--output DIR]\n  membrick import pack <PACK_DIR> [PATH]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, claude-desktop, codex, agy, copilot. Providers: claude, claude-desktop, codex, gemini, agy, copilot, muse, openclaw, hermes, roo-runtime."
 )]
 /// CLI arguments for the membrick binary.
 pub struct Args {
@@ -410,6 +424,30 @@ pub struct Args {
     #[arg(long, hide = true)]
     #[cfg(feature = "agy")]
     pub agy_config: Option<String>,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_install: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_uninstall: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_force_skill: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_serve: bool,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_verify_mcp: bool,
+    #[arg(long, value_enum, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_hook: Option<CopilotHook>,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_settings: Option<String>,
+    #[arg(long, hide = true)]
+    #[cfg(feature = "copilot-cli")]
+    pub copilot_config: Option<String>,
     /// Install the membrick MCP server and memory skill for OpenClaw.
     #[arg(long, hide = true)]
     #[cfg(feature = "openclaw")]
@@ -687,6 +725,11 @@ fn normalize_provider_command(args: impl IntoIterator<Item = String>) -> Vec<Str
         ("agy", "serve") => "--agy-serve",
         ("agy", "verify-mcp") => "--agy-verify-mcp",
         ("agy", "hook") => "--agy-hook",
+        ("copilot" | "copilot-cli", "install") => "--copilot-install",
+        ("copilot" | "copilot-cli", "uninstall") => "--copilot-uninstall",
+        ("copilot" | "copilot-cli", "serve") => "--copilot-serve",
+        ("copilot" | "copilot-cli", "verify-mcp") => "--copilot-verify-mcp",
+        ("copilot" | "copilot-cli", "hook") => "--copilot-hook",
         ("openclaw", "install") => "--openclaw-install",
         ("openclaw", "serve") => "--openclaw-serve",
         ("openclaw", "verify-mcp") => "--openclaw-verify-mcp",
@@ -760,6 +803,14 @@ fn normalize_provider_command(args: impl IntoIterator<Item = String>) -> Vec<Str
             ("--provider-hooks-dir", "--provider-hooks-dir"),
             ("--provider-plugin-dir", "--provider-plugin-dir"),
             ("--force-skill", "--agy-force-skill"),
+        ],
+        "copilot" | "copilot-cli" => [
+            ("--provider-config", "--copilot-config"),
+            ("--provider-settings", "--copilot-settings"),
+            ("--provider-skills-dir", "--provider-skills-dir"),
+            ("--provider-hooks-dir", "--provider-hooks-dir"),
+            ("--provider-plugin-dir", "--provider-plugin-dir"),
+            ("--force-skill", "--copilot-force-skill"),
         ],
         "openclaw" => [
             ("--provider-config", "--openclaw-config"),
@@ -943,13 +994,23 @@ fn replace_switch(args: &mut [String], from: &str, to: &str) {
 /// Run the CLI: parse args from the environment and execute.
 pub fn run() -> anyhow::Result<()> {
     if std::env::args_os().nth(1).is_none() {
-        #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+        #[cfg(any(
+            feature = "claude-code",
+            feature = "codex",
+            feature = "agy",
+            feature = "copilot-cli"
+        ))]
         {
             crate::integrations::project_manager::setup_global()?;
             print_cli_help()?;
             return Ok(());
         }
-        #[cfg(not(any(feature = "claude-code", feature = "codex", feature = "agy")))]
+        #[cfg(not(any(
+            feature = "claude-code",
+            feature = "codex",
+            feature = "agy",
+            feature = "copilot-cli"
+        )))]
         {
             return print_cli_help();
         }
@@ -1101,6 +1162,7 @@ mod tests {
             "gemini",
             "gemini-cli",
             "agy",
+            "copilot",
             "muse",
             "openclaw",
             "hermes",
@@ -1111,6 +1173,7 @@ mod tests {
             "codex" => cfg!(feature = "codex"),
             "gemini" | "gemini-cli" => cfg!(feature = "gemini-cli"),
             "agy" => cfg!(feature = "agy"),
+            "copilot" => cfg!(feature = "copilot-cli"),
             "muse" => cfg!(feature = "muse-code"),
             "openclaw" => cfg!(feature = "openclaw"),
             "hermes" => cfg!(feature = "hermes"),
@@ -1194,6 +1257,12 @@ mod tests {
                 assert!(parsed.agy_uninstall);
             }
 
+            #[cfg(feature = "copilot-cli")]
+            if provider == "copilot" {
+                let parsed = parse_public_args(&["uninstall", provider, "."]).unwrap();
+                assert!(parsed.copilot_uninstall);
+            }
+
             if provider == "claude-desktop" {
                 let args = ["uninstall", provider, "."];
                 let parsed = parse_public_args(&args).unwrap_or_else(|error| {
@@ -1255,6 +1324,16 @@ mod tests {
                     "pre-invocation",
                     "post-invocation",
                     "stop",
+                ],
+                "copilot" => &[
+                    "session-start",
+                    "user-prompt-transformed",
+                    "post-tool-use",
+                    "post-tool-use-failure",
+                    "pre-compact",
+                    "agent-stop",
+                    "subagent-stop",
+                    "session-end",
                 ],
                 "openclaw" => &[
                     "bootstrap",
@@ -1424,7 +1503,9 @@ mod tests {
     fn muse_code_help_exposes_feature_flags_when_enabled() {
         let help = Args::command().render_long_help().to_string();
         assert!(help.contains("membrick install <provider> [PATH]"));
-        assert!(help.contains("Providers: claude, claude-desktop, codex, gemini, agy, muse,"));
+        assert!(
+            help.contains("Providers: claude, claude-desktop, codex, gemini, agy, copilot, muse,")
+        );
         assert!(!help.contains("--muse-install"));
     }
 }

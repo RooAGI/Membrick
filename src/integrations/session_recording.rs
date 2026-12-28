@@ -24,6 +24,7 @@ pub enum RecordingProvider {
     Codex,
     Gemini,
     Agy,
+    Copilot,
     Muse,
     OpenClaw,
     Hermes,
@@ -378,6 +379,11 @@ fn run_provider_process(
             RecordingProvider::Agy => {
                 let mut command = Command::new("agy");
                 command.args(["-p", prompt, "--output-format", "stream-json"]);
+                command
+            }
+            RecordingProvider::Copilot => {
+                let mut command = Command::new("copilot");
+                command.args(["-p", prompt, "--output-format", "json"]);
                 command
             }
             RecordingProvider::Muse => {
@@ -942,6 +948,7 @@ impl RecordingProvider {
             Self::Codex => "codex",
             Self::Gemini => "gemini-cli",
             Self::Agy => "agy",
+            Self::Copilot => "copilot",
             Self::Muse => "muse",
             Self::OpenClaw => "openclaw",
             Self::Hermes => "hermes",

@@ -13,7 +13,7 @@ usage() {
 Install the latest official Membrick release and optionally configure an agent.
 
 Usage:
-  install.sh [--agent codex|claude|gemini|agy] [--project PATH] [--install-dir DIR]
+  install.sh [--agent codex|claude|gemini|agy|copilot] [--project PATH] [--install-dir DIR]
             [--share-telemetry]
 
 Examples:
@@ -58,7 +58,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$AGENT" in
-  ""|codex|claude|gemini|agy) ;;
+  ""|codex|claude|gemini|agy|copilot) ;;
   *) echo "unsupported agent: $AGENT" >&2; exit 2 ;;
 esac
 
@@ -167,7 +167,7 @@ if [ -n "$AGENT" ]; then
   "$BIN" verify "$AGENT" "$PROJECT"
   echo "Membrick is installed, configured for ${AGENT}, and MCP verification passed."
 else
-  echo "Membrick is installed. To configure an agent, rerun with --agent codex|claude|gemini|agy."
+  echo "Membrick is installed. To configure an agent, rerun with --agent codex|claude|gemini|agy|copilot."
 fi
 
 if [ "$SHARE_INSTALL_TELEMETRY" -eq 1 ]; then

@@ -769,6 +769,7 @@ mod tests {
             "codex",
             "gemini-cli",
             "agy",
+            "copilot",
             "muse",
             "openclaw",
             "hermes",

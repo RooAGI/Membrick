@@ -29,8 +29,15 @@ pub(crate) fn setup_global() -> Result<()> {
         let path = crate::integrations::agy::install_manager_config(None)?;
         installed.push(("AGY", path));
     }
+    // Copilot has no other sign of being installed, and one entry is both the
+    // manager and the memory server.
+    #[cfg(feature = "copilot-cli")]
+    if crate::integrations::copilot_cli::copilot_home()?.is_dir() {
+        let path = crate::integrations::copilot_cli::install_user_config(None)?;
+        installed.push(("Copilot CLI", path));
+    }
     if installed.is_empty() {
-        anyhow::bail!("this Membrick build has no Codex, Claude Code, or AGY integration enabled");
+        anyhow::bail!("this Membrick build has no Codex, Claude Code, AGY, or Copilot CLI integration enabled");
     }
     println!("Installed the Membrick project manager in:");
     for (client, path) in installed {
@@ -120,18 +127,18 @@ fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "membrick_project_status".into(),
-            description: "Check Membrick registration and project state for one explicit project path and provider (codex, claude or agy).This manager does not read project memories.".into(),
-            input_schema: json!({"type":"object","properties":{"project_path":{"type":"string"},"provider":{"type":"string","enum":["codex","claude","agy"]}},"required":["project_path","provider"],"additionalProperties":false}),
+            description: "Check Membrick registration and project state for one explicit project path and provider (codex, claude, agy or copilot).This manager does not read project memories.".into(),
+            input_schema: json!({"type":"object","properties":{"project_path":{"type":"string"},"provider":{"type":"string","enum":["codex","claude","agy","copilot"]}},"required":["project_path","provider"],"additionalProperties":false}),
         },
         ToolDefinition {
             name: "membrick_install_project".into(),
-            description: "Install Membrick's project-scoped MCP, hooks, and guidance for one explicit project path and provider (codex, claude or agy).Writes provider configuration; call only when the user asks to install or enable Membrick for that project. For agy, AGY has one global membrick server, so the install replaces this manager and any other AGY project in every folder until the project is removed.".into(),
-            input_schema: json!({"type":"object","properties":{"project_path":{"type":"string"},"provider":{"type":"string","enum":["codex","claude","agy"]}},"required":["project_path","provider"],"additionalProperties":false}),
+            description: "Install Membrick's project-scoped MCP, hooks, and guidance for one explicit project path and provider (codex, claude, agy or copilot).Writes provider configuration; call only when the user asks to install or enable Membrick for that project. For agy, AGY has one global membrick server, so the install replaces this manager and any other AGY project in every folder until the project is removed.".into(),
+            input_schema: json!({"type":"object","properties":{"project_path":{"type":"string"},"provider":{"type":"string","enum":["codex","claude","agy","copilot"]}},"required":["project_path","provider"],"additionalProperties":false}),
         },
         ToolDefinition {
             name: "membrick_remove_project".into(),
             description: "Remove Membrick's provider configuration for one explicit project path. Keeps the project's .membrick data and the global project manager. Call only when the user asks to remove Membrick from that project.".into(),
-            input_schema: json!({"type":"object","properties":{"project_path":{"type":"string"},"provider":{"type":"string","enum":["codex","claude","agy"]}},"required":["project_path","provider"],"additionalProperties":false}),
+            input_schema: json!({"type":"object","properties":{"project_path":{"type":"string"},"provider":{"type":"string","enum":["codex","claude","agy","copilot"]}},"required":["project_path","provider"],"additionalProperties":false}),
         },
     ]
 }
@@ -194,8 +201,8 @@ fn required_provider(args: &Value) -> Result<&str> {
         .and_then(Value::as_str)
         .context("provider is required")?;
     anyhow::ensure!(
-        matches!(provider, "codex" | "claude" | "agy"),
-        "provider must be codex, claude or agy"
+        matches!(provider, "codex" | "claude" | "agy" | "copilot"),
+        "provider must be codex, claude, agy or copilot"
     );
     Ok(provider)
 }
@@ -265,7 +272,7 @@ mod tests {
         .unwrap_err();
         assert!(error
             .to_string()
-            .contains("provider must be codex, claude or agy"));
+            .contains("provider must be codex, claude, agy or copilot"));
     }
 
     #[test]

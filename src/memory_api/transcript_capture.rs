@@ -35,6 +35,8 @@ impl CaptureRequest {
             "codex" => Ok(RecordingProvider::Codex),
             #[cfg(feature = "agy")]
             "agy" => Ok(RecordingProvider::Agy),
+            #[cfg(feature = "copilot-cli")]
+            "copilot" => Ok(RecordingProvider::Copilot),
             _ => anyhow::bail!(
                 "transcript capture is unavailable for provider {}",
                 self.provider
@@ -96,6 +98,8 @@ impl CaptureRequest {
             // The hook sends only the fields checked above.
             #[cfg(feature = "agy")]
             "agy" => {}
+            #[cfg(feature = "copilot-cli")]
+            "copilot" => {}
             _ => unreachable!(),
         }
         Ok(())
@@ -132,6 +136,13 @@ impl CaptureRequest {
             ),
             #[cfg(feature = "agy")]
             "agy" => crate::integrations::agy::agy_transcript::capture_documents(
+                root,
+                self.session_id()?,
+                &self.document_type,
+                slice,
+            ),
+            #[cfg(feature = "copilot-cli")]
+            "copilot" => crate::integrations::copilot_cli::copilot_events::capture_documents(
                 root,
                 self.session_id()?,
                 &self.document_type,

@@ -345,7 +345,7 @@ pub(crate) fn response_item_text(item: &Value) -> Option<String> {
 }
 
 /// Replace every line that holds a credential.
-#[cfg(any(feature = "codex", feature = "agy"))]
+#[cfg(any(feature = "codex", feature = "agy", feature = "copilot-cli"))]
 pub(crate) fn redact_credential_lines(text: &str) -> String {
     let mut in_private_key = false;
     text.lines()

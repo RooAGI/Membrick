@@ -8,7 +8,7 @@ the project's `.membrick/memory` folder.
 Each agent uses one MCP server named `membrick`. From the project folder, use
 the provider tab below to connect that project and give the agent access to its
 memory. Running `membrick` with no arguments also configures user-level project
-management tools for Codex, Claude Code, and AGY. Those tools can list projects
+management tools for Codex, Claude Code, AGY, and Copilot CLI. Those tools can list projects
 and install or remove project connections; this is the same `membrick` server,
 not a second MCP server.
 
@@ -60,6 +60,17 @@ Choose a provider to see its project setup command and provider-specific notes.
     Restart Antigravity CLI if it was already open. See [Antigravity CLI setup](agy.md)
     for details.
 
+=== "GitHub Copilot CLI"
+
+    From the project directory, install and verify the Membrick connection:
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/RooAGI/Membrick/main/scripts/install.sh | sh -s -- --agent copilot --project .
+    ```
+
+    Restart Copilot CLI if it was already open. See
+    [GitHub Copilot CLI setup](copilot-cli.md) for details.
+
 === "OpenClaw"
 
     From the project directory, run `membrick install openclaw .`. Then restart
@@ -108,8 +119,8 @@ intend to replace a customized skill.
 
 ## Uninstall by provider
 
-Uninstall is available for Codex, Claude Code, and Antigravity CLI. From the
-project directory, choose the matching command:
+Uninstall is available for Codex, Claude Code, Antigravity CLI, and GitHub
+Copilot CLI. From the project directory, choose the matching command:
 
 === "Codex"
 
@@ -127,6 +138,12 @@ project directory, choose the matching command:
 
     ```bash
     membrick uninstall agy .
+    ```
+
+=== "GitHub Copilot CLI"
+
+    ```bash
+    membrick uninstall copilot .
     ```
 
 Uninstall removes only Membrick or legacy Lint-AI MCP entries, hooks, and

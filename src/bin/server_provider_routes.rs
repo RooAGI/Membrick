@@ -7,6 +7,7 @@ pub(super) fn router() -> Router<AppState> {
         feature = "codex",
         feature = "gemini-cli",
         feature = "agy",
+        feature = "copilot-cli",
         feature = "muse-code",
         feature = "openclaw",
         feature = "hermes",
@@ -23,7 +24,12 @@ pub(super) fn router() -> Router<AppState> {
             MCP_DOCUMENTS_UPSERT_PATH,
             post(provider_mcp_document_upsert),
         );
-    #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+    #[cfg(any(
+        feature = "claude-code",
+        feature = "codex",
+        feature = "agy",
+        feature = "copilot-cli"
+    ))]
     let router = router
         .route(
             "/provider-memory/captures",

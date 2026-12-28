@@ -1,6 +1,6 @@
 # Install Membrick with an AI coding agent
 
-This file is the canonical installation contract for Codex, Claude Code, Gemini CLI, AGY, ChatGPT Work, and other agents that can operate a local terminal with the user's permission.
+This file is the canonical installation contract for Codex, Claude Code, Gemini CLI, AGY, GitHub Copilot CLI, ChatGPT Work, and other agents that can operate a local terminal with the user's permission.
 
 ## Goal
 
@@ -20,6 +20,7 @@ Supported values:
 | Claude Code | `claude` | `membrick install claude` | `membrick verify claude` |
 | Gemini CLI | `gemini` | `membrick install gemini` | `membrick verify gemini` |
 | Antigravity CLI / AGY | `agy` | `membrick install agy` | `membrick verify agy` |
+| GitHub Copilot CLI | `copilot` | `membrick install copilot` | `membrick verify copilot` |
 
 If the user has not identified an agent and the environment is ambiguous, ask which integration they want instead of changing several agent configurations.
 
@@ -40,7 +41,7 @@ sh "$installer" --agent codex --project "$PWD"
 rm -f "$installer"
 ```
 
-Replace `codex` with `claude`, `gemini`, or `agy` when appropriate.
+Replace `codex` with `claude`, `gemini`, `agy`, or `copilot` when appropriate.
 
 The installer:
 
@@ -67,7 +68,7 @@ Invoke-WebRequest -UseBasicParsing `
 Remove-Item $installer
 ```
 
-Replace `codex` with `claude`, `gemini`, or `agy` when appropriate.
+Replace `codex` with `claude`, `gemini`, `agy`, or `copilot` when appropriate.
 
 The Windows installer verifies the release SHA-256 checksum and adds its default install directory (`$HOME\.local\bin`) to the user's PATH when needed.
 

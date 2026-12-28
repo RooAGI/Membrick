@@ -1,8 +1,8 @@
 # Command line
 
 Running `membrick` with no arguments installs the global project manager MCP
-for the compiled Codex, Claude Code, and AGY integrations, then displays the
-CLI help. Restart those agents after setup. A folder path by itself does not
+for the compiled Codex, Claude Code, AGY, and Copilot CLI integrations, then
+displays the CLI help. Copilot CLI is set up only if its folder exists. Restart those agents after setup. A folder path by itself does not
 start a scan.
 
 Each agent gets one MCP server named `membrick`. Outside an installed project
@@ -33,15 +33,19 @@ project's memory tools.
   folder while it has `.membrick` data.
   `membrick uninstall agy PATH` puts the manager entry back when the entry
   serves `PATH`.
+- Copilot CLI: the one `membrick` entry in `~/.copilot/mcp-config.json` serves
+  every folder. It finds the project from the folder Copilot runs in, and runs
+  the manager when there is none.
 
 Setup removes the old separate `membrick_manager` entry when it can. The
 manager can list installed projects, check project status, and install or
-remove Membrick for an explicit Codex, Claude Code or AGY project. It does not
+remove Membrick for an explicit Codex, Claude Code, AGY or Copilot CLI project. It does not
 expose project memory tools. Restart the agent after installing a project so
 it loads the memory tools. To enable project memory, run
-`membrick install codex PATH`, `membrick install claude PATH` or
-`membrick install agy PATH` from a terminal or ask the global manager to
-install it for that project. Installations for all three providers are
+`membrick install codex PATH`, `membrick install claude PATH`,
+`membrick install agy PATH` or `membrick install copilot PATH` from a terminal
+or ask the global manager to
+install it for that project. Installations for all four providers are
 recorded in the user's Membrick config directory at
 `membrick/installed-projects.json`; uninstall removes only that provider's
 registration and leaves project memory data in place.
@@ -114,10 +118,11 @@ membrick hook <provider> <event> [PATH]
 membrick statusline <claude|codex> [PATH]
 ```
 
-Uninstall currently supports `claude`, `codex` and `agy`. It removes only the
-configuration Membrick wrote for that project and keeps project memory data
-and the executable. A generated memory skill is removed only if it is
-unchanged. Running it again is safe. For AGY, if the global `membrick` entry
+Uninstall currently supports `claude`, `codex`, `agy` and `copilot`. It removes
+only the configuration Membrick wrote for that project and keeps project memory
+data and the executable. A generated memory skill is removed only if it is
+unchanged. The skill in `.agents/skills` and the block in `AGENTS.md` stay
+while another installed agent uses them. Running it again is safe. For AGY, if the global `membrick` entry
 serves that project, uninstall replaces it with the project manager entry; an
 entry for another project is left alone. Provider-specific paths can
 be overridden with `--provider-config`, `--provider-settings`,

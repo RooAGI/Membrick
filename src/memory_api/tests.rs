@@ -326,6 +326,7 @@ fn opening_persistent_memory_removes_legacy_session_observations() {
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "roo-runtime"
 ))]
@@ -2372,6 +2373,7 @@ fn search_rejects_blank_session_id() {
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "roo-runtime"
 ))]
@@ -2446,6 +2448,7 @@ fn hook_query_uses_shared_search_and_contributes_follow_up_state() {
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "roo-runtime"
 ))]
@@ -2498,6 +2501,7 @@ fn at_path_persists_conversation_state_across_instances() {
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "roo-runtime"
 ))]

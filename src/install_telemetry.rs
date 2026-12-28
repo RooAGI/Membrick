@@ -36,13 +36,21 @@ pub(crate) fn handle_invocation(binary_name: &str, args: &[String]) -> bool {
         return false;
     }
 
-    if args.get(1).is_some_and(|arg| arg == "__record-install-telemetry") {
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "__record-install-telemetry")
+    {
         let installer = args.get(2).map(String::as_str).unwrap_or_default();
         if matches!(installer, "install_sh" | "install_ps1") {
             let agent = args
                 .iter()
                 .skip(3)
-                .find(|arg| matches!(arg.as_str(), "codex" | "claude" | "gemini" | "agy"))
+                .find(|arg| {
+                    matches!(
+                        arg.as_str(),
+                        "codex" | "claude" | "gemini" | "agy" | "copilot"
+                    )
+                })
                 .map(String::as_str)
                 .unwrap_or("none");
             let share = args.iter().any(|arg| arg == "--share-telemetry");
@@ -95,10 +103,9 @@ fn detect_installer() -> Option<&'static str> {
     {
         return None;
     }
-    if components
-        .windows(2)
-        .any(|pair| pair[0].eq_ignore_ascii_case("target") && pair[1].eq_ignore_ascii_case("release"))
-    {
+    if components.windows(2).any(|pair| {
+        pair[0].eq_ignore_ascii_case("target") && pair[1].eq_ignore_ascii_case("release")
+    }) {
         return Some("cargo_build");
     }
     if is_cargo_install(&executable) {
@@ -280,8 +287,7 @@ fn receipt_path(directory: &Path, installer: &str, version: &str) -> Option<Path
     if !matches!(
         installer,
         "install_sh" | "install_ps1" | "cargo" | "cargo_build" | "pip" | "npm" | "other"
-    )
-        || version.is_empty()
+    ) || version.is_empty()
         || version.len() > 32
         || !version
             .bytes()

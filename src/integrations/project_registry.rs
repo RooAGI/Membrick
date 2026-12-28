@@ -81,6 +81,21 @@ pub(crate) fn unregister_stored_at(path: &Path, stored_root: &str, provider: &st
     })
 }
 
+/// Whether an agent of `readers` other than `provider` is installed in `root`.
+/// Agents share some project files, and removing one must not break another.
+#[cfg(any(feature = "codex", feature = "agy", feature = "copilot-cli"))]
+pub(crate) fn shared_with(root: &Path, provider: &str, readers: &[&str]) -> Result<bool> {
+    shared_with_at(&registry_path()?, root, provider, readers)
+}
+
+#[cfg(any(feature = "codex", feature = "agy", feature = "copilot-cli"))]
+fn shared_with_at(path: &Path, root: &Path, provider: &str, readers: &[&str]) -> Result<bool> {
+    let installed = status_at(path, root, provider)?.providers;
+    Ok(installed
+        .iter()
+        .any(|name| name != provider && readers.contains(&name.as_str())))
+}
+
 pub(crate) fn list() -> Result<Vec<InstalledProject>> {
     list_at(&registry_path()?)
 }
@@ -250,6 +265,22 @@ mod tests {
         let projects = list_at(&registry).unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].providers, ["codex"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(feature = "codex", feature = "agy", feature = "copilot-cli"))]
+    #[test]
+    fn a_file_is_shared_only_with_other_agents_that_read_it() {
+        let root = temp_root();
+        let registry = root.join("registry.json");
+        let shared =
+            |provider: &str| shared_with_at(&registry, &root, provider, &["codex", "copilot"]);
+        register_at(&registry, &root, "copilot").unwrap();
+        register_at(&registry, &root, "claude").unwrap();
+        assert!(!shared("copilot").unwrap(), "claude does not read the file");
+        register_at(&registry, &root, "codex").unwrap();
+        assert!(shared("copilot").unwrap());
+        assert!(shared("codex").unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 

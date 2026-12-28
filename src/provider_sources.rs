@@ -29,6 +29,11 @@ pub(crate) const PROVIDERS: &[ProviderSource] = &[
         session_tag: "agy-session:",
     },
     ProviderSource {
+        name: "copilot",
+        source_prefixes: &["copilot://"],
+        session_tag: "copilot-session:",
+    },
+    ProviderSource {
         name: "muse",
         source_prefixes: &["muse://"],
         session_tag: "muse-session:",

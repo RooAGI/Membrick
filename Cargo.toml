@@ -107,7 +107,7 @@ windows-sys = { version = "0.61", features = [
 [features]
 default = ["heuristic-query-semantics", "agent-integrations"]
 heuristic-query-semantics = []
-agent-integrations = ["claude-code", "codex", "gemini-cli", "agy", "muse-code", "openclaw", "hermes", "roo-runtime"]
+agent-integrations = ["claude-code", "codex", "gemini-cli", "agy", "copilot-cli", "muse-code", "openclaw", "hermes", "roo-runtime"]
 # Tests that need the Flowboard Board/Post and FlowRun extensions linked in.
 # Membrick no longer depends on Flowboard, so these stay off.
 flowboard-tests = []
@@ -115,6 +115,7 @@ claude-code = []
 codex = []
 gemini-cli = []
 agy = []
+copilot-cli = []
 muse-code = []
 openclaw = []
 hermes = []

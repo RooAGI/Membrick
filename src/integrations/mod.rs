@@ -5,6 +5,7 @@ pub mod agy;
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "openclaw",
     feature = "hermes",
     feature = "roo-runtime"
@@ -14,9 +15,12 @@ pub(crate) mod capture_text;
 pub mod claude_code;
 #[cfg(feature = "codex")]
 pub mod codex;
+#[cfg(feature = "copilot-cli")]
+pub mod copilot_cli;
 #[cfg(any(
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "openclaw",
     feature = "hermes",
     feature = "roo-runtime"
@@ -64,15 +68,27 @@ pub(crate) use crate::memory_api::workspace as mcp_index;
 pub mod mcp_tools;
 pub mod mcp_transport;
 pub(crate) mod project_manager;
+#[cfg(any(feature = "codex", feature = "copilot-cli"))]
+pub(crate) mod project_policy;
 pub(crate) mod project_registry;
-#[cfg(any(feature = "codex", feature = "agy"))]
+#[cfg(any(feature = "codex", feature = "agy", feature = "copilot-cli"))]
 pub(crate) mod project_skill;
 pub mod recall;
 pub mod session_recording;
 
-#[cfg(any(feature = "claude-code", feature = "agy"))]
+#[cfg(any(feature = "claude-code", feature = "agy", feature = "copilot-cli"))]
 pub(crate) mod hook_recall;
-#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+#[cfg(any(
+    feature = "claude-code",
+    feature = "codex",
+    feature = "agy",
+    feature = "copilot-cli"
+))]
 mod hook_settings;
-#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+#[cfg(any(
+    feature = "claude-code",
+    feature = "codex",
+    feature = "agy",
+    feature = "copilot-cli"
+))]
 pub(crate) mod transcript_cursor;

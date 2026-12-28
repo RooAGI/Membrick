@@ -62,6 +62,7 @@ mod interned_text;
     feature = "codex",
     feature = "gemini-cli",
     feature = "agy",
+    feature = "copilot-cli",
     feature = "muse-code",
     feature = "openclaw",
     feature = "roo-runtime"
