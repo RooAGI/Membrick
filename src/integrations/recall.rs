@@ -107,7 +107,7 @@ pub struct RecallChunk {
     pub start_line: Option<usize>,
     pub end_line: Option<usize>,
     /// True when the chunk was longer than the cap and only a window is here.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
 }
 
@@ -912,6 +912,12 @@ mod tests {
         // Repo-relative, because the dispatcher absolutises it against the
         // worker's base path.
         assert_eq!(hit.doc_id, "docs/architecture.md");
+        // `membrick recall` reads what the resident wrote. A chunk that was
+        // not shortened leaves `truncated` out.
+        let text = serde_json::to_string(&hit).unwrap();
+        assert!(!text.contains("truncated"));
+        let read: RecallHit = serde_json::from_str(&text).unwrap();
+        assert!(!read.chunk.truncated);
     }
 
     #[test]

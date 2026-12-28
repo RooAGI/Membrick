@@ -309,6 +309,16 @@ impl PendingCapture {
             self.request.session_id()?,
         ))
     }
+    /// Whether the agent deleted the transcript after all of it was saved.
+    /// A transcript with unsaved text is kept, in case the file comes back.
+    fn is_finished(&self, root: &Path) -> bool {
+        self.request
+            .transcript()
+            .is_ok_and(|path| matches!(path.try_exists(), Ok(false)))
+            && self
+                .offset(root)
+                .is_ok_and(|offset| offset == self.target_bytes)
+    }
     fn status(&self, root: &Path) -> Result<CaptureStatus> {
         let offset = self.offset(root)?;
         Ok(CaptureStatus {
@@ -514,6 +524,14 @@ fn save_record(root: &Path, key: &str, record: &PendingCapture) -> Result<()> {
         &serde_json::to_string(record)?,
     )
 }
+fn remove_record(root: &Path, key: &str) {
+    let path = root
+        .join(".membrick/runtime/transcript-captures")
+        .join(format!("{key}.json"));
+    if let Err(error) = std::fs::remove_file(&path) {
+        tracing::warn!("failed to remove capture job {}: {error}", path.display());
+    }
+}
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -606,6 +624,11 @@ fn worker_loop(queue: Arc<Queue>, persist: &Persist) {
                     if progress {
                         record.last_progress_ms = Some(now_ms());
                     }
+                }
+                Err(_) if record.is_finished(&queue.root) => {
+                    records.remove(&key);
+                    remove_record(&queue.root, &key);
+                    continue;
                 }
                 Err(error) => {
                     record.failures = record.failures.saturating_add(1);
@@ -851,6 +874,46 @@ mod tests {
             .unwrap();
         let length = std::fs::metadata(&path).unwrap().len();
         until(|| worker.status().unwrap()[0].captured_bytes == length);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn a_saved_session_is_forgotten_when_its_transcript_is_deleted() {
+        let f = Fixture::new();
+        let saved = f.request("deleted-after-saving", false);
+        let unsaved = f.request("deleted-before-saving", false);
+        let worker = MemoryService::start_transcript_captures(&f.0, |request, _| {
+            anyhow::ensure!(request.session_id()? != "deleted-before-saving", "offline");
+            Ok(())
+        })
+        .unwrap();
+        worker.submit(saved.clone()).unwrap();
+        until(|| caught_up(&worker));
+        worker.submit(unsaved.clone()).unwrap();
+        std::fs::remove_file(saved.transcript().unwrap()).unwrap();
+        std::fs::remove_file(unsaved.transcript().unwrap()).unwrap();
+
+        until(|| worker.status().unwrap().len() == 1);
+        let job = |request: &CaptureRequest| {
+            f.0.join(".membrick/runtime/transcript-captures")
+                .join(format!("{}.json", request.key().unwrap()))
+        };
+        assert!(!job(&saved).exists(), "it would come back after a restart");
+        // Text that was never saved keeps its job, in case the file returns.
+        until(|| {
+            let status = &worker.status().unwrap()[0];
+            status.session_id == "deleted-before-saving"
+                && status
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("failed to open transcript"))
+        });
+        assert!(job(&unsaved).exists());
+
+        // The same session can be captured again.
+        let request = f.request("deleted-after-saving", false);
+        worker.submit(request).unwrap();
+        assert_eq!(worker.status().unwrap().len(), 2);
         worker.shutdown();
     }
 
