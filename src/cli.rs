@@ -124,6 +124,7 @@ pub enum RooRuntimeHook {
 #[cfg(feature = "agy")]
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum AgyHook {
+    SessionStart,
     PreToolUse,
     PostToolUse,
     PreInvocation,
@@ -1248,6 +1249,7 @@ mod tests {
                     "session-end",
                 ],
                 "agy" => &[
+                    "session-start",
                     "pre-tool-use",
                     "post-tool-use",
                     "pre-invocation",

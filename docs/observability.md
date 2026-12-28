@@ -171,7 +171,7 @@ These are examples of events Membrick can receive:
 | Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`, `SessionEnd`, and subagent events |
 | Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd`, and subagent events |
 | Gemini CLI | `SessionStart`, `BeforeAgent`, `AfterAgent`, `BeforeModel`, `BeforeTool`, `AfterTool`, `PreCompress`, `SessionEnd` |
-| Antigravity CLI | `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop` |
+| Antigravity CLI | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop` |
 | OpenClaw | `agent:bootstrap`, `agent_end`, `before_reset`, `session_start`, `session_end`, `shutdown` |
 | Muse Code | `SessionStart`, `UserPromptSubmit`, tool-use events, `Stop`, `SessionEnd` |
 | Hermes | Its optional hooks plugin captures memory activity, but does not currently send lifecycle events to this telemetry dashboard. |

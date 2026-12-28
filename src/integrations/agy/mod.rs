@@ -1,6 +1,7 @@
 //! Antigravity CLI integration. MCP transport is shared with Gemini CLI, while
 //! lifecycle hooks use AGY's independent hooks.json protocol.
 
+pub(crate) mod agy_transcript;
 pub mod hooks;
 
 use crate::integrations::gemini_cli::{self, GeminiCliServerOptions};
@@ -125,26 +126,9 @@ fn entry_runs_manager(entry: &Value) -> bool {
 
 pub type AgyServerOptions<'a> = GeminiCliServerOptions<'a>;
 
-pub fn install_memory_skill(root: &Path, force: bool) -> Result<PathBuf> {
-    let root = root.canonicalize()?;
-    let skill_path = root.join(".agents/skills/membrick-memory/SKILL.md");
-    if let Some(parent) = skill_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let generated = include_str!("skill.md");
-    if let Ok(existing) = fs::read_to_string(&skill_path) {
-        if !force && existing != generated {
-            anyhow::bail!(
-                "refusing to overwrite existing AGY skill {}; it appears user-modified; use --agy-force-skill to replace it",
-                skill_path.display()
-            );
-        }
-        if existing == generated {
-            return Ok(skill_path);
-        }
-    }
-    fs::write(&skill_path, generated)?;
-    Ok(skill_path)
+/// Install the memory skill and return a line that says what was done.
+pub fn install_memory_skill(root: &Path, force: bool) -> Result<String> {
+    crate::integrations::project_skill::install(root, "AGY", force)
 }
 
 pub fn install_user_config(root: &Path, config_path: Option<&Path>) -> Result<PathBuf> {
@@ -180,11 +164,17 @@ pub fn install_hook_settings(root: &Path, settings_path: Option<&Path>) -> Resul
     let root = root.canonicalize()?;
     let executable = env::current_exe()?;
     let mut settings = read_json_object(&path)?;
+    // Hooks of the former name run a program that may be gone, and would
+    // capture every turn twice if it is not.
+    remove_hooks(&mut settings, "lint-ai", |command| {
+        command.contains(HOOK_MARKER)
+    });
     let hooks = settings.entry("membrick").or_insert_with(|| json!({}));
     let hooks = hooks
         .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("AGY hooks must be an object"))?;
     for (event, name) in [
+        ("SessionStart", "session-start"),
         ("PreToolUse", "pre-tool-use"),
         ("PostToolUse", "post-tool-use"),
         ("PreInvocation", "pre-invocation"),
@@ -340,15 +330,25 @@ fn entry_args_contain(entry: &Value, root_arg: &str) -> bool {
 /// Remove the hook commands install_hook_settings wrote for this root, which
 /// end in `--agy-hook <event> <quoted root>`. Other hooks are kept.
 fn remove_project_hooks(settings: &mut Map<String, Value>, quoted_root: &str) -> bool {
-    let Some(hooks) = settings.get_mut("membrick").and_then(Value::as_object_mut) else {
+    remove_hooks(settings, "membrick", |command| {
+        command.contains(HOOK_MARKER) && command.ends_with(&format!(" {quoted_root}"))
+    })
+}
+
+/// Remove the matching commands of one hook group, and the group once it is
+/// empty. Returns whether anything changed.
+fn remove_hooks(
+    settings: &mut Map<String, Value>,
+    group: &str,
+    matches: impl Fn(&str) -> bool,
+) -> bool {
+    let Some(hooks) = settings.get_mut(group).and_then(Value::as_object_mut) else {
         return false;
     };
-    let is_project_command = |hook: &Value| {
+    let is_match = |hook: &Value| {
         hook.get("command")
             .and_then(Value::as_str)
-            .is_some_and(|command| {
-                command.contains(HOOK_MARKER) && command.ends_with(&format!(" {quoted_root}"))
-            })
+            .is_some_and(&matches)
     };
     let mut changed = false;
     let events = hooks.keys().cloned().collect::<Vec<_>>();
@@ -358,13 +358,13 @@ fn remove_project_hooks(settings: &mut Map<String, Value>, quoted_root: &str) ->
         };
         let mut event_changed = false;
         entries.retain_mut(|entry| {
-            if is_project_command(entry) {
+            if is_match(entry) {
                 event_changed = true;
                 return false;
             }
             if let Some(commands) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
                 let count = commands.len();
-                commands.retain(|hook| !is_project_command(hook));
+                commands.retain(|hook| !is_match(hook));
                 if commands.len() != count {
                     event_changed = true;
                     return !commands.is_empty();
@@ -378,7 +378,7 @@ fn remove_project_hooks(settings: &mut Map<String, Value>, quoted_root: &str) ->
         changed |= event_changed;
     }
     if changed && hooks.is_empty() {
-        settings.remove("membrick");
+        settings.remove(group);
     }
     changed
 }
@@ -393,7 +393,7 @@ fn remove_dir_if_empty(path: &Path) -> Result<()> {
 }
 
 pub fn run_server(root: &Path, options: AgyServerOptions<'_>) -> Result<()> {
-    gemini_cli::run_server_for(root, RecordingProvider::Agy, "agy", "Gemini", options)
+    gemini_cli::run_server_for(root, RecordingProvider::Agy, "agy", "Antigravity", options)
 }
 
 fn home_dir() -> Result<PathBuf> {
@@ -576,8 +576,8 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "custom").unwrap();
 
-        let error = install_memory_skill(&root, false).unwrap_err().to_string();
-        assert!(error.contains("--agy-force-skill"));
+        let message = install_memory_skill(&root, false).unwrap();
+        assert!(message.starts_with("Kept"), "{message}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "custom");
         fs::remove_dir_all(root).unwrap();
     }
@@ -692,6 +692,35 @@ mod tests {
         uninstall(&project, Some(&config), Some(&hooks)).unwrap();
         assert_eq!(fs::read(&config).unwrap(), config_before);
         assert_eq!(fs::read(&hooks).unwrap(), hooks_before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn install_replaces_the_hooks_of_the_former_name() {
+        let root = temp_root();
+        let hooks = root.join("hooks.json");
+        let legacy = "/gone/lint-ai --agy-hook stop /project";
+        fs::write(
+            &hooks,
+            json!({"lint-ai": {
+                "PreToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": legacy}]}],
+                "Stop": [{"type": "command", "command": legacy}, {"type": "command", "command": "user-hook"}],
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        install_hook_settings(&root, Some(&hooks)).unwrap();
+        let settings = read_config(&hooks);
+        assert_eq!(
+            settings["lint-ai"],
+            json!({"Stop": [{"type": "command", "command": "user-hook"}]})
+        );
+        for event in ["SessionStart", "PreInvocation", "Stop"] {
+            assert!(settings["membrick"][event][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains(HOOK_MARKER));
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

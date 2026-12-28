@@ -11,6 +11,8 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_TRANSCRIPT_BATCH_BYTES: usize = 1024 * 1024;
+/// No model's context is full after this little transcript text.
+const MIN_COMPACTED_BYTES: u64 = 64 * 1024;
 
 /// Keep the provider turn available for lookup and include it in the existing
 /// document identity. The original event identity distinguishes messages and
@@ -53,21 +55,29 @@ pub(crate) fn transcript_turn_id(value: &serde_json::Value) -> Option<&str> {
         .filter(|id| !id.trim().is_empty())
 }
 
-/// Claude Code's name for a turn. It is written on user records only, so every
-/// other record belongs to the last prompt before it.
-pub(crate) fn transcript_prompt_id(value: &serde_json::Value) -> Option<&str> {
+/// The name of the turn that a user record starts. Claude Code writes a
+/// `promptId`; Antigravity numbers its steps, so its turns are named after the
+/// step of the request. Every other record belongs to the last prompt before it.
+pub(crate) fn transcript_prompt_id(value: &serde_json::Value) -> Option<String> {
+    if value.get("type").and_then(serde_json::Value::as_str) == Some("USER_INPUT") {
+        return value
+            .get("step_index")
+            .and_then(serde_json::Value::as_u64)
+            .map(|step| format!("step-{step}"));
+    }
     value
         .get("promptId")
         .and_then(serde_json::Value::as_str)
         .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
 }
 
 fn line_prompt_id(line: &[u8]) -> Option<String> {
-    if !contains_bytes(line, b"\"promptId\"") {
+    if !contains_bytes(line, b"\"promptId\"") && !contains_bytes(line, b"\"USER_INPUT\"") {
         return None;
     }
     let value = serde_json::from_slice::<serde_json::Value>(line).ok()?;
-    transcript_prompt_id(&value).map(str::to_owned)
+    transcript_prompt_id(&value)
 }
 
 /// The last prompt recorded before `end`. Used once for a cursor written
@@ -99,7 +109,7 @@ pub(crate) struct TranscriptSlice {
     /// Compaction epoch of every line in this slice: the number of
     /// compactions recorded before it. A batch never spans a compaction.
     pub epoch: u64,
-    /// Claude Code prompt in effect before `start`; `None` for Codex.
+    /// Prompt in effect before `start`; `None` for Codex.
     pub prompt_id: Option<String>,
     checkpoint: serde_json::Value,
 }
@@ -122,10 +132,15 @@ impl TranscriptSlice {
 
 /// Whether a transcript line records a context compaction. Codex writes a
 /// top-level `compacted` record; Claude Code writes a `compact_boundary`
-/// system record.
-fn is_compaction_marker(line: &[u8]) -> bool {
-    let candidate =
-        contains_bytes(line, b"\"compacted\"") || contains_bytes(line, b"compact_boundary");
+/// system record; Antigravity writes a `CHECKPOINT` step.
+///
+/// Antigravity also writes a checkpoint near the start of most sessions, when
+/// nothing has been cut off yet. `offset`, the position of the line in the
+/// transcript, tells the two apart.
+fn is_compaction_marker(line: &[u8], offset: u64) -> bool {
+    let candidate = contains_bytes(line, b"\"compacted\"")
+        || contains_bytes(line, b"compact_boundary")
+        || contains_bytes(line, b"\"CHECKPOINT\"");
     if !candidate {
         return false;
     }
@@ -134,6 +149,7 @@ fn is_compaction_marker(line: &[u8]) -> bool {
     };
     let kind = value.get("type").and_then(serde_json::Value::as_str);
     kind == Some("compacted")
+        || (kind == Some("CHECKPOINT") && offset >= MIN_COMPACTED_BYTES)
         || (kind == Some("system")
             && value.get("subtype").and_then(serde_json::Value::as_str) == Some("compact_boundary"))
 }
@@ -166,14 +182,17 @@ fn count_compactions(file: &mut fs::File, end: u64) -> Result<u64> {
     let mut reader = BufReader::new(file.take(end));
     let mut line = Vec::new();
     let mut count = 0;
+    let mut offset = 0;
     loop {
         line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
             break;
         }
-        if is_compaction_marker(&line) {
+        if is_compaction_marker(&line, offset) {
             count += 1;
         }
+        offset += read as u64;
     }
     Ok(count)
 }
@@ -322,10 +341,11 @@ fn read_next_batch_until(
         if !bytes.is_empty() && prompt.is_some() && prompt.as_deref() != current {
             break;
         }
+        let line_offset = start + bytes.len() as u64;
         bytes.extend_from_slice(&line);
         last_prompt = prompt.or(last_prompt);
         // The marker closes its epoch; the next batch starts the new one.
-        if is_compaction_marker(&line) {
+        if is_compaction_marker(&line, line_offset) {
             compacted = true;
             break;
         }
@@ -866,12 +886,17 @@ mod tests {
     #[test]
     fn text_mentioning_compaction_is_not_a_marker() {
         assert!(!is_compaction_marker(
-            b"{\"type\":\"response_item\",\"payload\":{\"text\":\"the \\\"compacted\\\" record\"}}\n"
+            b"{\"type\":\"response_item\",\"payload\":{\"text\":\"the \\\"compacted\\\" record\"}}\n",
+            0
         ));
-        assert!(!is_compaction_marker(b"not json compact_boundary\n"));
+        assert!(!is_compaction_marker(b"not json compact_boundary\n", 0));
         assert!(is_compaction_marker(
-            b"{\"type\":\"compacted\",\"payload\":{}}\n"
+            b"{\"type\":\"compacted\",\"payload\":{}}\n",
+            0
         ));
+        let checkpoint = b"{\"type\":\"CHECKPOINT\",\"content\":\"{{ CHECKPOINT 0 }}\"}\n";
+        assert!(!is_compaction_marker(checkpoint, 425));
+        assert!(is_compaction_marker(checkpoint, MIN_COMPACTED_BYTES));
     }
 
     #[test]

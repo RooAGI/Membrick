@@ -210,7 +210,7 @@ impl AppState {
 
 #[derive(Clone)]
 struct WorkspaceRuntime {
-    #[cfg(any(feature = "claude-code", feature = "codex"))]
+    #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
     transcript_captures: Arc<crate::memory_api::transcript_capture::TranscriptCaptures>,
     service: Arc<RwLock<MemoryService>>,
     staged_writer: StagedWriter,
@@ -368,7 +368,7 @@ impl WorkspaceRegistry {
     }
 }
 
-#[cfg(any(feature = "claude-code", feature = "codex"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
 fn start_transcript_captures(
     root: &std::path::Path,
     writer: &StagedWriter,
@@ -394,14 +394,14 @@ fn start_transcript_captures(
 }
 
 fn transcript_capture_status(runtime: &WorkspaceRuntime) -> Value {
-    #[cfg(any(feature = "claude-code", feature = "codex"))]
+    #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
     {
         return match runtime.transcript_captures.status() {
             Ok(status) => json!(status),
             Err(error) => json!({"error":error.to_string()}),
         };
     }
-    #[cfg(not(any(feature = "claude-code", feature = "codex")))]
+    #[cfg(not(any(feature = "claude-code", feature = "codex", feature = "agy")))]
     {
         let _ = runtime;
         Value::Null
@@ -429,7 +429,7 @@ fn open_workspace_runtime(
     let staged_writer = StagedWriter::start_with_schedule(service.clone(), schedule)?;
     let owner_lock = Arc::new(owner_lock);
     let runtime = WorkspaceRuntime {
-        #[cfg(any(feature = "claude-code", feature = "codex"))]
+        #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
         transcript_captures: start_transcript_captures(&project_root, &staged_writer, &owner_lock)?,
         service,
         staged_writer,
@@ -1088,7 +1088,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
         state.staged_writer = Some(writer);
         let owner_lock = Arc::new(owner_lock);
         workspace_registry.register_primary(WorkspaceRuntime {
-            #[cfg(any(feature = "claude-code", feature = "codex"))]
+            #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
             transcript_captures: start_transcript_captures(
                 &state.project_root,
                 state.staged_writer.as_ref().unwrap(),
@@ -1267,7 +1267,7 @@ pub(crate) async fn main() -> anyhow::Result<()> {
             .await?;
         state
     };
-    #[cfg(any(feature = "claude-code", feature = "codex"))]
+    #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
     {
         let captures = state
             .workspace_registry
@@ -2165,8 +2165,8 @@ struct WriteOptions {
     feature = "hermes",
     feature = "roo-runtime"
 ))]
-#[cfg(any(feature = "claude-code", feature = "codex"))]
-#[cfg(any(feature = "claude-code", feature = "codex"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
 
 /// Journal provider documents through the resident owner's single upsert
 /// path. The reply means the documents are durable; they become searchable
@@ -2535,7 +2535,7 @@ mod tests {
         ));
         let owner_lock = Arc::new(owner_lock);
         workspace_registry.register_primary(WorkspaceRuntime {
-            #[cfg(any(feature = "claude-code", feature = "codex"))]
+            #[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
             transcript_captures: start_transcript_captures(root, &writer, &owner_lock).unwrap(),
             service: service.clone(),
             staged_writer: writer.clone(),

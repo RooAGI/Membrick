@@ -441,7 +441,7 @@ pub(crate) fn record_workspace_search_failure(
 }
 
 /// Save capture work in the resident before returning from the provider hook.
-#[cfg(any(feature = "claude-code", feature = "codex"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
 pub(crate) fn submit_transcript_capture(
     root: &Path,
     provider: &str,

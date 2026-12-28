@@ -33,6 +33,8 @@ impl CaptureRequest {
             "claude" => Ok(RecordingProvider::Claude),
             #[cfg(feature = "codex")]
             "codex" => Ok(RecordingProvider::Codex),
+            #[cfg(feature = "agy")]
+            "agy" => Ok(RecordingProvider::Agy),
             _ => anyhow::bail!(
                 "transcript capture is unavailable for provider {}",
                 self.provider
@@ -91,6 +93,9 @@ impl CaptureRequest {
                 let _: crate::integrations::codex::hooks::protocol::CodexHookInput =
                     serde_json::from_value(self.input.clone())?;
             }
+            // The hook sends only the fields checked above.
+            #[cfg(feature = "agy")]
+            "agy" => {}
             _ => unreachable!(),
         }
         Ok(())
@@ -122,6 +127,13 @@ impl CaptureRequest {
             "codex" => crate::integrations::codex::hooks::capture_documents_from_request(
                 root,
                 &self.input,
+                &self.document_type,
+                slice,
+            ),
+            #[cfg(feature = "agy")]
+            "agy" => crate::integrations::agy::agy_transcript::capture_documents(
+                root,
+                self.session_id()?,
                 &self.document_type,
                 slice,
             ),
@@ -1128,5 +1140,54 @@ mod tests {
         assert!(statuses.iter().any(|s| s.provider == "codex"));
         assert!(statuses.iter().any(|s| s.provider == "claude"));
         worker.shutdown();
+    }
+
+    #[cfg(feature = "agy")]
+    #[test]
+    fn agy_turns_pass_through_the_queue_and_replace_the_old_transcript_copy() {
+        let f = Fixture::new();
+        let mut request = f.request("agy-session", false);
+        request.provider = "agy".into();
+        // The hook sends only these fields.
+        request.input = json!({
+            "session_id": "agy-session",
+            "transcript_path": request.transcript().unwrap(),
+            "cwd": f.0,
+        });
+        let steps = [
+            json!({"step_index":0,"type":"USER_INPUT","content":"Retain the coral lighthouse."}),
+            json!({"step_index":1,"type":"PLANNER_RESPONSE","content":"The coral lighthouse is kept."}),
+            json!({"step_index":2,"type":"USER_INPUT","content":"And the pearl one?"}),
+            json!({"step_index":3,"type":"PLANNER_RESPONSE","content":"The pearl lighthouse too."}),
+        ];
+        let text: String = steps.iter().map(|step| format!("{step}\n")).collect();
+        std::fs::write(request.transcript().unwrap(), text).unwrap();
+        let docs = Arc::new(Mutex::new(Vec::new()));
+        let collected = docs.clone();
+        let worker = MemoryService::start_transcript_captures(&f.0, move |_, documents| {
+            collected.lock().unwrap().extend(documents);
+            Ok(())
+        })
+        .unwrap();
+        worker.submit(request).unwrap();
+        until(|| caught_up(&worker));
+        worker.shutdown();
+        let docs = docs.lock().unwrap();
+        let turns = docs
+            .iter()
+            .filter(|d| d.filters["document_type"] == "outcome")
+            .map(|d| (d.filters["turn_id"].as_str(), d.content.contains("coral")))
+            .collect::<Vec<_>>();
+        assert_eq!(turns, [("step-0", true), ("step-2", false)]);
+        // Earlier versions kept the transcript in a document with this ID.
+        let context = docs
+            .iter()
+            .find(|d| d.filters["document_type"] == "session-context")
+            .unwrap();
+        assert!(context.source.ends_with("/agy-session/session-context"));
+        assert_eq!(
+            context.doc_id,
+            crate::ids::stable_doc_id_from_source(&context.source)
+        );
     }
 }

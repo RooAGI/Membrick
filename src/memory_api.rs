@@ -33,7 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 ))]
 pub(crate) mod workspace;
 
-#[cfg(any(feature = "claude-code", feature = "codex"))]
+#[cfg(any(feature = "claude-code", feature = "codex", feature = "agy"))]
 pub(crate) mod transcript_capture;
 
 mod as_of_search;

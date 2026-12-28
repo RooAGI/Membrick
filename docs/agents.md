@@ -102,8 +102,7 @@ memory. That memory is injected on a later retrieval event.
 Adapters query their provider-specific `MemoryService` on events such as:
 
 - `SessionStart`
-- `UserPromptSubmit`
-- `PreToolUse` and `PostToolUse`
+- `UserPromptSubmit`, or the first `PreInvocation` of a turn in Antigravity CLI
 - `SubagentStart`
 
 Selected records are returned as additional context to the client. Queries are
@@ -133,7 +132,7 @@ hook response protocol:
 | Claude Code | `hookSpecificOutput.additionalContext` |
 | Codex | `hookSpecificOutput.additionalContext` |
 | Gemini CLI | `hookSpecificOutput.additionalContext` |
-| Antigravity CLI | `injectSteps[].ephemeralMessage` |
+| Antigravity CLI | `injectSteps[].systemMessage` |
 
 ### Capture without automatic retrieval
 
@@ -183,7 +182,7 @@ not update the searchable `MemoryService`:
 | Claude Code | `SessionStart`, `UserPromptSubmit`, `UserPromptExpansion`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`, `SessionEnd`, `SubagentStart`, `SubagentStop` |
 | Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `UserPromptExpansion`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd`, `SubagentStart`, `SubagentStop` |
 | Gemini CLI | `SessionStart`, `BeforeAgent`, `AfterAgent`, `BeforeModel`, `BeforeToolSelection`, `BeforeTool`, `AfterTool`, `PreCompress`, `SessionEnd` |
-| Antigravity CLI | `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop` |
+| Antigravity CLI | `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop` |
 
 ### Events that update searchable memory
 
@@ -194,15 +193,15 @@ not update the searchable `MemoryService`:
 | Gemini CLI | `AfterAgent`, `PreCompress`, `SessionEnd` | `.membrick/memory` |
 | Antigravity CLI | `Stop` (transcript capture) | `.membrick/memory` |
 
-At a capture event, Claude Code and Codex read only complete transcript lines
+At a capture event, Claude Code, Codex and Antigravity CLI read only complete transcript lines
 appended since the previous durable capture. They preserve every parsed message
 and structured block in source order, after credential redaction. The captured
 slice becomes one searchable turn document, and a stable session-context
 document links that turn. Separate `session-observation` documents are not
 indexed because they duplicate the turn document. The
 cursor advances only after the batch is accepted by the resident `MemoryService`.
-Other adapters capture the session data exposed in their hook payloads. Claude
-and Codex send each batch as one upsert. The hook returns once the batch is
+Other adapters capture the session data exposed in their hook payloads. These
+three send each batch as one upsert. The hook returns once the batch is
 journaled, and the documents become searchable on the next background
 publication. They are not injected back into the conversation that just ended.
 They can be returned on a later retrieval event, typically the next prompt or

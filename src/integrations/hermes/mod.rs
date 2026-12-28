@@ -507,10 +507,10 @@ mod tests {
             }
         }
         let search = tools.iter().find(|t| t["name"] == "search").unwrap();
-        assert_eq!(
-            search["description"].as_str().unwrap(),
-            "Search Hermes project memory."
-        );
+        assert!(search["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Search Hermes project memory and return"));
         fs::remove_dir_all(root).unwrap();
     }
 

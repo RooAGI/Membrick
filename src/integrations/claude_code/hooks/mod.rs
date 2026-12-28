@@ -2,7 +2,7 @@ pub(crate) mod protocol;
 
 use super::document::{ClaudeCodeDocument, ClaudeCodeDocumentType};
 use crate::ids::stable_doc_id_from_source;
-use crate::integrations::recall::relevant_excerpt;
+use crate::integrations::hook_recall::{recalled_context, RecallIdentity, SESSION_START_QUERY};
 use crate::integrations::session_recording::{
     membrick_enabled, provider_state_dir, record_event_if_enabled,
     record_transcript_usage_if_available, RecordingProvider,
@@ -16,14 +16,10 @@ use crate::segments::SegmentRoutingStrategy;
 use anyhow::{Context, Result};
 use protocol::{ClaudeHookInput, ClaudeHookOutput};
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-const DEFAULT_TOP_K: usize = 5;
-const DEFAULT_CONTEXT_BYTES: usize = 8_000;
-const MAX_EXCERPT_BYTES: usize = 800;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaudeHookKind {
@@ -295,7 +291,7 @@ fn handle_hook_with_backend(
             &root,
             kind.event_name(),
             &input.session_id,
-            "decisions unresolved work failures implemented changes",
+            SESSION_START_QUERY,
             backend,
         ),
         ClaudeHookKind::UserPromptSubmit => retrieve(
@@ -390,143 +386,22 @@ fn retrieve_with_identity(
     turn_id: Option<&str>,
     backend: crate::integrations::mcp_tools::MemoryBackend,
 ) -> Result<ClaudeHookOutput> {
-    if query.trim().is_empty() {
-        return Ok(ClaudeHookOutput::default());
-    }
-    if event_name == "SessionStart" && !crate::integrations::mcp_tools::has_search_store(root) {
-        return Ok(ClaudeHookOutput::default());
-    }
-    let started = std::time::Instant::now();
-    let results = crate::integrations::mcp_tools::search_hook_documents_with_backend(
+    let context = recalled_context(
         root,
-        "claude",
-        Some(session_id),
-        query,
-        DEFAULT_TOP_K * 3,
-        backend,
-    );
-    let _ = crate::telemetry::record_project_query(
-        root,
-        started.elapsed().as_millis() as u64,
-        results.is_err(),
-        results.as_ref().is_ok_and(|value| {
-            value
-                .get("results")
-                .and_then(Value::as_array)
-                .is_none_or(Vec::is_empty)
-        }),
-    );
-    let results = results?;
-    let selected = results
-        .get("results")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        // A conflicted capture is a useful search hit for an agent explicitly
-        // inspecting memory, but it is unsafe as automatic prompt context.
-        .filter(|result| crate::integrations::mcp_tools::automatic_context_allowed(result))
-        .take(DEFAULT_TOP_K);
-    let mut seen = HashSet::new();
-    let mut retrieved_memories = Vec::new();
-    let mut context = String::new();
-    for result in selected {
-        let content = result
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let source = result
-            .get("source")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        // Provider operational records are excluded, while captured session
-        // memories with the matching provider session tag remain injectable.
-        if is_operational_memory_result(result) {
-            continue;
-        }
-        let matched_terms = result
-            .get("matched_terms")
-            .and_then(Value::as_array)
-            .map(|terms| {
-                terms
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let normalized = relevant_excerpt(content, query, &matched_terms, MAX_EXCERPT_BYTES);
-        let normalized = normalized.trim();
-        if normalized.is_empty() || !seen.insert(normalized.to_string()) {
-            continue;
-        }
-        let semantic_status = crate::integrations::mcp_tools::hook_memory_status(result);
-        let relation_evidence = result
-            .get("relation_evidence")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>();
-        let entry = format!(
-            "\n- Source: {}\n  Type: {}\n  Captured: {}\n  Memory status: {}\n  Relation evidence: {}\n  {}\n",
-            source,
-            result
-                .get("document_type")
-                .and_then(Value::as_str)
-                .unwrap_or("memory"),
-            result
-                .get("created_at")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown"),
-            semantic_status,
-            if relation_evidence.is_empty() {
-                "none".to_string()
-            } else {
-                relation_evidence.join("; ")
-            },
-            normalized,
-        );
-        if context.len() + entry.len() > DEFAULT_CONTEXT_BYTES {
-            break;
-        }
-        context.push_str(&entry);
-        retrieved_memories.push(serde_json::json!({
-            "doc_id": result.get("doc_id"),
-            "source": source,
-            "type": result.get("document_type").and_then(Value::as_str).unwrap_or("memory"),
-            "score": result.get("score"),
-            "excerpt": normalized,
-        }));
-    }
-    let _ = crate::telemetry::record_memory_retrieval_with_identity(
-        root,
-        "claude",
+        RecordingProvider::Claude.as_str(),
+        event_name,
         session_id,
         query,
-        started.elapsed().as_millis() as u64,
-        &retrieved_memories,
-        agent_id,
-        agent_type,
-        turn_id,
-    );
-    if seen.is_empty() {
-        return Ok(ClaudeHookOutput::default());
-    }
-    Ok(ClaudeHookOutput::additional_context(
-        event_name,
-        capture_text::mark_memory_context(&context),
-    ))
-}
-
-fn is_operational_memory_result(result: &Value) -> bool {
-    let source = result
-        .get("source")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    crate::provider_sources::is_operational_provider_source(
-        source,
-        result.get("session_id").and_then(Value::as_str),
-    )
+        RecallIdentity {
+            agent_id,
+            agent_type,
+            turn_id,
+        },
+        backend,
+    )?;
+    Ok(context
+        .map(|context| ClaudeHookOutput::additional_context(event_name, context))
+        .unwrap_or_default())
 }
 
 fn capture(
@@ -796,7 +671,7 @@ fn extract_messages(text: &str, prompt_id: Option<&str>) -> VecDeque<Conversatio
             continue;
         };
         if let Some(id) = transcript_cursor::transcript_prompt_id(&value) {
-            prompt_id = Some(id.to_owned());
+            prompt_id = Some(id);
         }
         if value.get("type").and_then(Value::as_str) == Some("turn_context") {
             context_turn_id = transcript_cursor::transcript_turn_id(&value).map(str::to_owned);
@@ -898,7 +773,10 @@ fn current_timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integrations::hook_recall::{is_operational_memory_result, MAX_EXCERPT_BYTES};
+    use crate::integrations::recall::relevant_excerpt;
     use crate::integrations::session_recording::set_membrick_state;
+    use std::collections::HashSet;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 

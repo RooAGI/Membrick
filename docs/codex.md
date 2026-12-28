@@ -26,7 +26,7 @@ Open a terminal in the project folder and run:
 membrick install codex .
 ```
 
-This enables Codex to use Membrick in the project. It configures the MCP connection and hooks, adds the project memory instructions, installs the skill at `.agents/skills/membrick-memory/SKILL.md`, and preserves your other Codex settings.
+This enables Codex to use Membrick in the project. It configures the MCP connection and hooks, adds the project memory instructions, installs the skill at `.agents/skills/membrick-memory/SKILL.md`, and preserves your other Codex settings. A skill file with different text is kept.
 
 Codex lifecycle hooks are stored in the user-level hooks file, so they can run
 in other projects too. They use a command hook that no-ops outside an installed
