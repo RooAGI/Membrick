@@ -569,8 +569,8 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
         println!("Wrote Codex config to {}", written.display());
         let written = crate::integrations::codex::install_project_config(Path::new(&args.path))?;
         println!("Wrote Codex project config to {}", written.display());
-        let written = crate::integrations::codex::install_memory_skill(Path::new(&args.path))?;
-        println!("Wrote Codex memory skill to {}", written.display());
+        let skill = crate::integrations::codex::install_memory_skill(Path::new(&args.path))?;
+        println!("{skill}");
         let settings_path = args.codex_settings.as_deref().map(Path::new);
         let written = install_codex_hook_settings(Path::new(&args.path), settings_path)?;
         println!("Wrote Codex hook settings to {}", written.display());
@@ -670,8 +670,8 @@ pub fn run(args: crate::cli::Args) -> Result<()> {
             "Initialized Membrick project settings at {}",
             settings.display()
         );
-        let written = install_agy_memory_skill(Path::new(&args.path), args.agy_force_skill)?;
-        println!("Wrote AGY memory skill to {}", written.display());
+        let skill = install_agy_memory_skill(Path::new(&args.path), args.agy_force_skill)?;
+        println!("{skill}");
         let agy_config = args.agy_config.as_deref().map(Path::new);
         let previous = crate::integrations::agy::installed_project_root(agy_config)?;
         let written = install_agy_user_config(Path::new(&args.path), agy_config)?;

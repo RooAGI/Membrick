@@ -65,6 +65,8 @@ pub mod mcp_tools;
 pub mod mcp_transport;
 pub(crate) mod project_manager;
 pub(crate) mod project_registry;
+#[cfg(any(feature = "codex", feature = "agy"))]
+pub(crate) mod project_skill;
 pub mod recall;
 pub mod session_recording;
 

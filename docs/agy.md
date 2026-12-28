@@ -23,7 +23,7 @@ Open a terminal in the project folder and run:
 membrick install agy .
 ```
 
-This enables AGY to use Membrick in the project. It configures the MCP connection and hooks, installs the project memory skill, and preserves your other AGY settings.
+This enables AGY to use Membrick in the project. It configures the MCP connection and hooks, installs the project memory skill, and preserves your other AGY settings. A skill file with different text is kept; add `--force-skill` to replace it.
 The project is recorded in the Membrick project registry, so the project
 manager's `membrick_list_projects` and `membrick_project_status` show it with
 the `agy` provider.

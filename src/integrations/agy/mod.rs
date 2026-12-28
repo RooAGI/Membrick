@@ -126,26 +126,9 @@ fn entry_runs_manager(entry: &Value) -> bool {
 
 pub type AgyServerOptions<'a> = GeminiCliServerOptions<'a>;
 
-pub fn install_memory_skill(root: &Path, force: bool) -> Result<PathBuf> {
-    let root = root.canonicalize()?;
-    let skill_path = root.join(".agents/skills/membrick-memory/SKILL.md");
-    if let Some(parent) = skill_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let generated = include_str!("skill.md");
-    if let Ok(existing) = fs::read_to_string(&skill_path) {
-        if !force && existing != generated {
-            anyhow::bail!(
-                "refusing to overwrite existing AGY skill {}; it appears user-modified; use --agy-force-skill to replace it",
-                skill_path.display()
-            );
-        }
-        if existing == generated {
-            return Ok(skill_path);
-        }
-    }
-    fs::write(&skill_path, generated)?;
-    Ok(skill_path)
+/// Install the memory skill and return a line that says what was done.
+pub fn install_memory_skill(root: &Path, force: bool) -> Result<String> {
+    crate::integrations::project_skill::install(root, "AGY", force)
 }
 
 pub fn install_user_config(root: &Path, config_path: Option<&Path>) -> Result<PathBuf> {
@@ -593,8 +576,8 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "custom").unwrap();
 
-        let error = install_memory_skill(&root, false).unwrap_err().to_string();
-        assert!(error.contains("--agy-force-skill"));
+        let message = install_memory_skill(&root, false).unwrap();
+        assert!(message.starts_with("Kept"), "{message}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "custom");
         fs::remove_dir_all(root).unwrap();
     }

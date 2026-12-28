@@ -303,29 +303,9 @@ pub fn install_project_config(root: &Path) -> Result<PathBuf> {
 
 /// Install the shared Membrick skill where Codex discovers project skills.
 /// Keep an existing customized skill intact rather than overwriting user work.
-pub fn install_memory_skill(root: &Path) -> Result<PathBuf> {
-    let root = root
-        .canonicalize()
-        .with_context(|| format!("failed to canonicalize {}", root.display()))?;
-    let skill_path = root.join(".agents/skills/membrick-memory/SKILL.md");
-    if let Some(parent) = skill_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let generated = include_str!("../agy/skill.md");
-    match fs::read_to_string(&skill_path) {
-        Ok(existing) if existing == generated => return Ok(skill_path),
-        Ok(_) => anyhow::bail!(
-            "refusing to overwrite existing Codex skill {}; it appears user-modified",
-            skill_path.display()
-        ),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {}", skill_path.display()))
-        }
-    }
-    fs::write(&skill_path, generated)
-        .with_context(|| format!("failed to write {}", skill_path.display()))?;
-    Ok(skill_path)
+/// Returns a line that says what was done.
+pub fn install_memory_skill(root: &Path) -> Result<String> {
+    crate::integrations::project_skill::install(root, "Codex", false)
 }
 
 fn remove_memory_skill(root: &Path) -> Result<()> {
@@ -1550,10 +1530,10 @@ mod tests {
         let dir = temp_dir("codex-memory-skill");
         let skill = dir.join(".agents/skills/membrick-memory/SKILL.md");
 
-        assert_eq!(install_memory_skill(&dir).unwrap(), skill);
+        install_memory_skill(&dir).unwrap();
         let generated = fs::read_to_string(&skill).unwrap();
         assert_eq!(generated, include_str!("../agy/skill.md"));
-        assert_eq!(install_memory_skill(&dir).unwrap(), skill);
+        install_memory_skill(&dir).unwrap();
         assert_eq!(fs::read_to_string(&skill).unwrap(), generated);
 
         let config = dir.join("missing-config.toml");
@@ -1563,7 +1543,9 @@ mod tests {
 
         fs::create_dir_all(skill.parent().unwrap()).unwrap();
         fs::write(&skill, "user customization").unwrap();
-        assert!(install_memory_skill(&dir).is_err());
+        // The hooks are installed after the skill, so this must not fail.
+        assert!(install_memory_skill(&dir).unwrap().starts_with("Kept"));
+        assert_eq!(fs::read_to_string(&skill).unwrap(), "user customization");
         uninstall(&dir, Some(&config), Some(&settings)).unwrap();
         assert_eq!(fs::read_to_string(&skill).unwrap(), "user customization");
         fs::remove_dir_all(dir).unwrap();
