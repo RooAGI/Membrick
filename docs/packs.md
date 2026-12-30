@@ -96,6 +96,53 @@ progress in Membrick memory. Task authors add domain checks (expected
 files, scene state, values from the pack documents) to `tests/test.sh`
 before publishing the task.
 
+## Skill export
+
+The same export also writes an [Agent Skill](https://agentskills.io/specification),
+so the knowledge works in any agent that loads skills, with or without
+Membrick:
+
+```sh
+membrick export pack christmas-steps . --session <session-id> --format skill \
+  --description "Build a Christmas tree in Blender. Use when modeling a tree, ornaments or lights." \
+  --output .claude/skills/christmas-steps
+```
+
+```text
+christmas-steps/
+  SKILL.md              name, description, how to use it, list of references
+  references/
+    01-part-1.md        the documents of one part or chapter, in order
+    02-part-2.md
+```
+
+The default output is `<PATH>/.membrick/skills/<NAME>`. The `export_pack` MCP
+tool takes `format: "skill"`.
+
+- **Description:** required. Agents read it to decide when to load the skill,
+  so say what it covers and when to use it, in at most 1024 characters.
+- **Name:** lowercase letters, digits and single hyphens, at most 64
+  characters. The output folder must have the same name.
+- **References:** documents are grouped by their `part` or `chapter` filter, or
+  by their second heading. Groups over about 40 KB are split, so an agent
+  reads only what it needs.
+- **Sources:** public web addresses are kept. Addresses of local sessions are
+  left out.
+- **Overwrite:** `--overwrite` replaces `SKILL.md` and the generated reference
+  files, and keeps files you added.
+
+To turn a pack you already have into a skill, import it and export its group:
+
+```sh
+membrick import pack packs/christmas-steps .
+membrick export pack christmas-steps . --group pack:christmas-steps --format skill \
+  --description "..."
+```
+
+Use a pack when the knowledge should be searched together with project memory,
+and when people should get updates by importing it again. Use a skill when it
+should work without Membrick. A skill cannot be imported back as a pack.
+
 ## Import
 
 ```sh

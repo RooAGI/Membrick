@@ -1546,7 +1546,7 @@ fn run_recapture_session(args: &crate::cli::Args, session_id: &str) -> Result<()
 /// promote/replay` for local recorded-session work.
 fn run_pack_command(args: &crate::cli::Args) -> Result<()> {
     use crate::memory_pack::{
-        default_pack_output, export_pack, import_pack, with_project_store, PackExportFormat,
+        default_export_output, export_pack, import_pack, with_project_store, PackExportFormat,
         PackExportOptions, PackScope,
     };
     let root = Path::new(&args.path);
@@ -1598,7 +1598,7 @@ fn run_pack_command(args: &crate::cli::Args) -> Result<()> {
         .pack_output
         .as_deref()
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| default_pack_output(root, name));
+        .unwrap_or_else(|| default_export_output(root, name, options.format));
     let report = with_project_store(root, |service| export_pack(service, &options, &output))?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())

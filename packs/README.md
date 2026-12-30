@@ -40,4 +40,7 @@ someone else imports it and their agent starts where yours left off. Agents
 can also do this mid-session through the `export_pack` and `import_pack`
 MCP tools.
 
+Add `--format skill --description "..."` to write an Agent Skill instead, for
+agents that do not use Membrick.
+
 Full format and semantics are documented in `docs/packs.md`.

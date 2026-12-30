@@ -2045,7 +2045,7 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "export_pack".to_string(),
-            description: "Save memory as a shareable pack: a directory with pack.json and documents.jsonl that anyone can import with import_pack or `membrick import pack`. Use it when the user asks to save, share, or publish what was figured out in this session, or to package project knowledge for others. By default it exports the current session (the recorded session, like record_session captures); pass scope \"group\" with group_id, or scope \"all\" for the whole memory store. Returns the pack path and document count.".to_string(),
+            description: "Save memory as a shareable pack: a directory with pack.json and documents.jsonl that anyone can import with import_pack or `membrick import pack`. Use it when the user asks to save, share, or publish what was figured out in this session, or to package project knowledge for others. By default it exports the current session (the recorded session, like record_session captures); pass scope \"group\" with group_id, or scope \"all\" for the whole memory store. Pass format \"skill\" when the user wants a skill. Returns the pack path and document count.".to_string(),
             input_schema: json!({
                 "type":"object",
                 "properties": {
@@ -2053,7 +2053,7 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                     "scope":{"type":"string","enum":["session","group","all"],"default":"session","description":"What to export. \"session\" (default) is the current recorded session."},
                     "session_id":{"type":"string","description":"Session to export. Defaults to the session most recently seen active in this workspace, the same source add_memory uses."},
                     "group_id":{"type":"string","description":"Group to export when scope is \"group\" (for example \"pack:other\" to re-export an imported pack)."},
-                    "output_path":{"type":"string","description":"Directory to write the pack to. Defaults to .membrick/packs/<name> in the project."},
+                    "output_path":{"type":"string","description":"Directory to write to. Defaults to .membrick/packs/<name> in the project, or .membrick/skills/<name> for format \"skill\", where the last folder must be the skill name."},
                     "description":{"type":"string","description":"What this pack contains, for the manifest."},
                     "author":{"type":"string"},
                     "source":{"type":"string","description":"Where the knowledge came from (URL, tutorial, project). Credit travels with the pack."},
@@ -2061,7 +2061,7 @@ pub(crate) fn memory_tool_definitions() -> Vec<ToolDefinition> {
                     "version":{"type":"string","default":"1.0.0"},
                     "tags":{"type":"array","items":{"type":"string"}},
                     "overwrite":{"type":"boolean","default":false,"description":"Replace an existing pack at output_path."},
-                    "format":{"type":"string","enum":["pack","harbor"],"default":"pack","description":"Export format. \"pack\" is the native Membrick pack; \"harbor\" writes a Harbor task directory (task.toml, instruction, environment with the pack imported, tests) instead."},
+                    "format":{"type":"string","enum":["pack","harbor","skill"],"default":"pack","description":"Export format. \"pack\" is the native Membrick pack; \"harbor\" writes a Harbor task directory (task.toml, instruction, environment with the pack imported, tests) instead; \"skill\" writes an Agent Skill folder (SKILL.md and references) that works in agents without Membrick. A skill needs a description that says what it covers and when to use it, and a name of lowercase letters, digits and hyphens."},
                     "org":{"type":"string","description":"Harbor package organization for format \"harbor\" (task name becomes <org>/<name>)."}
                 },
                 "required":["name"],
@@ -2171,7 +2171,7 @@ pub(crate) fn dispatch_export_pack(
     provider: &str,
 ) -> Result<Value, String> {
     use crate::memory_pack::{
-        default_pack_output, export_pack, PackExportFormat, PackExportOptions, PackScope,
+        default_export_output, export_pack, PackExportFormat, PackExportOptions, PackScope,
     };
 
     const ALLOWED: &[&str] = &[
@@ -2265,7 +2265,7 @@ pub(crate) fn dispatch_export_pack(
                 root.join(path)
             }
         })
-        .unwrap_or_else(|| default_pack_output(root, name));
+        .unwrap_or_else(|| default_export_output(root, name, options.format));
     // Never write a pack inside the memory store itself.
     let memory_root = crate::integrations::mcp_index::shared_memory_root(root);
     if output.starts_with(&memory_root) {
