@@ -158,7 +158,7 @@ pub enum IndexInspectView {
 #[command(
     name = "membrick",
     version = env!("CARGO_PKG_VERSION"),
-    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n  membrick export pack <NAME> [PATH] [--session ID|--group ID] [--format pack|harbor] [--output DIR]\n  membrick import pack <PACK_DIR> [PATH]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, claude-desktop, codex, agy, copilot. Providers: claude, claude-desktop, codex, gemini, agy, copilot, muse, openclaw, hermes, roo-runtime."
+    after_help = "Project commands:\n  membrick status [PATH]                  Show local index state; does not scan\n  membrick review [PATH]                  Run project lint checks\n  membrick analyze [PATH]                 Analyze project structure\n  membrick index [PATH] [--redacted]     Build or refresh the project index\n  membrick query <TEXT> [PATH] [--count N]\n  membrick context <TEXT> [PATH]          Prepare context for an LLM\n  membrick recall <TEXT> [PATH] [--count N]\n  membrick recall serve [PATH]            Serve recall requests over stdin/stdout\n  membrick inspect-index <PATH> [--view VIEW]\n  membrick session promote <ID> [--provider PROVIDER] [--root PATH]\n  membrick session replay <ID> [--provider PROVIDER] [--root PATH]\n  membrick export graph <FORMAT> [PATH] [--output FILE] [--level LEVEL]\n  membrick export ontology [PATH] [--output FILE]\n  membrick export pack <NAME> [PATH] [--session ID|--group ID] [--format pack|harbor|skill] [--output DIR]\n  membrick import pack <PACK_DIR> [PATH]\n\nProvider commands:\n  membrick install <provider> [PATH]\n  membrick serve <provider> [PATH]\n  membrick verify <provider> [PATH]\n  membrick uninstall <provider> [PATH]\n  membrick hook <provider> <event> [PATH]\n  membrick statusline <claude|codex> [PATH]\n\nProvider options: --provider-config, --provider-settings, --provider-skills-dir,\n--provider-hooks-dir, --provider-plugin-dir, --force-skill, --timeout.\nUninstall is supported for: claude, claude-desktop, codex, agy, copilot. Providers: claude, claude-desktop, codex, gemini, agy, copilot, muse, openclaw, hermes, roo-runtime."
 )]
 /// CLI arguments for the membrick binary.
 pub struct Args {
@@ -583,7 +583,8 @@ pub struct Args {
     /// Pack export scope: only documents recorded in this session.
     #[arg(long, hide = true)]
     pub pack_session: Option<String>,
-    /// Pack output directory (default `<PATH>/.membrick/packs/<NAME>`).
+    /// Pack output directory (default `<PATH>/.membrick/packs/<NAME>`, or
+    /// `<PATH>/.membrick/skills/<NAME>` for skills).
     #[arg(long, hide = true)]
     pub pack_output: Option<String>,
     #[arg(long, hide = true)]
@@ -605,7 +606,8 @@ pub struct Args {
     /// Replace an existing pack at the output directory.
     #[arg(long, hide = true)]
     pub pack_overwrite: bool,
-    /// Pack export format: `pack` (native) or `harbor` (Harbor task).
+    /// Pack export format: `pack` (native), `harbor` (Harbor task) or
+    /// `skill` (Agent Skill).
     #[arg(long, hide = true)]
     pub pack_format: Option<String>,
     /// Harbor package organization for `--format harbor`.

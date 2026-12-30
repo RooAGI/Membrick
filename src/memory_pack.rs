@@ -123,19 +123,22 @@ pub struct PackExportOptions {
     pub origin_provider: Option<String>,
     /// Replace an existing pack directory at the output path.
     pub overwrite: bool,
-    /// Output format: the native pack directory, or a Harbor task.
+    /// Output format: the native pack directory, a Harbor task, or an
+    /// Agent Skill.
     pub format: PackExportFormat,
     /// Harbor package organization (`<org>/<name>` in task.toml).
     pub harbor_org: String,
 }
 
-/// Export format. The pack is Membrick's native format; Harbor is an
-/// additional export target (https://docs.harborframework.com/tasks).
+/// Export format. The pack is Membrick's native format; Harbor
+/// (https://docs.harborframework.com/tasks) and Agent Skills
+/// (https://agentskills.io/specification) are additional export targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PackExportFormat {
     #[default]
     Pack,
     Harbor,
+    Skill,
 }
 
 impl PackExportFormat {
@@ -143,11 +146,16 @@ impl PackExportFormat {
         match value {
             "pack" => Ok(Self::Pack),
             "harbor" => Ok(Self::Harbor),
-            other => anyhow::bail!("format must be \"pack\" or \"harbor\": {other}"),
+            "skill" => Ok(Self::Skill),
+            other => anyhow::bail!("format must be \"pack\", \"harbor\", or \"skill\": {other}"),
         }
     }
     pub fn describe(&self) -> &'static str {
-        match self { Self::Pack => "pack", Self::Harbor => "harbor" }
+        match self {
+            Self::Pack => "pack",
+            Self::Harbor => "harbor",
+            Self::Skill => "skill",
+        }
     }
 }
 
@@ -409,6 +417,9 @@ pub fn export_pack(
             output.display()
         );
     }
+    if options.format == PackExportFormat::Skill {
+        crate::skill_export::validate_skill_export(options, output)?;
+    }
     fs::create_dir_all(output)
         .with_context(|| format!("cannot create pack directory {}", output.display()))?;
 
@@ -464,6 +475,8 @@ pub fn export_pack(
             );
         }
         write_harbor_task(output, options, &manifest, &documents, &jsonl)?;
+    } else if options.format == PackExportFormat::Skill {
+        crate::skill_export::write_skill(output, &manifest, &documents)?;
     } else {
         write_pack_file(output, PACK_DOCUMENTS_FILE, jsonl.as_bytes())?;
         let manifest_json = serde_json::to_string_pretty(&manifest)?;
@@ -800,6 +813,15 @@ pub fn import_pack(service: &mut MemoryService, path: &Path) -> Result<PackImpor
 /// Default pack output directory for a project root.
 pub fn default_pack_output(root: &Path, name: &str) -> PathBuf {
     root.join(".membrick").join("packs").join(name)
+}
+
+/// Default output directory for an export format. Skills get their own
+/// folder, so exporting a pack and a skill of one name keeps them apart.
+pub fn default_export_output(root: &Path, name: &str, format: PackExportFormat) -> PathBuf {
+    match format {
+        PackExportFormat::Skill => root.join(".membrick").join("skills").join(name),
+        PackExportFormat::Pack | PackExportFormat::Harbor => default_pack_output(root, name),
+    }
 }
 
 /// Open the project's shared memory store and run `operation` against it.
